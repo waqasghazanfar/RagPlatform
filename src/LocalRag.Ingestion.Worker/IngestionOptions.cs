@@ -4,7 +4,7 @@ namespace LocalRag.Ingestion.Worker;
 
 /// <summary>
 /// Configuration for the ingestion worker: Ollama endpoint/model, SQLite sync-state
-/// connection string, and the list of source mappings (table/column -> content kind).
+/// connection string, poll/retry settings, and the list of source mappings.
 /// </summary>
 public sealed class IngestionOptions
 {
@@ -16,5 +16,15 @@ public sealed class IngestionOptions
 
     public string SyncStateConnectionString { get; init; } = "Data Source=localrag-sync.db";
 
+    /// <summary>Interval between ingestion poll cycles.</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Maximum attempts per ingestion cycle before giving up (transient failures).</summary>
+    public int MaxAttempts { get; init; } = 3;
+
+    /// <summary>Initial retry delay (doubles on each retry).</summary>
+    public TimeSpan RetryInitialDelay { get; init; } = TimeSpan.FromSeconds(2);
+
     public IReadOnlyList<IngestionSourceMapping> Sources { get; init; } = Array.Empty<IngestionSourceMapping>();
 }
+

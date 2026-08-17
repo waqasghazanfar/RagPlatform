@@ -1,19 +1,34 @@
-# LocalRag infrastructure for local development.
+# LocalRag infrastructure.
 #
-# Starts Qdrant (vector store) and Ollama (LLM/embedding serving). Both use
-# named volumes so data survives container restarts.
+# Starts Qdrant (vector store), Ollama (LLM/embedding serving), the web app, and
+# the ingestion worker. Named volumes persist data across restarts.
 #
 # Usage:
-#   docker compose up -d          # start both services
-#   docker compose logs -f qdrant # tail Qdrant logs
-#   docker compose down           # stop (keeps volumes)
+#   docker compose up -d --build            # build + start everything
+#   docker compose logs -f rag-ingestion    # tail the ingestion worker
+#   docker compose down                     # stop (keeps volumes)
+#
+# After first start, pull the models into Ollama once:
+#   docker compose exec ollama ollama pull mistral
+#   docker compose exec ollama ollama pull nomic-embed-text
 #
 # Notes:
 # - Qdrant exposes 6333 (REST) and 6334 (gRPC). The .NET client uses gRPC:6334.
 # - Ollama serves its API on 11434.
+# - The web app and worker reach Ollama/Qdrant via the compose network names
+#   (ollama / qdrant), overriding the localhost defaults in appsettings.json.
+# - The ingestion worker connects to an EXTERNAL SQL Server 2012 using a read-only
+#   login. Supply it via the LOCALRAG_SQL_CONNECTION environment variable, e.g.:
+#     LOCALRAG_SQL_CONNECTION="Server=...;Database=...;User Id=...;Password=..." docker compose up -d
+# - Ingestion source mappings (Ingestion__Sources) are configured via environment
+#   variables using the array index syntax, e.g.:
+#     Ingestion__Sources__0__TableName=Documents
+#     Ingestion__Sources__0__KeyColumn=Id
+#     Ingestion__Sources__0__SourceColumn=FileContent
+#     Ingestion__Sources__0__ContentKind=PdfBlob
+#     Ingestion__Sources__0__CitationLabelTemplate=Document #{KeyValue}
 # - On a host with an Intel Arc GPU, add the /dev/dri device mapping (commented
-#   below) and see Ollama's Intel GPU docs; on Windows this typically runs via
-#   WSL2 or a native Ollama install instead of this container.
+#   below) and see Ollama's Intel GPU docs.
 
 services:
   qdrant:
@@ -38,6 +53,53 @@ services:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
 
+  rag-web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+    container_name: localrag-web
+    ports:
+      - "8080:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8080
+      - Llm__ProviderKind=Ollama
+      - Llm__Endpoint=http://ollama:11434
+      - Llm__ModelId=mistral
+      - Llm__EmbeddingModelId=nomic-embed-text
+      - VectorStore__Host=qdrant
+      - VectorStore__Port=6334
+      - VectorStore__CollectionName=localrag
+      - VectorStore__VectorSize=768
+    depends_on:
+      - qdrant
+      - ollama
+    restart: unless-stopped
+
+  rag-ingestion:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ingestion
+    container_name: localrag-ingestion
+    environment:
+      - Ingestion__OllamaEndpoint=http://ollama:11434
+      - Ingestion__EmbeddingModel=nomic-embed-text
+      - Ingestion__SyncStateConnectionString=Data Source=/data/localrag-sync.db
+      - Ingestion__PollInterval=00:05:00
+      - VectorStore__Host=qdrant
+      - VectorStore__Port=6334
+      - VectorStore__CollectionName=localrag
+      - VectorStore__VectorSize=768
+      # External SQL Server 2012 (read-only login):
+      - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION:-}
+    volumes:
+      - sync_data:/data
+    depends_on:
+      - qdrant
+      - ollama
+    restart: unless-stopped
+
 volumes:
   qdrant_storage:
   ollama_data:
+  sync_data:

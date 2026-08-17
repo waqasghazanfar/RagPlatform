@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 7-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha). Phase 6 (Document Parsing & Real Ingestion) is implemented and unit-tested (see Phase 6 status).
+- **Phases 8-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha). Phase 6 (Document Parsing & Real Ingestion) is implemented and unit-tested. Phase 7 (Scheduled Ingestion Worker) is implemented (see Phase 7 status).
 
 ---
 
@@ -156,7 +156,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 7 � Scheduled Ingestion Worker (BackgroundService)
+## Phase 7 - Scheduled Ingestion Worker (BackgroundService) - COMPLETE
 
 **Goal**: Turn the manual pipeline into a real hosted background service.
 
@@ -166,6 +166,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 7.2 | `LocalRag.Ingestion.Worker` | Add resilience: retry/backoff on transient SQL/Qdrant/Ollama failures; structured logging. |
 | 7.3 | `docker/` | Add `Dockerfile.ingestion` and `Dockerfile.web`; extend `docker-compose.yml` with `rag-web` and `rag-ingestion` services. |
 | 7.4 | `tests/LocalRag.Ingestion.Worker.Tests` (new project) | Test the scheduling/polling logic and failure handling in isolation (mocked dependencies). |
+
+**Status**: COMPLETE (steps 7.1-7.4) - `IngestionBackgroundService : BackgroundService` (configurable poll interval), `Retry` (exponential backoff for transient SQL/Qdrant/Ollama failures) + structured logging, `Program.cs` host entry point (`OutputType=Exe`), and `Dockerfile.web` / `Dockerfile.ingestion` + extended `docker-compose.yml` (`rag-web` + `rag-ingestion`). Unit tests for retry + polling/failure handling pass (5 tests); `docker compose config` validates. Full `docker compose up --build` end-to-end is not run here (requires the external SQL Server connection string + models pulled into the compose Ollama).
 
 **Exit criteria**: `docker compose up` brings up Ollama, Qdrant, the web app, and the ingestion worker together; the worker continuously syncs new/changed data without manual intervention.
 
