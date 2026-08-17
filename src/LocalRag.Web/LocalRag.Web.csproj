@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="..\LocalRag.Orchestration\LocalRag.Orchestration.csproj" />
     <ProjectReference Include="..\LocalRag.Shared\LocalRag.Shared.csproj" />
+    <ProjectReference Include="..\LocalRag.Data.VectorStore\LocalRag.Data.VectorStore.csproj" />
   </ItemGroup>
 
 </Project>

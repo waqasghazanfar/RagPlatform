@@ -37,3 +37,8 @@ out/
 .DS_Store
 Thumbs.db
 .idea/
+
+################################################################################
+# Local development settings (machine-specific endpoints/models)
+################################################################################
+appsettings.Development.json

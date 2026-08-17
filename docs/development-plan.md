@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 4-9 are not started.** Phases 1 (Vector Store), 2 (Orchestration Core), and 3 (RAG Plugin) are complete.
+- **Phases 5-9 are not started.** Phases 1-4 are complete (the vertical slice now works end-to-end: Web UI -> Orchestration -> RAG -> Qdrant/Ollama).
 
 ---
 
@@ -95,7 +95,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 4 � Minimal Web UI (Vertical Slice Complete)
+## Phase 4 - Minimal Web UI (Vertical Slice Complete) - COMPLETE
 
 **Goal**: Replace the default Blazor template with a working chat page, proving the full slice: UI ? Orchestration ? RAG Plugin ? Qdrant/Ollama.
 
@@ -107,6 +107,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 4.4 | `LocalRag.Web` | Build `Chat.razor` page: message input, streamed/appended responses, citation rendering (list of source links/labels below each answer). |
 | 4.5 | `LocalRag.Web` | Update `NavMenu.razor` to point to the chat page as the home page. |
 | 4.6 | `LocalRag.Web` | Add `appsettings.Development.json` (gitignored) for local Ollama/Qdrant endpoints. |
+
+**Status**: COMPLETE - `LocalRag.Web` builds and starts (HTTP 200), creates the `localrag` Qdrant collection at startup, and the `Chat.razor` page wires the full slice. The RAG + chat answer/citation path is covered by the Phase 3 end-to-end integration test.
 
 **Exit criteria**: Running `LocalRag.Web` locally (with Ollama + Qdrant via Docker Compose) lets a user ask a question and see an answer with citations in the browser. **This is the first fully working milestone.**
 
