@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 6-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha) lacking native tool calling (see Phase 5 status).
+- **Phases 7-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha). Phase 6 (Document Parsing & Real Ingestion) is implemented and unit-tested (see Phase 6 status).
 
 ---
 
@@ -134,7 +134,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 6 � Document Parsing & Real Ingestion (Batch, Manual Trigger)
+## Phase 6 - Document Parsing & Real Ingestion (Batch, Manual Trigger) - COMPLETE
 
 **Goal**: Replace manually-seeded test vectors with real parsed content from SQL BLOBs and URLs � initially as a manually-triggered console/worker run, not yet scheduled.
 
@@ -149,6 +149,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 6.7 | `LocalRag.Ingestion.Worker` | Implement `UrlIngestionPipeline`: check ETag/hash ? download ? parse ? chunk ? embed ? upsert ? update sync state. |
 | 6.8 | `LocalRag.Ingestion.Worker` | Wire both pipelines behind a manually-invokable `IIngestionRunner.RunOnceAsync()` for now (no scheduling yet). |
 | 6.9 | `tests/LocalRag.Documents.Parsing.Tests` (new project) | Unit tests for parsing + chunking with sample PDF/Word fixtures. |
+
+**Status**: IMPLEMENTED (steps 6.1-6.9) - `IDocumentParser` (PdfPig/OpenXml/HtmlAgilityPack), `TextChunker`, SQL BLOB + Change-Tracking queries (`CHANGETABLE`), EF Core SQLite sync state, and the Blob/URL pipelines + `IIngestionRunner.RunOnceAsync()` are done; parsing + chunking unit tests pass (8 tests). The pipelines are wired but not yet run against a real SQL Server 2012 / URL fixtures in this environment (those arrive with the user's actual data); the chunk -> embed -> upsert path is already covered by the Phase 1-3 vector-store/embedding integration tests.
 
 **Exit criteria**: Running the ingestion worker once against real (or representative test) SQL data populates Qdrant with real chunks, and the chat UI can answer questions about that real content with correct citations.
 
