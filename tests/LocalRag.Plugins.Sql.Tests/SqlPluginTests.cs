@@ -1,0 +1,100 @@
+using LocalRag.Data.Sql;
+using LocalRag.Shared;
+using Xunit;
+
+namespace LocalRag.Plugins.Sql.Tests;
+
+/// <summary>
+/// Unit tests for <see cref="SqlPlugin"/> using a fake <see cref="ISqlRepository"/>
+/// — no database access required.
+/// </summary>
+public class SqlPluginTests
+{
+    [Fact]
+    public async Task GetOrderByIdAsync_ReturnsFormattedOrder_AndAddsSqlRowCitation()
+    {
+        var repo = new FakeRepository(new OrderRecord(123, "Acme Corp", new DateTime(2024, 1, 15), "Shipped", 1234.56m));
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(repo, collector);
+
+        var citations = collector.Begin();
+        try
+        {
+            var result = await plugin.GetOrderByIdAsync(123);
+
+            Assert.Contains("Order #123", result);
+            Assert.Contains("Shipped", result);
+
+            var citation = Assert.Single(citations);
+            Assert.Equal(CitationSourceType.SqlRow, citation.SourceType);
+            Assert.Equal("123", citation.Reference);
+            Assert.Equal("Order #123", citation.Label);
+        }
+        finally
+        {
+            collector.End();
+        }
+    }
+
+    [Fact]
+    public async Task GetOrderByIdAsync_ReturnsNotFound_AndAddsNoCitation()
+    {
+        var repo = new FakeRepository();
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(repo, collector);
+
+        var citations = collector.Begin();
+        try
+        {
+            var result = await plugin.GetOrderByIdAsync(999);
+
+            Assert.Contains("No order found", result);
+            Assert.Empty(citations);
+        }
+        finally
+        {
+            collector.End();
+        }
+    }
+
+    [Fact]
+    public async Task SearchOrdersByCustomerAsync_ReturnsAllMatches_WithOneCitationEach()
+    {
+        var repo = new FakeRepository(
+            new OrderRecord(1, "Acme Corp", new DateTime(2024, 1, 1), "Shipped", 100m),
+            new OrderRecord(2, "Acme Corp", new DateTime(2024, 2, 1), "Pending", 200m));
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(repo, collector);
+
+        var citations = collector.Begin();
+        try
+        {
+            var result = await plugin.SearchOrdersByCustomerAsync("Acme");
+
+            Assert.Contains("Order #1", result);
+            Assert.Contains("Order #2", result);
+            Assert.Equal(2, citations.Count);
+            Assert.All(citations, c => Assert.Equal(CitationSourceType.SqlRow, c.SourceType));
+        }
+        finally
+        {
+            collector.End();
+        }
+    }
+
+    private sealed class FakeRepository : ISqlRepository
+    {
+        private readonly List<OrderRecord> _orders;
+
+        public FakeRepository(params OrderRecord[] orders) => _orders = orders.ToList();
+
+        public Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_orders.FirstOrDefault(o => o.OrderId == orderId));
+
+        public Task<IReadOnlyList<OrderRecord>> SearchOrdersByCustomerAsync(
+            string customerName,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OrderRecord>>(
+                _orders.Where(o => o.CustomerName.Contains(customerName, StringComparison.OrdinalIgnoreCase)).ToList());
+    }
+}

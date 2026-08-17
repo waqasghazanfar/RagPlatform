@@ -1,0 +1,72 @@
+using System.ComponentModel;
+using LocalRag.Data.Sql;
+using LocalRag.Shared;
+using Microsoft.SemanticKernel;
+
+namespace LocalRag.Plugins.Sql;
+
+/// <summary>
+/// Semantic Kernel plugin exposing bounded, parameterized SQL lookups as
+/// <c>[KernelFunction]</c>s. The LLM routes structured questions to these
+/// functions via SK function-calling; each invocation records a
+/// <see cref="Citation"/> of type <see cref="CitationSourceType.SqlRow"/>.
+/// </summary>
+public sealed class SqlPlugin
+{
+    public const string PluginName = "Sql";
+
+    private readonly ISqlRepository _repository;
+    private readonly SqlCitationCollector _citations;
+
+    public SqlPlugin(ISqlRepository repository, SqlCitationCollector citations)
+    {
+        _repository = repository;
+        _citations = citations;
+    }
+
+    [KernelFunction("GetOrderById")]
+    [Description("Gets a single order by its numeric order id. Use when the user asks about a specific order, e.g. 'what is the status of order 123?'.")]
+    public async Task<string> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default)
+    {
+        var order = await _repository.GetOrderByIdAsync(orderId, cancellationToken).ConfigureAwait(false);
+
+        if (order is null)
+        {
+            return $"No order found with id {orderId}.";
+        }
+
+        _citations.Add(ToCitation(order));
+
+        return $"Order #{order.OrderId}: customer '{order.CustomerName}', " +
+               $"date {order.OrderDate:yyyy-MM-dd}, status '{order.Status}', " +
+               $"total {order.TotalAmount:C}.";
+    }
+
+    [KernelFunction("SearchOrdersByCustomer")]
+    [Description("Searches orders by customer name (partial match). Use when the user asks about a customer's orders.")]
+    public async Task<string> SearchOrdersByCustomerAsync(string customerName, CancellationToken cancellationToken = default)
+    {
+        var orders = await _repository.SearchOrdersByCustomerAsync(customerName, cancellationToken).ConfigureAwait(false);
+
+        if (orders.Count == 0)
+        {
+            return $"No orders found for customer '{customerName}'.";
+        }
+
+        foreach (var order in orders)
+        {
+            _citations.Add(ToCitation(order));
+        }
+
+        return string.Join("\n", orders.Select(order =>
+            $"Order #{order.OrderId}: status '{order.Status}', " +
+            $"date {order.OrderDate:yyyy-MM-dd}, total {order.TotalAmount:C}."));
+    }
+
+    private static Citation ToCitation(OrderRecord order) => new()
+    {
+        SourceType = CitationSourceType.SqlRow,
+        Label = $"Order #{order.OrderId}",
+        Reference = order.OrderId.ToString(),
+    };
+}

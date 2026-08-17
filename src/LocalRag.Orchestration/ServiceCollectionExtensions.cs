@@ -1,4 +1,5 @@
 using LocalRag.Plugins.Rag;
+using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -40,13 +41,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ISystemInstructionProvider, ConfigurationSystemInstructionProvider>();
         services.AddSingleton<IKernelFactory, KernelFactory>();
         services.AddRagPlugin();
+        services.AddSqlPlugin(configuration);
 
-        // Build the Kernel once, register the RAG plugin into its plugin collection,
-        // and share it across the application lifetime.
+        // Build the Kernel once, register the RAG and SQL plugins into its plugin
+        // collection, and share it across the application lifetime.
         services.AddSingleton(sp =>
         {
             var kernel = sp.GetRequiredService<IKernelFactory>().Build();
             kernel.Plugins.AddFromObject(sp.GetRequiredService<RagPlugin>(), "Rag");
+            kernel.Plugins.AddFromObject(sp.GetRequiredService<SqlPlugin>(), SqlPlugin.PluginName);
             return kernel;
         });
 

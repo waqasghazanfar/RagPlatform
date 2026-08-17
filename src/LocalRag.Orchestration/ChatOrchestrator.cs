@@ -1,5 +1,7 @@
 using LocalRag.Plugins.Rag;
+using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
+using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
 
@@ -15,15 +17,21 @@ public sealed class ChatOrchestrator : IChatOrchestrator
     private readonly Kernel _kernel;
     private readonly ISystemInstructionProvider _systemInstructionProvider;
     private readonly RagPlugin _ragPlugin;
+    private readonly SqlCitationCollector _sqlCitations;
+    private readonly bool _enableFunctionCalling;
 
     public ChatOrchestrator(
         Kernel kernel,
         ISystemInstructionProvider systemInstructionProvider,
-        RagPlugin ragPlugin)
+        RagPlugin ragPlugin,
+        SqlCitationCollector sqlCitations,
+        IOptions<LlmProviderOptions> llmOptions)
     {
         _kernel = kernel;
         _systemInstructionProvider = systemInstructionProvider;
         _ragPlugin = ragPlugin;
+        _sqlCitations = sqlCitations;
+        _enableFunctionCalling = llmOptions.Value.EnableFunctionCalling;
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -47,11 +55,37 @@ public sealed class ChatOrchestrator : IChatOrchestrator
             chatHistory.AddMessage(ToAuthorRole(message.Role), message.Content);
         }
 
-        var response = await chatService
+        if (_enableFunctionCalling)
+        {
+            // SK function calling (auto-invoke) routes structured lookups to the
+            // SQL plugin (Phase 5). Requires a provider that supports native tool
+            // calling (the Ollama connector does not yet - see Phase 9).
+            var executionSettings = new PromptExecutionSettings
+            {
+                FunctionChoiceBehavior = FunctionChoiceBehavior.Auto(),
+            };
+
+            var sqlCitations = _sqlCitations.Begin();
+            try
+            {
+                var response = await chatService
+                    .GetChatMessageContentAsync(chatHistory, executionSettings, _kernel, cancellationToken)
+                    .ConfigureAwait(false);
+
+                var citations = search.Citations.Concat(sqlCitations).ToList();
+                return new ChatResponse(response.Content ?? string.Empty, citations);
+            }
+            finally
+            {
+                _sqlCitations.End();
+            }
+        }
+
+        var plainResponse = await chatService
             .GetChatMessageContentAsync(chatHistory, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return new ChatResponse(response.Content ?? string.Empty, search.Citations);
+        return new ChatResponse(plainResponse.Content ?? string.Empty, search.Citations);
     }
 
     private static string BuildSystemPrompt(string instruction, string context)

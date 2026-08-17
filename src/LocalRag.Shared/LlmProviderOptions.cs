@@ -33,4 +33,11 @@ public sealed class LlmProviderOptions
 
     /// <summary>Required only for hosted providers (Phase 9); left null for Ollama.</summary>
     public string? ApiKey { get; init; }
+
+    /// <summary>
+    /// Enables SK function calling (auto-invoke) so the model can route structured
+    /// lookups to the SQL plugin. Requires a provider that supports native tool
+    /// calling (the Ollama connector does not yet). Default false.
+    /// </summary>
+    public bool EnableFunctionCalling { get; init; }
 }

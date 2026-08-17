@@ -1,4 +1,4 @@
-# LocalRag — Solution Design
+# LocalRag ï¿½ Solution Design
 
 > **Scope of this document**: Full architecture, design rationale, project structure, and technology decisions for the LocalRag on-premises RAG platform. This is the primary design reference; `.github/copilot-instructions.md` links here and to the other docs in this folder.
 
@@ -77,7 +77,7 @@ graph TB
 | **Semantic Kernel** for orchestration | Native .NET, first-class Ollama connector support, plugin model maps cleanly to RAG + SQL tools. |
 | **Qdrant** over Milvus Lite / ChromaDB | Mature official **.NET client** (`Qdrant.Client`), disk-backed storage (RAM-friendly), Docker-friendly, supports metadata filtering + HNSW. Milvus Lite is Python-first; ChromaDB is RAM-heavy and caps ~1M vectors. |
 | **Bounded/parameterized SQL functions**, not free-form Text-to-SQL | SQL Server 2012 has limited security surface; letting an LLM generate arbitrary SQL against production data is an unacceptable risk. Expose specific, reviewed, parameterized query functions as SK plugin functions instead. |
-| **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure — fits "cheapest possible" constraint. |
+| **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure ï¿½ fits "cheapest possible" constraint. |
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
 | **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. |
 | **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. |
@@ -155,7 +155,7 @@ LocalRag.sln
 ?   ??? LocalRag.Data.VectorStore    (Qdrant client abstraction: upsert, search, filtering)
 ?   ??? LocalRag.Documents.Parsing   (PdfPig / OpenXml parsers, chunking logic)
 ?   ??? LocalRag.Shared              (DTOs, interfaces, options/config classes shared across projects)
-?   ??? LocalRag.SyncState           (SQLite state tracking for ingestion sync — last row version, URL hash, timestamps)
+?   ??? LocalRag.SyncState           (SQLite state tracking for ingestion sync ï¿½ last row version, URL hash, timestamps)
 ??? tests/
 ?   ??? LocalRag.Plugins.Rag.Tests
 ?   ??? LocalRag.Plugins.Sql.Tests
@@ -169,16 +169,16 @@ LocalRag.sln
 
 ### 6.1 Project Responsibilities Quick Reference
 
-- **LocalRag.Web** — Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
-- **LocalRag.Orchestration** — Owns `Kernel` construction, Ollama connector registration, plugin registration, prompt/system-instruction injection.
-- **LocalRag.Plugins.Rag** — `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
-- **LocalRag.Plugins.Sql** — Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) — **never** free-form SQL generation.
-- **LocalRag.Ingestion.Worker** — Polls SQL Change Tracking + URL sources, extracts/parses/chunks/embeds, upserts to Qdrant, tracks state in SQLite.
-- **LocalRag.Data.Sql** — Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction.
-- **LocalRag.Data.VectorStore** — Qdrant collection management, upsert, filtered similarity search.
-- **LocalRag.Documents.Parsing** — PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
-- **LocalRag.SyncState** — EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping.
-- **LocalRag.Shared** — `ChatMessage`, `Citation`, `ChunkMetadata`, `SystemInstructionSettings`, `IOptions<T>` config classes.
+- **LocalRag.Web** ï¿½ Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
+- **LocalRag.Orchestration** ï¿½ Owns `Kernel` construction, Ollama connector registration, plugin registration, prompt/system-instruction injection.
+- **LocalRag.Plugins.Rag** ï¿½ `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
+- **LocalRag.Plugins.Sql** ï¿½ Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) ï¿½ **never** free-form SQL generation.
+- **LocalRag.Ingestion.Worker** ï¿½ Polls SQL Change Tracking + URL sources, extracts/parses/chunks/embeds, upserts to Qdrant, tracks state in SQLite.
+- **LocalRag.Data.Sql** ï¿½ Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction.
+- **LocalRag.Data.VectorStore** ï¿½ Qdrant collection management, upsert, filtered similarity search.
+- **LocalRag.Documents.Parsing** ï¿½ PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
+- **LocalRag.SyncState** ï¿½ EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping.
+- **LocalRag.Shared** ï¿½ `ChatMessage`, `Citation`, `ChunkMetadata`, `SystemInstructionSettings`, `IOptions<T>` config classes.
 
 Per-project conventions and detailed responsibilities are also tracked in [`project-guidelines.md`](./project-guidelines.md).
 
@@ -202,8 +202,9 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 
 > Update this section as decisions are made or requirements change.
 
-- [ ] Which quantized model to standardize on (Llama-3-8B-Instruct vs Mistral-7B) — **pending decision**.
+- [ ] Which quantized model to standardize on (Llama-3-8B-Instruct vs Mistral-7B) ï¿½ **pending decision**.
+- [ ] SK function-calling (SQL plugin routing, Phase 5) does not work with the Ollama connector (1.79.0-alpha) because it lacks native tool calling. To enable it, wire a function-calling-capable provider (e.g., SK's OpenAI-compatible connector against Ollama's `/v1` endpoint) ï¿½ or wait for the Ollama connector to add tool support.
 - [ ] Embedding model choice (must match Ollama-supported embedding models).
-- [ ] Exact list of SQL tables/columns holding BLOB files and URL references — **needed for `LocalRag.Data.Sql` schema mapping**.
-- [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables — confirm DBA access to enable this.
-- [ ] Authentication/authorization model for the Blazor Web UI — not yet defined (assume single-tenant/internal-only for now).
+- [ ] Exact list of SQL tables/columns holding BLOB files and URL references ï¿½ **needed for `LocalRag.Data.Sql` schema mapping**.
+- [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables ï¿½ confirm DBA access to enable this.
+- [ ] Authentication/authorization model for the Blazor Web UI ï¿½ not yet defined (assume single-tenant/internal-only for now).

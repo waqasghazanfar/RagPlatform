@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 5-9 are not started.** Phases 1-4 are complete (the vertical slice now works end-to-end: Web UI -> Orchestration -> RAG -> Qdrant/Ollama).
+- **Phases 6-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha) lacking native tool calling (see Phase 5 status).
 
 ---
 
@@ -127,6 +127,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 5.5 | `LocalRag.Plugins.Sql` | Add `AddSqlPlugin(this IServiceCollection, IConfiguration)` DI extension method. |
 | 5.6 | `LocalRag.Orchestration` | Register `SqlPlugin` into the `Kernel` alongside `RagPlugin`. |
 | 5.7 | `tests/LocalRag.Plugins.Sql.Tests` (new project) | Unit tests with a fake `ISqlRepository`. |
+
+**Status**: IMPLEMENTED (steps 5.1-5.7) - `ISqlRepository` + `SqlServerRepository` (Dapper, parameterized/read-only), `SqlPlugin` (`[KernelFunction]`s), `AddSqlPlugin` DI, and kernel registration are done; unit tests pass. **Exit criteria BLOCKED**: the Ollama connector (1.79.0-alpha) does not support native tool calling, so SK function-calling does not route to the SQL plugin with Ollama (verified: the model describes the function but emits no tool call). Enable once a function-calling-capable provider is wired (Phase 9: OpenAI-compatible connector against Ollama's `/v1` endpoint, or a future Ollama connector).
 
 **Exit criteria**: A question that requires structured lookup (e.g., "what's the status of order 123?") is correctly routed by SK function-calling to the SQL plugin and answered with a `SqlRow` citation.
 
