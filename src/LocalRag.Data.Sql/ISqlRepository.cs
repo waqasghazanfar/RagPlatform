@@ -14,4 +14,29 @@ public interface ISqlRepository
     Task<IReadOnlyList<OrderRecord>> SearchOrdersByCustomerAsync(
         string customerName,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the current change-tracking version of the database.</summary>
+    Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the keys changed since <paramref name="lastVersion"/> for a table.</summary>
+    Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
+        string tableName,
+        string keyColumn,
+        long lastVersion,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns the VARBINARY blob content for the given row keys.</summary>
+    Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns all (key, URL) pairs from a table's URL column.</summary>
+    Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        CancellationToken cancellationToken = default);
 }

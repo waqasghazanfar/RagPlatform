@@ -38,6 +38,74 @@ public sealed class SqlServerRepository : ISqlRepository
         return rows.ToList();
     }
 
+    public async Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        return await connection
+            .ExecuteScalarAsync<long>("SELECT CHANGE_TRACKING_CURRENT_VERSION();")
+            .ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
+        string tableName,
+        string keyColumn,
+        long lastVersion,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var sql =
+            $"SELECT CT.SYS_CHANGE_VERSION AS Version, CT.{SqlIdentifier.Quote(keyColumn)} AS [Key] " +
+            $"FROM CHANGETABLE(CHANGES {SqlIdentifier.Quote(tableName)}, @Version) AS CT";
+
+        var rows = await connection
+            .QueryAsync<ChangedRow>(sql, new { Version = lastVersion })
+            .ConfigureAwait(false);
+
+        return rows.ToList();
+    }
+
+    public async Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default)
+    {
+        if (keys.Count == 0)
+        {
+            return Array.Empty<BlobRow>();
+        }
+
+        await using var connection = CreateConnection();
+        var sql =
+            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Content " +
+            $"FROM {SqlIdentifier.Quote(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} IN @Keys";
+
+        var rows = await connection
+            .QueryAsync<BlobRow>(sql, new { Keys = keys })
+            .ConfigureAwait(false);
+
+        return rows.ToList();
+    }
+
+    public async Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var sql =
+            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.Quote(tableName)}";
+
+        var rows = await connection
+            .QueryAsync<UrlRow>(sql)
+            .ConfigureAwait(false);
+
+        return rows.ToList();
+    }
+
     private SqlConnection CreateConnection()
     {
         if (string.IsNullOrWhiteSpace(_options.ConnectionString))

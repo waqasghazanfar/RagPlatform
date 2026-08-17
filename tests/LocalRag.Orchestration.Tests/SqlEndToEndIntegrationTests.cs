@@ -139,5 +139,20 @@ public class SqlEndToEndIntegrationTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<OrderRecord>>(
                 _orders.Where(o => o.CustomerName.Contains(customerName, StringComparison.OrdinalIgnoreCase)).ToList());
+
+        public Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(0L);
+
+        public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
+            string tableName, string keyColumn, long lastVersion, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ChangedRow>>(Array.Empty<ChangedRow>());
+
+        public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
     }
 }
