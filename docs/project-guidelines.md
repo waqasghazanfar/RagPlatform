@@ -1,4 +1,4 @@
-# LocalRag — Project Guidelines & Conventions
+# LocalRag ï¿½ Project Guidelines & Conventions
 
 > **Scope of this document**: Coding conventions, per-project responsibilities, and standards for the LocalRag solution. See [`solution-design.md`](./solution-design.md) for architecture and rationale.
 
@@ -8,12 +8,12 @@
 
 - Target framework: **.NET 8** (LTS) unless stated otherwise.
 - Use **nullable reference types** enabled across all projects.
-- Use **dependency injection** for all services (Ollama client, Qdrant client, SQL repositories) — no static singletons except configuration options.
+- Use **dependency injection** for all services (Ollama client, Qdrant client, SQL repositories) ï¿½ no static singletons except configuration options.
 - SQL access: **parameterized queries only**, no string concatenation of user input. Read-only DB login for SQL Server 2012 connections.
 - Prefer **async/await** end-to-end (`Async` suffix on I/O-bound methods).
 - Each project should expose an `IServiceCollection` extension method (e.g., `AddRagPlugin(...)`) for clean DI registration from `LocalRag.Web`/`LocalRag.Ingestion.Worker`.
 - Citations returned to the UI must include: source type (`SqlRow` / `Document` / `Url`), a human-readable label, and a resolvable reference (row id, doc chunk id, or URL).
-- Keep secrets (connection strings, API keys) out of source — use `appsettings.Development.json` (gitignored) or environment variables / Docker secrets.
+- Keep secrets (connection strings, API keys) out of source ï¿½ use `appsettings.Development.json` (gitignored) or environment variables / Docker secrets.
 
 ---
 
@@ -32,7 +32,7 @@
 - Depends on: `LocalRag.Data.VectorStore`, `LocalRag.Shared`.
 
 ### LocalRag.Plugins.Sql
-- Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) — **never** free-form SQL generation.
+- Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) ï¿½ **never** free-form SQL generation.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Shared`.
 
 ### LocalRag.Ingestion.Worker
@@ -96,7 +96,7 @@ graph LR
 
 | Project | Packages |
 |---|---|
-| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, Ollama connector (official or community) |
+| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.Ollama` |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
@@ -104,4 +104,7 @@ graph LR
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
 | `LocalRag.Web` | Blazor Server built-in (`Microsoft.AspNetCore.Components.Web`) |
 
-**Note on package versions**: When adding a `PackageReference` that is also a transitive dependency of another package (e.g., `Microsoft.Extensions.DependencyInjection.Abstractions` via `Microsoft.SemanticKernel`), avoid pinning a version lower than what the transitive dependency requires — this causes `NU1605` package downgrade errors. Prefer omitting the explicit reference unless a specific version override is required.
+**Note on package versions**: When adding a `PackageReference` that is also a transitive dependency of another package (e.g., `Microsoft.Extensions.DependencyInjection.Abstractions` via `Microsoft.SemanticKernel`), avoid pinning a version lower than what the transitive dependency requires ï¿½ this causes `NU1605` package downgrade errors. Prefer omitting the explicit reference unless a specific version override is required.
+
+- **Ollama connector is alpha-only**: `Microsoft.SemanticKernel.Connectors.Ollama` ships only `*-alpha` versions; it is pinned to `1.79.0-alpha` to match the resolved `Microsoft.SemanticKernel` `1.79.0`.
+- **Microsoft.Extensions version skew**: `Microsoft.SemanticKernel` 1.79.0 pulls `Microsoft.Extensions.*` **10.x** (not 8.x). The `LocalRag.Orchestration` project therefore uses `10.*` for any explicit `Microsoft.Extensions` reference (e.g. `Microsoft.Extensions.Options.ConfigurationExtensions`). Other projects (e.g. `LocalRag.Data.VectorStore`) use `8.*` independently; NuGet unifies upward when both are referenced by a consumer (Phase 4+).

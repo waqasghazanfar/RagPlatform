@@ -1,0 +1,43 @@
+# LocalRag infrastructure for local development.
+#
+# Starts Qdrant (vector store) and Ollama (LLM/embedding serving). Both use
+# named volumes so data survives container restarts.
+#
+# Usage:
+#   docker compose up -d          # start both services
+#   docker compose logs -f qdrant # tail Qdrant logs
+#   docker compose down           # stop (keeps volumes)
+#
+# Notes:
+# - Qdrant exposes 6333 (REST) and 6334 (gRPC). The .NET client uses gRPC:6334.
+# - Ollama serves its API on 11434.
+# - On a host with an Intel Arc GPU, add the /dev/dri device mapping (commented
+#   below) and see Ollama's Intel GPU docs; on Windows this typically runs via
+#   WSL2 or a native Ollama install instead of this container.
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: localrag-qdrant
+    ports:
+      - "6333:6333" # REST API
+      - "6334:6334" # gRPC
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: localrag-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    # Intel Arc GPU passthrough (Linux hosts):
+    # devices:
+    #   - /dev/dri:/dev/dri
+    restart: unless-stopped
+
+volumes:
+  qdrant_storage:
+  ollama_data:

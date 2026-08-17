@@ -7,6 +7,8 @@ namespace LocalRag.Shared;
 /// </summary>
 public sealed class SystemInstructionSettings
 {
+    public const string SectionName = "SystemInstruction";
+
     public required string InstructionText { get; init; }
 
     public DateTimeOffset LastModified { get; init; } = DateTimeOffset.UtcNow;

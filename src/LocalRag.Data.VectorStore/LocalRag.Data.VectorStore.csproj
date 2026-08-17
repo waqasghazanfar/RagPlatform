@@ -8,6 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="Qdrant.Client" Version="1.*" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="8.*" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="8.*" />
   </ItemGroup>
 
   <ItemGroup>

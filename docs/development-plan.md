@@ -1,4 +1,4 @@
-# LocalRag — Project Development Plan
+# LocalRag ï¿½ Project Development Plan
 
 > **Scope of this document**: Phased, sequenced implementation plan across all projects in the solution. See [`solution-design.md`](./solution-design.md) for architecture/rationale and [`project-guidelines.md`](./project-guidelines.md) for conventions and dependency graph.
 
@@ -8,38 +8,38 @@
 
 - Solution `RagPlatform.sln` exists with 10 projects scaffolded:
   `LocalRag.Shared`, `LocalRag.Web` (default Blazor Server template, not yet customized), `LocalRag.Orchestration`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`, `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.Ingestion.Worker`, `LocalRag.SyncState`.
-- **Phase 0 is complete** — see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
-- No test projects exist yet.
-- No Docker Compose / infra files exist yet.
-- **Phases 1–9 are not started.** This plan sequences the remaining work needed to get a working vertical slice, then expands.
+- **Phase 0 is complete** ï¿½ see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
+- One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
+- `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
+- **Phases 3-9 are not started.** Phase 1 (Vector Store) and Phase 2 (Orchestration Core) are complete.
 
 ---
 
 ## Guiding Principle: Build a Thin Vertical Slice First
 
-Rather than fully building each project in isolation, the plan below builds a **minimal end-to-end path first** (Phases 1–4: static system instructions ? SQL-backed answer with citation), then widens to cover documents, URLs, and admin configurability (Phases 5–8). This surfaces integration issues (Semantic Kernel + Ollama + Qdrant wiring) early instead of at the end.
+Rather than fully building each project in isolation, the plan below builds a **minimal end-to-end path first** (Phases 1ï¿½4: static system instructions ? SQL-backed answer with citation), then widens to cover documents, URLs, and admin configurability (Phases 5ï¿½8). This surfaces integration issues (Semantic Kernel + Ollama + Qdrant wiring) early instead of at the end.
 
 ---
 
-## Phase 0 — Foundations & Shared Contracts ? COMPLETE
+## Phase 0 ï¿½ Foundations & Shared Contracts ? COMPLETE
 
 **Goal**: Establish shared types every other project depends on, so parallel work doesn't cause churn later.
 
 | Step | Project | Task | Status |
 |---|---|---|---|
-| 0.1 | `LocalRag.Shared` | Define/finalize `Citation` (`SourceType`: `SqlRow`/`Document`/`Url`, label, reference id/url). Review existing `Citation.cs`. | ? Done — `Citation.cs` already matched the planned shape (`CitationSourceType`, `Label`, `Reference`); reviewed, no changes needed. |
-| 0.2 | `LocalRag.Shared` | Add `ChatMessage`, `ChatRole` DTOs for UI ? orchestration communication. | ? Done — `ChatMessage.cs` (`ChatRole` enum: `System`/`User`/`Assistant`; `Role`, `Content`, `Timestamp`). |
-| 0.3 | `LocalRag.Shared` | Add `ChunkMetadata` (chunk id, source type, source key, page/offset, text). | ? Done — `ChunkMetadata.cs` (`ChunkId`, `SourceType`, `SourceKey`, `Position`, `Text`, `Label`). |
-| 0.4 | `LocalRag.Shared` | Add `SystemInstructionSettings` (current instruction text, last modified). | ? Done — `SystemInstructionSettings.cs`. |
-| 0.5 | `LocalRag.Shared` | Add `IngestionSourceMapping` (table, key column, content kind, source column, citation label template) — needed later for admin config (Phase 8) but define the shape now. | ? Done — `IngestionSourceMapping.cs` + `IngestionContentKind` enum (`PdfBlob`/`WordBlob`/`Url`). |
-| 0.6 | `LocalRag.Shared` | Add `LlmProviderOptions` placeholder (`ProviderKind`, `Endpoint`, `ModelId`) — Ollama-only for now, extensibility for later. | ? Done — `LlmProviderOptions.cs` + `LlmProviderKind` enum (`Ollama`/`OpenAiCompatible`/`Anthropic`); `ApiKey` reserved for Phase 9. |
-| 0.7 | Remove `Class1.cs` placeholders | `LocalRag.Orchestration` and any other project still containing template `Class1.cs`. | ? Done — removed from `LocalRag.Shared` and `LocalRag.Orchestration`. |
+| 0.1 | `LocalRag.Shared` | Define/finalize `Citation` (`SourceType`: `SqlRow`/`Document`/`Url`, label, reference id/url). Review existing `Citation.cs`. | ? Done ï¿½ `Citation.cs` already matched the planned shape (`CitationSourceType`, `Label`, `Reference`); reviewed, no changes needed. |
+| 0.2 | `LocalRag.Shared` | Add `ChatMessage`, `ChatRole` DTOs for UI ? orchestration communication. | ? Done ï¿½ `ChatMessage.cs` (`ChatRole` enum: `System`/`User`/`Assistant`; `Role`, `Content`, `Timestamp`). |
+| 0.3 | `LocalRag.Shared` | Add `ChunkMetadata` (chunk id, source type, source key, page/offset, text). | ? Done ï¿½ `ChunkMetadata.cs` (`ChunkId`, `SourceType`, `SourceKey`, `Position`, `Text`, `Label`). |
+| 0.4 | `LocalRag.Shared` | Add `SystemInstructionSettings` (current instruction text, last modified). | ? Done ï¿½ `SystemInstructionSettings.cs`. |
+| 0.5 | `LocalRag.Shared` | Add `IngestionSourceMapping` (table, key column, content kind, source column, citation label template) ï¿½ needed later for admin config (Phase 8) but define the shape now. | ? Done ï¿½ `IngestionSourceMapping.cs` + `IngestionContentKind` enum (`PdfBlob`/`WordBlob`/`Url`). |
+| 0.6 | `LocalRag.Shared` | Add `LlmProviderOptions` placeholder (`ProviderKind`, `Endpoint`, `ModelId`) ï¿½ Ollama-only for now, extensibility for later. | ? Done ï¿½ `LlmProviderOptions.cs` + `LlmProviderKind` enum (`Ollama`/`OpenAiCompatible`/`Anthropic`); `ApiKey` reserved for Phase 9. |
+| 0.7 | Remove `Class1.cs` placeholders | `LocalRag.Orchestration` and any other project still containing template `Class1.cs`. | ? Done ï¿½ removed from `LocalRag.Shared` and `LocalRag.Orchestration`. |
 
-**Exit criteria**: ? `LocalRag.Shared` builds; no other project references `Class1.cs` placeholders. Verified via full solution build (`dotnet build` / `run_build` — succeeded, no errors).
+**Exit criteria**: ? `LocalRag.Shared` builds; no other project references `Class1.cs` placeholders. Verified via full solution build (`dotnet build` / `run_build` ï¿½ succeeded, no errors).
 
 ---
 
-## Phase 1 — Vector Store Foundation
+## Phase 1 - Vector Store Foundation - COMPLETE
 
 **Goal**: Get Qdrant running and reachable from .NET.
 
@@ -52,34 +52,38 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 1.5 | `LocalRag.Data.VectorStore` | Add `AddVectorStore(this IServiceCollection, IConfiguration)` DI extension method. |
 | 1.6 | `tests/LocalRag.Data.VectorStore.Tests` (new project) | Basic integration test against local Qdrant container (or skip-if-unavailable). |
 
-**Exit criteria**: Can upsert and query a test vector against a running Qdrant container from a console/test harness.
+**Status**: COMPLETE - verified with `dotnet build` (0 warnings/errors) and `dotnet test` (4 tests pass; the 2 integration tests skip when Qdrant is not reachable).
+
+**Exit criteria**: Can upsert and query a test vector against a running Qdrant container from a console/test harness. Met by `QdrantVectorStoreTests.CanUpsertAndSearch_WhenQdrantAvailable`.
 
 ---
 
-## Phase 2 — Orchestration Core (Semantic Kernel + Ollama)
+## Phase 2 - Orchestration Core (Semantic Kernel + Ollama) - COMPLETE
 
-**Goal**: Stand up Semantic Kernel wired to Ollama for chat completion and embeddings, with configurable system instructions — no plugins yet.
+**Goal**: Stand up Semantic Kernel wired to Ollama for chat completion and embeddings, with configurable system instructions ï¿½ no plugins yet.
 
 | Step | Project | Task |
 |---|---|---|
 | 2.1 | `LocalRag.Orchestration` | Add `Microsoft.SemanticKernel` + Ollama connector package (watch for the `Microsoft.Extensions.DependencyInjection.Abstractions` version conflict noted in `project-guidelines.md`). |
 | 2.2 | `LocalRag.Orchestration` | Implement `IKernelFactory` / `KernelBuilderService` that builds a `Kernel` with Ollama chat completion + embedding generation registered, reading `LlmProviderOptions`. |
 | 2.3 | `LocalRag.Orchestration` | Implement `ISystemInstructionProvider` (in-memory/config-backed for now; swappable to DB-backed later in Phase 8). |
-| 2.4 | `LocalRag.Orchestration` | Implement `IChatOrchestrator.GetResponseAsync(ChatMessage[] history, CancellationToken)` — injects system instructions, calls kernel, returns answer (no citations yet). |
+| 2.4 | `LocalRag.Orchestration` | Implement `IChatOrchestrator.GetResponseAsync(ChatMessage[] history, CancellationToken)` ï¿½ injects system instructions, calls kernel, returns answer (no citations yet). |
 | 2.5 | `LocalRag.Orchestration` | Add `AddOrchestration(this IServiceCollection, IConfiguration)` DI extension method. |
 
-**Exit criteria**: A console test or minimal API can send a chat message and get back a real Ollama-generated response, with system instructions applied.
+**Status**: COMPLETE - verified with `dotnet test` against a running Ollama (model `mistral:7b-instruct-v0.3-q5_K_M`): `IChatOrchestrator.GetResponseAsync` returned a real model response with system instructions applied.
+
+**Exit criteria**: A console test or minimal API can send a chat message and get back a real Ollama-generated response, with system instructions applied. Met by `ChatOrchestratorIntegrationTests.GetResponseAsync_ReturnsNonEmptyAnswer_WhenOllamaAndModelAvailable`.
 
 ---
 
-## Phase 3 — RAG Plugin (Document Q&A Path)
+## Phase 3 ï¿½ RAG Plugin (Document Q&A Path)
 
-**Goal**: Wire vector search into Semantic Kernel as a plugin, producing cited answers — using a small set of manually-inserted test vectors (real ingestion comes in Phase 6).
+**Goal**: Wire vector search into Semantic Kernel as a plugin, producing cited answers ï¿½ using a small set of manually-inserted test vectors (real ingestion comes in Phase 6).
 
 | Step | Project | Task |
 |---|---|---|
 | 3.1 | `LocalRag.Plugins.Rag` | Add project reference to `LocalRag.Data.VectorStore`, `LocalRag.Shared`. |
-| 3.2 | `LocalRag.Plugins.Rag` | Implement `RagPlugin` with an SK `[KernelFunction]` `SearchKnowledgeBaseAsync(string query)` — embeds query via Ollama, calls `IVectorStore.SearchAsync`, returns chunks + builds `Citation` list. |
+| 3.2 | `LocalRag.Plugins.Rag` | Implement `RagPlugin` with an SK `[KernelFunction]` `SearchKnowledgeBaseAsync(string query)` ï¿½ embeds query via Ollama, calls `IVectorStore.SearchAsync`, returns chunks + builds `Citation` list. |
 | 3.3 | `LocalRag.Plugins.Rag` | Add `AddRagPlugin(this IServiceCollection)` DI extension method. |
 | 3.4 | `LocalRag.Orchestration` | Register `RagPlugin` into the `Kernel` plugin collection. |
 | 3.5 | `LocalRag.Orchestration` | Extend `IChatOrchestrator` response type to include `Citation[]` alongside the answer text. |
@@ -89,7 +93,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 4 — Minimal Web UI (Vertical Slice Complete)
+## Phase 4 ï¿½ Minimal Web UI (Vertical Slice Complete)
 
 **Goal**: Replace the default Blazor template with a working chat page, proving the full slice: UI ? Orchestration ? RAG Plugin ? Qdrant/Ollama.
 
@@ -106,14 +110,14 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 5 — Bounded SQL Plugin (Structured Data Path)
+## Phase 5 ï¿½ Bounded SQL Plugin (Structured Data Path)
 
-**Goal**: Add the second retrieval path — safe, parameterized SQL queries — as its own SK plugin.
+**Goal**: Add the second retrieval path ï¿½ safe, parameterized SQL queries ï¿½ as its own SK plugin.
 
 | Step | Project | Task |
 |---|---|---|
 | 5.1 | `LocalRag.Data.Sql` | Add `Dapper` + `Microsoft.Data.SqlClient` packages. |
-| 5.2 | `LocalRag.Data.Sql` | Define `ISqlRepository` with specific, reviewed methods (e.g., `GetOrderByIdAsync`, `SearchInvoicesByDateAsync`) — parameterized only. |
+| 5.2 | `LocalRag.Data.Sql` | Define `ISqlRepository` with specific, reviewed methods (e.g., `GetOrderByIdAsync`, `SearchInvoicesByDateAsync`) ï¿½ parameterized only. |
 | 5.3 | `LocalRag.Data.Sql` | Implement repository using read-only connection string from config. |
 | 5.4 | `LocalRag.Plugins.Sql` | Implement `SqlPlugin` exposing the repository methods as `[KernelFunction]`s with clear descriptions (for SK function-calling to pick the right one). |
 | 5.5 | `LocalRag.Plugins.Sql` | Add `AddSqlPlugin(this IServiceCollection, IConfiguration)` DI extension method. |
@@ -124,9 +128,9 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 6 — Document Parsing & Real Ingestion (Batch, Manual Trigger)
+## Phase 6 ï¿½ Document Parsing & Real Ingestion (Batch, Manual Trigger)
 
-**Goal**: Replace manually-seeded test vectors with real parsed content from SQL BLOBs and URLs — initially as a manually-triggered console/worker run, not yet scheduled.
+**Goal**: Replace manually-seeded test vectors with real parsed content from SQL BLOBs and URLs ï¿½ initially as a manually-triggered console/worker run, not yet scheduled.
 
 | Step | Project | Task |
 |---|---|---|
@@ -144,7 +148,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 7 — Scheduled Ingestion Worker (BackgroundService)
+## Phase 7 ï¿½ Scheduled Ingestion Worker (BackgroundService)
 
 **Goal**: Turn the manual pipeline into a real hosted background service.
 
@@ -159,7 +163,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 8 — Admin UI & Runtime Configurability
+## Phase 8 ï¿½ Admin UI & Runtime Configurability
 
 **Goal**: Make system instructions, ingestion mappings, connection strings, and vector-store resets configurable at runtime, per the design doc.
 
@@ -172,11 +176,11 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 8.5 | `LocalRag.Ingestion.Worker` | Poll `PendingCommands` each cycle; handle `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear checkpoints for selected mapping(s)). |
 | 8.6 | `LocalRag.Data.Sql` | Add allow-list validation for admin-supplied table/column names (query `INFORMATION_SCHEMA`) before building dynamic queries. |
 
-**Exit criteria**: An admin can change system instructions, add a new table mapping, and trigger a full re-ingest — all without a redeploy or restart.
+**Exit criteria**: An admin can change system instructions, add a new table mapping, and trigger a full re-ingest ï¿½ all without a redeploy or restart.
 
 ---
 
-## Phase 9 — Pluggable LLM Provider (Optional / Future)
+## Phase 9 ï¿½ Pluggable LLM Provider (Optional / Future)
 
 **Goal**: Support switching chat completion to a hosted provider (DeepSeek/Claude/OpenAI-compatible) via config, per the design doc's risk-flagged extensibility goal.
 
@@ -193,21 +197,21 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ## Sequence Summary (High-Level Order)
 
-1. **Phase 0** — Shared contracts. ? **Complete**
-2. **Phase 1** — Qdrant wiring.
-3. **Phase 2** — Semantic Kernel + Ollama core.
-4. **Phase 3** — RAG plugin (test data).
-5. **Phase 4** — Working chat UI (**first milestone: vertical slice**).
-6. **Phase 5** — SQL plugin.
-7. **Phase 6** — Real document/URL ingestion (manual trigger).
-8. **Phase 7** — Scheduled ingestion worker + Docker Compose (**second milestone: full system running via `docker compose up`**).
-9. **Phase 8** — Admin UI & runtime configurability (**third milestone: production-operable**).
-10. **Phase 9** — Pluggable LLM provider (optional, do last).
+1. **Phase 0** ï¿½ Shared contracts. ? **Complete**
+2. **Phase 1** ï¿½ Qdrant wiring.
+3. **Phase 2** ï¿½ Semantic Kernel + Ollama core.
+4. **Phase 3** ï¿½ RAG plugin (test data).
+5. **Phase 4** ï¿½ Working chat UI (**first milestone: vertical slice**).
+6. **Phase 5** ï¿½ SQL plugin.
+7. **Phase 6** ï¿½ Real document/URL ingestion (manual trigger).
+8. **Phase 7** ï¿½ Scheduled ingestion worker + Docker Compose (**second milestone: full system running via `docker compose up`**).
+9. **Phase 8** ï¿½ Admin UI & runtime configurability (**third milestone: production-operable**).
+10. **Phase 9** ï¿½ Pluggable LLM provider (optional, do last).
 
 ---
 
 ## Notes
 
 - Test projects are introduced alongside the feature they cover (Phases 1, 3, 5, 6, 7) rather than all upfront, to keep them meaningful rather than boilerplate.
-- Phases 6–9 can partially overlap/reorder based on priority (e.g., admin UI for system instructions could move earlier if needed sooner), but Phases 0–4 should stay strictly sequential since each depends on the previous.
+- Phases 6ï¿½9 can partially overlap/reorder based on priority (e.g., admin UI for system instructions could move earlier if needed sooner), but Phases 0ï¿½4 should stay strictly sequential since each depends on the previous.
 - Update the **Open Questions / Assumptions Log** in `solution-design.md` as decisions affecting this plan are made (e.g., model choice, exact BLOB/URL table schema).

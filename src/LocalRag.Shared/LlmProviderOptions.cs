@@ -19,11 +19,17 @@ public enum LlmProviderKind
 /// </summary>
 public sealed class LlmProviderOptions
 {
+    public const string SectionName = "Llm";
+
     public LlmProviderKind ProviderKind { get; init; } = LlmProviderKind.Ollama;
 
     public required string Endpoint { get; init; }
 
+    /// <summary>Chat completion model id (e.g. "llama3.2:3b").</summary>
     public required string ModelId { get; init; }
+
+    /// <summary>Embedding model id (e.g. "nomic-embed-text"). Used from Phase 3 (RAG).</summary>
+    public string EmbeddingModelId { get; init; } = "nomic-embed-text";
 
     /// <summary>Required only for hosted providers (Phase 9); left null for Ollama.</summary>
     public string? ApiKey { get; init; }

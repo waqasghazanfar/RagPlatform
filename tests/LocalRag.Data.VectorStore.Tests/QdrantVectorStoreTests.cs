@@ -1,0 +1,170 @@
+using System.Net.Sockets;
+using LocalRag.Shared;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace LocalRag.Data.VectorStore.Tests;
+
+/// <summary>
+/// Tests for <see cref="QdrantVectorStore"/>. The integration test requires a
+/// running Qdrant instance (see <c>docker/docker-compose.yml</c>) and is skipped
+/// (with a log message) when Qdrant is not reachable, so the suite is safe to
+/// run on machines without the container. The unit tests always run.
+/// </summary>
+public class QdrantVectorStoreTests
+{
+    private const string Host = "localhost";
+    private const int Port = 6334;
+
+    private readonly ITestOutputHelper _output;
+
+    public QdrantVectorStoreTests(ITestOutputHelper output) => _output = output;
+
+    [Fact]
+    public async Task UpsertAsync_Throws_WhenChunkAndVectorCountsDiffer()
+    {
+        var store = CreateStore();
+
+        var chunk = new ChunkMetadata
+        {
+            ChunkId = "chunk-1",
+            SourceType = CitationSourceType.Document,
+            SourceKey = "doc.pdf",
+            Text = "text",
+            Label = "doc.pdf",
+        };
+
+        // Validation happens before any network call, so this runs without Qdrant.
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.UpsertAsync(new[] { chunk }, Array.Empty<float[]>()));
+
+        Assert.Contains("same length", exception.Message);
+    }
+
+    [Fact]
+    public async Task SearchAsync_Throws_WhenTopKIsNotPositive()
+    {
+        var store = CreateStore();
+
+        var exception = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            store.SearchAsync(new[] { 0.1f, 0.2f }, topK: 0));
+
+        Assert.Equal("topK", exception.ParamName);
+    }
+
+    [Fact]
+    public async Task CanUpsertAndSearch_WhenQdrantAvailable()
+    {
+        if (!await IsQdrantAvailableAsync())
+        {
+            _output.WriteLine($"SKIPPED: Qdrant is not reachable at {Host}:{Port}. Start it with 'docker compose up -d qdrant'.");
+            return;
+        }
+
+        var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
+
+        await store.EnsureCollectionAsync();
+
+        var chunk = new ChunkMetadata
+        {
+            ChunkId = "test-chunk-1",
+            SourceType = CitationSourceType.Document,
+            SourceKey = "test-doc.pdf",
+            Position = 3,
+            Text = "Hello from the integration test",
+            Label = "test-doc.pdf, page 3",
+        };
+
+        float[] vector = [0.1f, 0.2f, 0.3f, 0.4f];
+
+        await store.UpsertAsync(new[] { chunk }, new[] { vector });
+
+        var results = await store.SearchAsync(vector, topK: 1);
+
+        var hit = Assert.Single(results);
+        Assert.Equal("test-chunk-1", hit.Chunk.ChunkId);
+        Assert.Equal(CitationSourceType.Document, hit.Chunk.SourceType);
+        Assert.Equal("test-doc.pdf", hit.Chunk.SourceKey);
+        Assert.Equal(3, hit.Chunk.Position);
+        Assert.Equal("test-doc.pdf, page 3", hit.Chunk.Label);
+        Assert.InRange(hit.Score, 0.99f, 1.0f);
+    }
+
+    [Fact]
+    public async Task SearchAsync_AppliesSourceTypeFilter_WhenQdrantAvailable()
+    {
+        if (!await IsQdrantAvailableAsync())
+        {
+            _output.WriteLine($"SKIPPED: Qdrant is not reachable at {Host}:{Port}.");
+            return;
+        }
+
+        var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
+
+        await store.EnsureCollectionAsync();
+
+        var docChunk = new ChunkMetadata
+        {
+            ChunkId = "doc-chunk",
+            SourceType = CitationSourceType.Document,
+            SourceKey = "doc.pdf",
+            Text = "document text",
+            Label = "doc.pdf",
+        };
+
+        var urlChunk = new ChunkMetadata
+        {
+            ChunkId = "url-chunk",
+            SourceType = CitationSourceType.Url,
+            SourceKey = "https://example.com",
+            Text = "url text",
+            Label = "https://example.com",
+        };
+
+        float[] vector = [1f, 0f, 0f, 0f];
+
+        await store.UpsertAsync(new[] { docChunk, urlChunk }, new[] { vector, vector });
+
+        var filtered = await store.SearchAsync(
+            vector,
+            topK: 10,
+            filter: new VectorSearchFilter { SourceType = CitationSourceType.Url });
+
+        var hit = Assert.Single(filtered);
+        Assert.Equal("url-chunk", hit.Chunk.ChunkId);
+        Assert.Equal(CitationSourceType.Url, hit.Chunk.SourceType);
+    }
+
+    private static QdrantVectorStore CreateStore(string collectionName = "localrag_test")
+    {
+        var options = Options.Create(new VectorStoreOptions
+        {
+            Host = Host,
+            Port = Port,
+            CollectionName = collectionName,
+            VectorSize = 4,
+        });
+
+        return new QdrantVectorStore(options, NullLogger<QdrantVectorStore>.Instance);
+    }
+
+    private static async Task<bool> IsQdrantAvailableAsync()
+    {
+        // Fast reachability probe with a short timeout, so the suite skips
+        // quickly on machines without a Qdrant container instead of waiting for
+        // the gRPC client's full connection timeout.
+        try
+        {
+            using var client = new TcpClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await client.ConnectAsync(Host, Port, cts.Token);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

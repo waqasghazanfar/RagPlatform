@@ -1,0 +1,40 @@
+using LocalRag.Shared;
+
+namespace LocalRag.Data.VectorStore;
+
+/// <summary>
+/// Abstraction over the vector store. Exposes the minimum surface required by
+/// the ingestion pipeline (upsert) and the RAG plugin (search), keeping the
+/// rest of the solution independent of the concrete Qdrant client.
+/// </summary>
+public interface IVectorStore
+{
+    /// <summary>
+    /// Creates the underlying collection if it does not already exist. Safe to
+    /// call multiple times (idempotent).
+    /// </summary>
+    Task EnsureCollectionAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Upserts a batch of chunks together with their corresponding embedding
+    /// vectors. <paramref name="chunks"/> and <paramref name="vectors"/> must be
+    /// the same length; the vector at index <c>i</c> belongs to the chunk at
+    /// index <c>i</c>. Re-upserting a chunk with the same <see cref="ChunkMetadata.ChunkId"/>
+    /// overwrites the previous point (idempotent ingestion).
+    /// </summary>
+    Task UpsertAsync(
+        IReadOnlyList<ChunkMetadata> chunks,
+        IReadOnlyList<float[]> vectors,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Returns the <paramref name="topK"/> most similar chunks to
+    /// <paramref name="queryVector"/>, optionally restricted by metadata
+    /// <paramref name="filter"/>, ordered by descending similarity.
+    /// </summary>
+    Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
+        float[] queryVector,
+        int topK,
+        VectorSearchFilter? filter = null,
+        CancellationToken cancellationToken = default);
+}
