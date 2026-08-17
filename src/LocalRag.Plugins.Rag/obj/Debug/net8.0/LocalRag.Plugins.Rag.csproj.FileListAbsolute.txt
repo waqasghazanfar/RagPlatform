@@ -1,0 +1,17 @@
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Plugins.Rag.deps.json
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Plugins.Rag.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Plugins.Rag.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Data.VectorStore.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Shared.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Shared.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\bin\Debug\net8.0\LocalRag.Data.VectorStore.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.csproj.AssemblyReference.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.GeneratedMSBuildEditorConfig.editorconfig
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.AssemblyInfoInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.AssemblyInfo.cs
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.csproj.CoreCompileInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.BDD9ABB4.Up2Date
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\refint\LocalRag.Plugins.Rag.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\LocalRag.Plugins.Rag.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Rag\obj\Debug\net8.0\ref\LocalRag.Plugins.Rag.dll

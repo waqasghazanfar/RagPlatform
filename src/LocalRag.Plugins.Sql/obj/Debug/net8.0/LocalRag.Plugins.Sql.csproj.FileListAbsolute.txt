@@ -1,0 +1,17 @@
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Plugins.Sql.deps.json
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Plugins.Sql.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Plugins.Sql.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Data.Sql.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Shared.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Shared.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\bin\Debug\net8.0\LocalRag.Data.Sql.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.csproj.AssemblyReference.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.GeneratedMSBuildEditorConfig.editorconfig
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.AssemblyInfoInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.AssemblyInfo.cs
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.csproj.CoreCompileInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.F225A9A4.Up2Date
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\refint\LocalRag.Plugins.Sql.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\LocalRag.Plugins.Sql.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Plugins.Sql\obj\Debug\net8.0\ref\LocalRag.Plugins.Sql.dll

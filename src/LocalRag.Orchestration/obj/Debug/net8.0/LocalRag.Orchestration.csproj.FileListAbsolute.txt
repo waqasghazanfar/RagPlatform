@@ -1,0 +1,15 @@
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\bin\Debug\net8.0\LocalRag.Orchestration.deps.json
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\bin\Debug\net8.0\LocalRag.Orchestration.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\bin\Debug\net8.0\LocalRag.Orchestration.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\bin\Debug\net8.0\LocalRag.Shared.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\bin\Debug\net8.0\LocalRag.Shared.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.csproj.AssemblyReference.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.GeneratedMSBuildEditorConfig.editorconfig
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.AssemblyInfoInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.AssemblyInfo.cs
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.csproj.CoreCompileInputs.cache
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.28C9E647.Up2Date
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\refint\LocalRag.Orchestration.dll
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\LocalRag.Orchestration.pdb
+D:\VisualstudioOnine\Ikram\localRag\src\LocalRag.Orchestration\obj\Debug\net8.0\ref\LocalRag.Orchestration.dll
