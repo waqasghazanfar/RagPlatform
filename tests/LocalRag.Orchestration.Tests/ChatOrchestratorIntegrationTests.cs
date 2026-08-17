@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Text.Json;
+using LocalRag.Data.VectorStore;
 using LocalRag.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -28,23 +29,26 @@ public class ChatOrchestratorIntegrationTests
     {
         var model = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? DefaultModel;
 
-        if (!await IsOllamaAvailableAsync() || !await IsModelAvailableAsync(model))
+        if (!await IsOllamaAvailableAsync() || !await IsQdrantAvailableAsync() || !await IsModelAvailableAsync(model))
         {
-            _output.WriteLine($"SKIPPED: Ollama at {OllamaEndpoint} is not reachable, or model '{model}' is not pulled.");
+            _output.WriteLine($"SKIPPED: Ollama/Qdrant not reachable, or model '{model}' is not pulled.");
             return;
         }
 
         using var provider = BuildServiceProvider(model);
+        var vectorStore = provider.GetRequiredService<IVectorStore>();
+        await vectorStore.EnsureCollectionAsync();
         var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
 
-        var answer = await orchestrator.GetResponseAsync(new[]
+        var response = await orchestrator.GetResponseAsync(new[]
         {
             new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
         });
 
-        _output.WriteLine($"Ollama answer: {answer}");
+        _output.WriteLine($"Ollama answer: {response.Text}");
+        _output.WriteLine($"Citations: {response.Citations.Count}");
 
-        Assert.False(string.IsNullOrWhiteSpace(answer));
+        Assert.False(string.IsNullOrWhiteSpace(response.Text));
     }
 
     private static ServiceProvider BuildServiceProvider(string model)
@@ -52,6 +56,10 @@ public class ChatOrchestratorIntegrationTests
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["VectorStore:Host"] = "localhost",
+                ["VectorStore:Port"] = "6334",
+                ["VectorStore:CollectionName"] = $"chat_test_{Guid.NewGuid():N}",
+                ["VectorStore:VectorSize"] = "768",
                 ["Llm:ProviderKind"] = "Ollama",
                 ["Llm:Endpoint"] = OllamaEndpoint,
                 ["Llm:ModelId"] = model,
@@ -62,6 +70,7 @@ public class ChatOrchestratorIntegrationTests
 
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddVectorStore(configuration);
         services.AddOrchestration(configuration);
         return services.BuildServiceProvider();
     }
@@ -81,6 +90,21 @@ public class ChatOrchestratorIntegrationTests
         }
     }
 
+    private static async Task<bool> IsQdrantAvailableAsync()
+    {
+        try
+        {
+            using var client = new TcpClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await client.ConnectAsync("localhost", 6334, cts.Token);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static async Task<bool> IsModelAvailableAsync(string model)
     {
         try
@@ -92,7 +116,8 @@ public class ChatOrchestratorIntegrationTests
             return doc.RootElement
                 .GetProperty("models")
                 .EnumerateArray()
-                .Any(m => m.GetProperty("name").GetString() == model);
+                .Select(m => m.GetProperty("name").GetString())
+                .Any(name => name == model || name == $"{model}:latest");
         }
         catch
         {

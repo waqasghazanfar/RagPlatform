@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 3-9 are not started.** Phase 1 (Vector Store) and Phase 2 (Orchestration Core) are complete.
+- **Phases 4-9 are not started.** Phases 1 (Vector Store), 2 (Orchestration Core), and 3 (RAG Plugin) are complete.
 
 ---
 
@@ -76,7 +76,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 3 � RAG Plugin (Document Q&A Path)
+## Phase 3 - RAG Plugin (Document Q&A Path) - COMPLETE
 
 **Goal**: Wire vector search into Semantic Kernel as a plugin, producing cited answers � using a small set of manually-inserted test vectors (real ingestion comes in Phase 6).
 
@@ -89,7 +89,9 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 3.5 | `LocalRag.Orchestration` | Extend `IChatOrchestrator` response type to include `Citation[]` alongside the answer text. |
 | 3.6 | `tests/LocalRag.Plugins.Rag.Tests` (new project) | Unit test with a fake `IVectorStore` verifying citation construction. |
 
-**Exit criteria**: Asking a question against manually-seeded vectors returns an answer with correct citations end-to-end through Semantic Kernel.
+**Status**: COMPLETE - verified end-to-end via `RagEndToEndIntegrationTests`: seeded vectors in Qdrant (real `nomic-embed-text` embeddings), asked "When was the Acme Corporation founded?" and received a Mistral-7B answer with the correct fact and `Citation`s.
+
+**Exit criteria**: Asking a question against manually-seeded vectors returns an answer with correct citations end-to-end through Semantic Kernel. Met by `RagEndToEndIntegrationTests.Chat_ReturnsAnswerWithCitations_WhenKnowledgeBaseSeeded`.
 
 ---
 

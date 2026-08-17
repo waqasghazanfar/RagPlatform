@@ -22,6 +22,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LocalRag.Orchestration\LocalRag.Orchestration.csproj" />
     <ProjectReference Include="..\..\src\LocalRag.Shared\LocalRag.Shared.csproj" />
+    <ProjectReference Include="..\..\src\LocalRag.Data.VectorStore\LocalRag.Data.VectorStore.csproj" />
   </ItemGroup>
 
 </Project>
