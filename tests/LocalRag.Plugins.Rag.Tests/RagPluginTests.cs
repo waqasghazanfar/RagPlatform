@@ -103,6 +103,8 @@ public class RagPluginTests
             int topK,
             VectorSearchFilter? filter = null,
             CancellationToken cancellationToken = default) => Task.FromResult(_results);
+
+        public Task DeleteCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>

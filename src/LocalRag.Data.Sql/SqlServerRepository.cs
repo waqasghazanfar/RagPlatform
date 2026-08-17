@@ -106,6 +106,30 @@ public sealed class SqlServerRepository : ISqlRepository
         return rows.ToList();
     }
 
+    public async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var count = await connection
+            .ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = @Name",
+                new { Name = tableName })
+            .ConfigureAwait(false);
+
+        return count > 0;
+    }
+
+    public async Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var count = await connection
+            .ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @Table AND COLUMN_NAME = @Column",
+                new { Table = tableName, Column = columnName })
+            .ConfigureAwait(false);
+
+        return count > 0;
+    }
+
     private SqlConnection CreateConnection()
     {
         if (string.IsNullOrWhiteSpace(_options.ConnectionString))

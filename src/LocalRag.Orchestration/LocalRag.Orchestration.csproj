@@ -16,6 +16,7 @@
     <ProjectReference Include="..\LocalRag.Shared\LocalRag.Shared.csproj" />
     <ProjectReference Include="..\LocalRag.Plugins.Rag\LocalRag.Plugins.Rag.csproj" />
     <ProjectReference Include="..\LocalRag.Plugins.Sql\LocalRag.Plugins.Sql.csproj" />
+    <ProjectReference Include="..\LocalRag.SyncState\LocalRag.SyncState.csproj" />
   </ItemGroup>
 
 </Project>

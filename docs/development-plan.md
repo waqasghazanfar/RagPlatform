@@ -173,7 +173,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ---
 
-## Phase 8 � Admin UI & Runtime Configurability
+## Phase 8 � Admin UI & Runtime Configurability - COMPLETE
 
 **Goal**: Make system instructions, ingestion mappings, connection strings, and vector-store resets configurable at runtime, per the design doc.
 
@@ -186,7 +186,18 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 8.5 | `LocalRag.Ingestion.Worker` | Poll `PendingCommands` each cycle; handle `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear checkpoints for selected mapping(s)). |
 | 8.6 | `LocalRag.Data.Sql` | Add allow-list validation for admin-supplied table/column names (query `INFORMATION_SCHEMA`) before building dynamic queries. |
 
-**Exit criteria**: An admin can change system instructions, add a new table mapping, and trigger a full re-ingest � all without a redeploy or restart.
+**Status**: COMPLETE (steps 8.1-8.6) - Admin configuration is now DB-backed and takes effect without a redeploy:
+- 8.1: `AdminSetting` (key/value) + `PendingCommand` (type/payload/processed) tables added to `SyncStateDbContext`, with `IAdminSettingsStore` and `IPendingCommandStore` (SQLite/EF Core) stores.
+- 8.2: `ISecretProtector` + `DataProtectionSecretProtector` (ASP.NET Data Protection) encrypts the SQL connection string at rest; `GetSecretAsync` decrypts and returns null if the key ring changed.
+- 8.3: `SyncStateSystemInstructionProvider` reads the system instruction from the admin settings on every request (live reload) with a default fallback; registered by `AddOrchestration`.
+- 8.4: `Admin.razor` page (`/admin`) - system instruction editor, masked SQL connection editor, `IngestionSourceMapping` CRUD, and "Reset Vector Store" / "Re-ingest From Scratch" buttons (write `PendingCommand`s).
+- 8.5: `PendingCommandProcessor` (in `IngestionRunner.RunOnceAsync`) handles `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear sync checkpoints); `IVectorStore.DeleteCollectionAsync` added.
+- 8.6: `ISqlRepository.TableExistsAsync`/`ColumnExistsAsync` validate admin-supplied names against `INFORMATION_SCHEMA` (parameterized).
+- The web app and worker share the same SQLite DB + Data Protection key ring via the `sync_data` volume (docker-compose).
+
+**Notes / follow-ups**: The worker's `SqlServerRepository` still reads `Sql:ConnectionString` from config (the admin-set connection string is stored/encrypted/masked but not yet consumed by the worker). "Re-ingest" clears all checkpoints (not per-mapping). `AddOrchestration` uses `TryAddSingleton<IAdminSettingsStore, NullAdminSettingsStore>` so it degrades gracefully without `AddSyncState`.
+
+**Exit criteria**: An admin can change system instructions, add a new table mapping, and trigger a full re-ingest � all without a redeploy or restart. **MET** (47 unit/integration tests pass, 1 skipped).
 
 ---
 

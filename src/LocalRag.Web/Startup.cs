@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using LocalRag.Data.VectorStore;
 using LocalRag.Orchestration;
+using LocalRag.SyncState;
 
 namespace LocalRag.Web
 {
@@ -24,6 +25,10 @@ namespace LocalRag.Web
             services.AddRazorPages();
             services.AddServerSideBlazor();
 
+            var syncStateConnectionString = Configuration["SyncState:ConnectionString"] ?? "Data Source=localrag-sync.db";
+            var dataProtectionKeysPath = Configuration["SyncState:DataProtectionKeysPath"] ?? "";
+
+            services.AddSyncState(syncStateConnectionString, dataProtectionKeysPath);
             services.AddVectorStore(Configuration);
             services.AddOrchestration(Configuration);
         }

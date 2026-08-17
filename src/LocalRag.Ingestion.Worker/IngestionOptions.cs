@@ -16,6 +16,9 @@ public sealed class IngestionOptions
 
     public string SyncStateConnectionString { get; init; } = "Data Source=localrag-sync.db";
 
+    /// <summary>Directory for the ASP.NET Data Protection key ring (shared between web and worker).</summary>
+    public string DataProtectionKeysPath { get; init; } = "";
+
     /// <summary>Interval between ingestion poll cycles.</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMinutes(5);
 

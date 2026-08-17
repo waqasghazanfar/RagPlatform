@@ -15,4 +15,7 @@ public interface ISyncStateStore
     Task<UrlSyncState?> GetUrlStateAsync(string url, CancellationToken cancellationToken = default);
 
     Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default);
+
+    /// <summary>Clears all ingestion sync state (table versions and URL hashes).</summary>
+    Task ClearAllAsync(CancellationToken cancellationToken = default);
 }

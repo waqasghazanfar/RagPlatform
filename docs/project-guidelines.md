@@ -67,10 +67,12 @@
 graph LR
     Web[LocalRag.Web] --> Orchestration[LocalRag.Orchestration]
     Web --> Shared[LocalRag.Shared]
+    Web --> SyncState[LocalRag.SyncState]
 
     Orchestration --> PluginsRag[LocalRag.Plugins.Rag]
     Orchestration --> PluginsSql[LocalRag.Plugins.Sql]
     Orchestration --> Shared
+    Orchestration --> SyncState
 
     PluginsRag --> DataVectorStore[LocalRag.Data.VectorStore]
     PluginsRag --> Shared

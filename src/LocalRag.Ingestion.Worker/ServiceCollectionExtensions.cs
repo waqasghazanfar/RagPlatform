@@ -1,6 +1,7 @@
 using LocalRag.Data.Sql;
 using LocalRag.Data.VectorStore;
 using LocalRag.Documents.Parsing;
+using LocalRag.Shared;
 using LocalRag.SyncState;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,7 +23,7 @@ public static class ServiceCollectionExtensions
         var options = section.Get<IngestionOptions>() ?? new IngestionOptions();
 
         services.AddSqlRepository(configuration);
-        services.AddSyncState(options.SyncStateConnectionString);
+        services.AddSyncState(options.SyncStateConnectionString, options.DataProtectionKeysPath);
         services.AddDocumentParsing();
         services.AddVectorStore(configuration);
 
@@ -36,6 +37,12 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ChunkEmbedder>();
         services.AddSingleton<BlobIngestionPipeline>();
         services.AddSingleton<UrlIngestionPipeline>();
+        services.AddSingleton<PendingCommandProcessor>();
+
+        services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(
+            sp.GetRequiredService<IAdminSettingsStore>(),
+            options.Sources));
+
         services.AddSingleton<IIngestionRunner, IngestionRunner>();
 
         return services;

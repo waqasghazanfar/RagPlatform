@@ -39,4 +39,10 @@ public interface ISqlRepository
         string keyColumn,
         string sourceColumn,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Returns true if a table with the given name exists (INFORMATION_SCHEMA).</summary>
+    Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns true if a column exists in the given table (INFORMATION_SCHEMA).</summary>
+    Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default);
 }

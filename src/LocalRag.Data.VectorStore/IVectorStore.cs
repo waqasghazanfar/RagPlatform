@@ -37,4 +37,7 @@ public interface IVectorStore
         int topK,
         VectorSearchFilter? filter = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes the underlying collection (used by "reset vector store").</summary>
+    Task DeleteCollectionAsync(CancellationToken cancellationToken = default);
 }

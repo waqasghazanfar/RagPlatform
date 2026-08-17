@@ -16,6 +16,10 @@ public sealed class SyncStateDbContext : DbContext
 
     public DbSet<UrlSyncState> UrlSyncStates => Set<UrlSyncState>();
 
+    public DbSet<AdminSetting> AdminSettings => Set<AdminSetting>();
+
+    public DbSet<PendingCommand> PendingCommands => Set<PendingCommand>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<TableSyncState>(entity =>
@@ -28,6 +32,19 @@ public sealed class SyncStateDbContext : DbContext
         {
             entity.HasKey(e => e.Url);
             entity.Property(e => e.Url).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<AdminSetting>(entity =>
+        {
+            entity.HasKey(e => e.Key);
+            entity.Property(e => e.Key).HasMaxLength(256);
+        });
+
+        modelBuilder.Entity<PendingCommand>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).ValueGeneratedOnAdd();
+            entity.Property(e => e.Payload).HasMaxLength(4096);
         });
     }
 }

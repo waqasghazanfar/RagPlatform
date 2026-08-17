@@ -1,0 +1,160 @@
+@page "/admin"
+@using LocalRag.Shared
+@using LocalRag.SyncState
+@using System.Text.Json
+@inject IAdminSettingsStore Settings
+@inject IPendingCommandStore Commands
+
+<h3>Administration</h3>
+<p>Changes take effect without a redeploy or restart.</p>
+
+<section class="mb-4">
+    <h5>System Instruction</h5>
+    <textarea class="form-control" rows="4" @bind="_instruction"></textarea>
+    <button class="btn btn-primary mt-2" @onclick="SaveInstruction">Save Instruction</button>
+</section>
+
+<section class="mb-4">
+    <h5>SQL Server Connection (read-only login)</h5>
+    <p>@_connectionStatus</p>
+    <input class="form-control" type="password" @bind="_connectionString" placeholder="Enter a new connection string (leave blank to keep the existing one)" />
+    <button class="btn btn-primary mt-2" @onclick="SaveConnection">Save Connection</button>
+</section>
+
+<section class="mb-4">
+    <h5>Ingestion Sources</h5>
+    @if (_sources.Count == 0)
+    {
+        <p class="text-muted">No sources configured.</p>
+    }
+    <ul>
+        @foreach (var source in _sources)
+        {
+            <li>
+                <strong>@source.TableName</strong> (@source.ContentKind) — key <code>@source.KeyColumn</code>, source <code>@source.SourceColumn</code>
+                <button class="btn btn-sm btn-outline-danger ms-2" @onclick="() => RemoveSource(source)">Remove</button>
+            </li>
+        }
+    </ul>
+    <div class="row g-2">
+        <div class="col"><input class="form-control" placeholder="Table" @bind="_newTable" /></div>
+        <div class="col"><input class="form-control" placeholder="Key column" @bind="_newKeyColumn" /></div>
+        <div class="col"><input class="form-control" placeholder="Source column" @bind="_newSourceColumn" /></div>
+        <div class="col">
+            <select class="form-control" @bind="_newKind">
+                <option value="PdfBlob">PDF BLOB</option>
+                <option value="WordBlob">Word BLOB</option>
+                <option value="Url">URL</option>
+            </select>
+        </div>
+        <div class="col"><input class="form-control" placeholder="Label template" @bind="_newLabelTemplate" /></div>
+        <div class="col-auto"><button class="btn btn-secondary" @onclick="AddSource">Add</button></div>
+    </div>
+    <button class="btn btn-primary mt-2" @onclick="SaveSources">Save Sources</button>
+</section>
+
+<section class="mb-4">
+    <h5>Maintenance</h5>
+    <button class="btn btn-danger me-2" @onclick="ResetVectorStore">Reset Vector Store</button>
+    <button class="btn btn-warning" @onclick="Reingest">Re-ingest From Scratch</button>
+</section>
+
+<p>@_status</p>
+
+@code {
+    private string _instruction = "";
+    private string _connectionString = "";
+    private string _connectionStatus = "";
+    private string _status = "";
+    private List<IngestionSourceMapping> _sources = new();
+    private string _newTable = "";
+    private string _newKeyColumn = "";
+    private string _newSourceColumn = "";
+    private IngestionContentKind _newKind = IngestionContentKind.PdfBlob;
+    private string _newLabelTemplate = "Document #{KeyValue}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _instruction = await Settings.GetAsync(AdminSettingKeys.SystemInstruction) ?? "";
+        var existing = await Settings.GetSecretAsync(AdminSettingKeys.SqlConnectionString);
+        _connectionStatus = string.IsNullOrEmpty(existing) ? "No connection string set." : "A connection string is set (stored encrypted).";
+        _sources = await LoadSourcesAsync();
+    }
+
+    private async Task SaveInstruction()
+    {
+        await Settings.SetAsync(AdminSettingKeys.SystemInstruction, _instruction);
+        _status = "System instruction saved.";
+    }
+
+    private async Task SaveConnection()
+    {
+        if (!string.IsNullOrWhiteSpace(_connectionString))
+        {
+            await Settings.SetSecretAsync(AdminSettingKeys.SqlConnectionString, _connectionString);
+            _connectionString = "";
+            _connectionStatus = "A connection string is set (stored encrypted).";
+            _status = "Connection string saved.";
+        }
+    }
+
+    private async Task<List<IngestionSourceMapping>> LoadSourcesAsync()
+    {
+        var json = await Settings.GetAsync(AdminSettingKeys.IngestionSources);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<IngestionSourceMapping>>(json) ?? new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
+    }
+
+    private async Task SaveSources()
+    {
+        var json = JsonSerializer.Serialize(_sources);
+        await Settings.SetAsync(AdminSettingKeys.IngestionSources, json);
+        _status = "Sources saved.";
+    }
+
+    private void AddSource()
+    {
+        if (string.IsNullOrWhiteSpace(_newTable) || string.IsNullOrWhiteSpace(_newKeyColumn) || string.IsNullOrWhiteSpace(_newSourceColumn))
+        {
+            return;
+        }
+
+        _sources.Add(new IngestionSourceMapping
+        {
+            TableName = _newTable,
+            KeyColumn = _newKeyColumn,
+            SourceColumn = _newSourceColumn,
+            ContentKind = _newKind,
+            CitationLabelTemplate = _newLabelTemplate,
+        });
+
+        _newTable = "";
+        _newKeyColumn = "";
+        _newSourceColumn = "";
+    }
+
+    private void RemoveSource(IngestionSourceMapping source) => _sources.Remove(source);
+
+    private async Task ResetVectorStore()
+    {
+        await Commands.AddAsync(PendingCommandType.ResetVectorStore, null);
+        _status = "Reset vector store queued (processed by the ingestion worker on its next cycle).";
+    }
+
+    private async Task Reingest()
+    {
+        await Commands.AddAsync(PendingCommandType.ReingestFromScratch, null);
+        _status = "Re-ingest queued (processed by the ingestion worker on its next cycle).";
+    }
+}

@@ -61,4 +61,12 @@ public sealed class SqliteSyncStateStore : ISyncStateStore
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task ClearAllAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        db.TableSyncStates.RemoveRange(db.TableSyncStates);
+        db.UrlSyncStates.RemoveRange(db.UrlSyncStates);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

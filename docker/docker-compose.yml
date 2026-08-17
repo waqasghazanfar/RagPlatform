@@ -29,6 +29,11 @@
 #     Ingestion__Sources__0__CitationLabelTemplate=Document #{KeyValue}
 # - On a host with an Intel Arc GPU, add the /dev/dri device mapping (commented
 #   below) and see Ollama's Intel GPU docs.
+# - The web app and worker share the `sync_data` volume, which holds the SQLite
+#   sync-state/admin-settings/pending-command DB (`localrag-sync.db`) and the
+#   Data Protection key ring (`dp-keys`). This lets admin changes made in the web
+#   UI (system instruction, source mappings, reset/re-ingest commands) reach the
+#   worker without a redeploy.
 
 services:
   qdrant:
@@ -71,6 +76,10 @@ services:
       - VectorStore__Port=6334
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
+      - SyncState__ConnectionString=Data Source=/data/localrag-sync.db
+      - SyncState__DataProtectionKeysPath=/data/dp-keys
+    volumes:
+      - sync_data:/data
     depends_on:
       - qdrant
       - ollama
@@ -85,6 +94,7 @@ services:
       - Ingestion__OllamaEndpoint=http://ollama:11434
       - Ingestion__EmbeddingModel=nomic-embed-text
       - Ingestion__SyncStateConnectionString=Data Source=/data/localrag-sync.db
+      - Ingestion__DataProtectionKeysPath=/data/dp-keys
       - Ingestion__PollInterval=00:05:00
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334

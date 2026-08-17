@@ -136,6 +136,15 @@ public sealed class QdrantVectorStore : IVectorStore
         return results;
     }
 
+    public async Task DeleteCollectionAsync(CancellationToken cancellationToken = default)
+    {
+        if (await _client.CollectionExistsAsync(_options.CollectionName, cancellationToken).ConfigureAwait(false))
+        {
+            await _client.DeleteCollectionAsync(_options.CollectionName, cancellationToken: cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Deleted Qdrant collection '{Collection}'.", _options.CollectionName);
+        }
+    }
+
     private static PointStruct BuildPoint(ChunkMetadata chunk, float[] vector)
     {
         var point = new PointStruct

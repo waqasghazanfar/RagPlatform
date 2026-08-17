@@ -1,8 +1,10 @@
 using LocalRag.Plugins.Rag;
 using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
+using LocalRag.SyncState;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.SemanticKernel;
 
 namespace LocalRag.Orchestration;
@@ -38,7 +40,11 @@ public static class ServiceCollectionExtensions
         // the kernel; both target the same Ollama endpoint.)
         services.AddOllamaEmbeddingGenerator(embeddingModelId, new Uri(endpoint));
 
-        services.AddSingleton<ISystemInstructionProvider, ConfigurationSystemInstructionProvider>();
+        // Optional admin-settings store: defaults to a no-op when the caller has
+        // not registered the real (SQLite) store via AddSyncState.
+        services.TryAddSingleton<IAdminSettingsStore, NullAdminSettingsStore>();
+
+        services.AddSingleton<ISystemInstructionProvider, SyncStateSystemInstructionProvider>();
         services.AddSingleton<IKernelFactory, KernelFactory>();
         services.AddRagPlugin();
         services.AddSqlPlugin(configuration);

@@ -111,5 +111,11 @@ public class SqlPluginTests
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
+
+        public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
+
+        public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
     }
 }
