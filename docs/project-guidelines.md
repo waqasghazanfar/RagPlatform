@@ -48,7 +48,7 @@
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Documents.Parsing
-- PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
+- PdfPig (PDF, with Tesseract OCR fallback for scanned/image-only pages), DocumentFormat.OpenXml (Word), HtmlAgilityPack (URL/HTML), ClosedXML (Excel), CsvHelper (CSV), PDFtoImage (PDF page rasterization for OCR), token-aware chunker. Excel/CSV are rendered as Markdown tables for retrieval quality.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.SyncState
@@ -100,7 +100,7 @@ graph LR
 |---|---|
 | `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.Ollama` |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
-| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
+| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`, `Tesseract`, `Tesseract.Data.English`, `ClosedXML`, `CsvHelper`, `PDFtoImage` |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
 | `LocalRag.SyncState` | `Microsoft.EntityFrameworkCore.Sqlite` (or `Microsoft.Data.Sqlite` + Dapper) |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |

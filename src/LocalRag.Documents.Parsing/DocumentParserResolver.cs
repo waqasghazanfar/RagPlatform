@@ -13,13 +13,19 @@ public sealed class DocumentParserResolver
     public DocumentParserResolver(
         PdfDocumentParser pdfParser,
         WordDocumentParser wordParser,
-        HtmlDocumentParser htmlParser)
+        HtmlDocumentParser htmlParser,
+        ExcelDocumentParser excelParser,
+        CsvDocumentParser csvParser,
+        ImageDocumentParser imageParser)
     {
         _parsers = new Dictionary<IngestionContentKind, IDocumentParser>
         {
             [IngestionContentKind.PdfBlob] = pdfParser,
             [IngestionContentKind.WordBlob] = wordParser,
             [IngestionContentKind.Url] = htmlParser,
+            [IngestionContentKind.Excel] = excelParser,
+            [IngestionContentKind.Csv] = csvParser,
+            [IngestionContentKind.Image] = imageParser,
         };
     }
 

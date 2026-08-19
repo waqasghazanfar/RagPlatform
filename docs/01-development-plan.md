@@ -11,7 +11,7 @@
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
 - One test project exists (`LocalRag.Data.VectorStore.Tests`); further test projects are added alongside their features.
 - `docker/docker-compose.yml` exists (Qdrant + Ollama, both volume-mounted).
-- **Phases 8-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha). Phase 6 (Document Parsing & Real Ingestion) is implemented and unit-tested. Phase 7 (Scheduled Ingestion Worker) is implemented (see Phase 7 status).
+- **Phases 8-9 are not started.** Phases 1-4 are complete (the vertical slice works end-to-end). Phase 5 (Bounded SQL Plugin) is implemented and unit-tested, but its exit criteria (SK function-calling routing) is blocked by the Ollama connector (alpha). Phase 6 (Document Parsing & Real Ingestion) is implemented and unit-tested. **Phase 6.1** (OCR + Excel/CSV ingestion addendum, see [`02-development-plan-ocr-and-structured-formats.md`](./02-development-plan-ocr-and-structured-formats.md)) is also **COMPLETE**. Phase 7 (Scheduled Ingestion Worker) is implemented (see Phase 7 status).
 
 ---
 
@@ -153,6 +153,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 **Status**: IMPLEMENTED (steps 6.1-6.9) - `IDocumentParser` (PdfPig/OpenXml/HtmlAgilityPack), `TextChunker`, SQL BLOB + Change-Tracking queries (`CHANGETABLE`), EF Core SQLite sync state, and the Blob/URL pipelines + `IIngestionRunner.RunOnceAsync()` are done; parsing + chunking unit tests pass (8 tests). The pipelines are wired but not yet run against a real SQL Server 2012 / URL fixtures in this environment (those arrive with the user's actual data); the chunk -> embed -> upsert path is already covered by the Phase 1-3 vector-store/embedding integration tests.
 
 **Exit criteria**: Running the ingestion worker once against real (or representative test) SQL data populates Qdrant with real chunks, and the chat UI can answer questions about that real content with correct citations.
+
+> **Phase 6.1 addendum — COMPLETE**: Local OCR (Tesseract) for scanned/handwritten PDF pages and standalone images, plus Excel/CSV ingestion (rendered as Markdown tables), were added as a follow-on to this phase. See [`02-development-plan-ocr-and-structured-formats.md`](./02-development-plan-ocr-and-structured-formats.md) for full details, decisions, and verification status.
 
 ---
 

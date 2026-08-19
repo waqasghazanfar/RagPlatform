@@ -43,7 +43,7 @@ graph TB
     subgraph IngestionSvc["Ingestion Worker (rag-ingestion container)"]
         CTReader["Change Tracking Reader"]
         UrlChecker["URL ETag/Hash Checker"]
-        Parse["PdfPig / OpenXml Parser"]
+        Parse["PdfPig / OpenXml / ClosedXML / CsvHelper Parsers<br/>+ Tesseract OCR fallback"]
         Chunk["Chunker + Embedder"]
         StateDb["SQLite Sync State<br/>(volume-mounted)"]
     end
@@ -119,7 +119,9 @@ sequenceDiagram
     participant Worker as Ingestion Worker
     participant SQLServer
     participant StateDb as SQLite Sync State
-    participant Parser as PdfPig/OpenXml
+    participant Resolver as DocumentParserResolver
+    participant Parser as PdfPig/OpenXml/ClosedXML/CsvHelper
+    participant OCR as Tesseract OCR Engine
     participant Ollama
     participant Qdrant
 
@@ -128,8 +130,18 @@ sequenceDiagram
         SQLServer-->>Worker: Changed rows (BLOBs, URLs)
         Worker->>StateDb: Check last processed version/hash
         alt New/changed content
-            Worker->>Parser: Extract text (PDF/Word)
-            Parser-->>Worker: Raw text
+            Worker->>Resolver: Resolve parser by IngestionContentKind
+            Resolver-->>Worker: Parser (Pdf/Word/Url/Excel/Csv/Image)
+            Worker->>Parser: Extract text
+            alt PDF page has no native text (scanned/image-only)
+                Parser->>OCR: Rasterize page + OCR (English)
+                OCR-->>Parser: OCR text + confidence
+            end
+            alt Standalone image (IngestionContentKind.Image)
+                Parser->>OCR: OCR image bytes directly
+                OCR-->>Parser: OCR text + confidence
+            end
+            Parser-->>Worker: Raw text (Excel/CSV rendered as Markdown tables)
             Worker->>Worker: Chunk text
             Worker->>Ollama: Generate embeddings
             Ollama-->>Worker: Vectors
@@ -138,6 +150,8 @@ sequenceDiagram
         end
     end
 ```
+
+> **Note**: OCR (Tesseract, English-only) and Excel/CSV ingestion were added in Phase 6.1 (see `docs/02-development-plan-ocr-and-structured-formats.md`). Ingestion remains single-threaded/sequential; the OCR engine is registered as a singleton. Everything runs locally with no cloud OCR/document-intelligence dependency.
 
 ---
 
@@ -153,7 +167,7 @@ LocalRag.sln
 ?   ??? LocalRag.Ingestion.Worker    (BackgroundService: CT reader, URL checker, parser, chunker, embedder)
 ?   ??? LocalRag.Data.Sql            (SQL Server 2012 access - Dapper/ADO.NET, Change Tracking queries, BLOB extraction)
 ?   ??? LocalRag.Data.VectorStore    (Qdrant client abstraction: upsert, search, filtering)
-?   ??? LocalRag.Documents.Parsing   (PdfPig / OpenXml parsers, chunking logic)
+?   ??? LocalRag.Documents.Parsing   (PdfPig / OpenXml / ClosedXML / CsvHelper parsers, Tesseract OCR engine, chunking logic)
 ?   ??? LocalRag.Shared              (DTOs, interfaces, options/config classes shared across projects)
 ?   ??? LocalRag.SyncState           (SQLite state tracking for ingestion sync � last row version, URL hash, timestamps)
 ??? tests/
@@ -190,7 +204,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 |---|---|
 | `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, Ollama connector (official or community) |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
-| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
+| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`, `Tesseract`, `Tesseract.Data.English`, `ClosedXML`, `CsvHelper`, `PDFtoImage` |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
 | `LocalRag.SyncState` | `Microsoft.EntityFrameworkCore.Sqlite` (or `Microsoft.Data.Sqlite` + Dapper) |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
