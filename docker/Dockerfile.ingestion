@@ -1,10 +1,20 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
-COPY . .
-RUN dotnet restore src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj
-RUN dotnet publish src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj -c Release -o /app/publish
 
-FROM mcr.microsoft.com/dotnet/runtime:8.0 AS runtime
+# Restore layer: only build props, project files and lock files, so source edits do not invalidate it.
+COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj src/LocalRag.Ingestion.Worker/packages.lock.json src/LocalRag.Ingestion.Worker/
+COPY src/LocalRag.Shared/LocalRag.Shared.csproj src/LocalRag.Shared/packages.lock.json src/LocalRag.Shared/
+COPY src/LocalRag.Data.Sql/LocalRag.Data.Sql.csproj src/LocalRag.Data.Sql/packages.lock.json src/LocalRag.Data.Sql/
+COPY src/LocalRag.Data.VectorStore/LocalRag.Data.VectorStore.csproj src/LocalRag.Data.VectorStore/packages.lock.json src/LocalRag.Data.VectorStore/
+COPY src/LocalRag.Documents.Parsing/LocalRag.Documents.Parsing.csproj src/LocalRag.Documents.Parsing/packages.lock.json src/LocalRag.Documents.Parsing/
+COPY src/LocalRag.SyncState/LocalRag.SyncState.csproj src/LocalRag.SyncState/packages.lock.json src/LocalRag.SyncState/
+RUN dotnet restore src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj --locked-mode
+
+COPY src/ src/
+RUN dotnet publish src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj -c Release -o /app/publish --no-restore
+
+FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 ENTRYPOINT ["dotnet", "LocalRag.Ingestion.Worker.dll"]

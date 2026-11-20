@@ -1,10 +1,22 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
-COPY . .
-RUN dotnet restore src/LocalRag.Web/LocalRag.Web.csproj
-RUN dotnet publish src/LocalRag.Web/LocalRag.Web.csproj -c Release -o /app/publish
 
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+# Restore layer: only build props, project files and lock files, so source edits do not invalidate it.
+COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY src/LocalRag.Web/LocalRag.Web.csproj src/LocalRag.Web/packages.lock.json src/LocalRag.Web/
+COPY src/LocalRag.Orchestration/LocalRag.Orchestration.csproj src/LocalRag.Orchestration/packages.lock.json src/LocalRag.Orchestration/
+COPY src/LocalRag.Shared/LocalRag.Shared.csproj src/LocalRag.Shared/packages.lock.json src/LocalRag.Shared/
+COPY src/LocalRag.Data.VectorStore/LocalRag.Data.VectorStore.csproj src/LocalRag.Data.VectorStore/packages.lock.json src/LocalRag.Data.VectorStore/
+COPY src/LocalRag.SyncState/LocalRag.SyncState.csproj src/LocalRag.SyncState/packages.lock.json src/LocalRag.SyncState/
+COPY src/LocalRag.Plugins.Rag/LocalRag.Plugins.Rag.csproj src/LocalRag.Plugins.Rag/packages.lock.json src/LocalRag.Plugins.Rag/
+COPY src/LocalRag.Plugins.Sql/LocalRag.Plugins.Sql.csproj src/LocalRag.Plugins.Sql/packages.lock.json src/LocalRag.Plugins.Sql/
+COPY src/LocalRag.Data.Sql/LocalRag.Data.Sql.csproj src/LocalRag.Data.Sql/packages.lock.json src/LocalRag.Data.Sql/
+RUN dotnet restore src/LocalRag.Web/LocalRag.Web.csproj --locked-mode
+
+COPY src/ src/
+RUN dotnet publish src/LocalRag.Web/LocalRag.Web.csproj -c Release -o /app/publish --no-restore
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 EXPOSE 8080

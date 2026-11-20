@@ -37,7 +37,7 @@
 
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.2
     container_name: localrag-qdrant
     ports:
       - "6333:6333" # REST API
@@ -47,7 +47,7 @@ services:
     restart: unless-stopped
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.16
     container_name: localrag-ollama
     ports:
       - "11434:11434"

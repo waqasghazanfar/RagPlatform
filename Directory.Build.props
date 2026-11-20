@@ -1,0 +1,16 @@
+<Project>
+
+  <PropertyGroup>
+	<TargetFramework>net10.0</TargetFramework>
+	<Nullable>enable</Nullable>
+	<ImplicitUsings>enable</ImplicitUsings>
+	<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <!-- CI (GitHub Actions sets CI=true): new warnings fail the build. Projects with known
+	   warnings opt out in their .csproj until those warnings are fixed. -->
+  <PropertyGroup Condition="'$(CI)' == 'true'">
+	<TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

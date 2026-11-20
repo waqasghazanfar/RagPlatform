@@ -9,9 +9,9 @@ namespace LocalRag.Data.VectorStore.Tests;
 
 /// <summary>
 /// Tests for <see cref="QdrantVectorStore"/>. The integration test requires a
-/// running Qdrant instance (see <c>docker/docker-compose.yml</c>) and is skipped
-/// (with a log message) when Qdrant is not reachable, so the suite is safe to
-/// run on machines without the container. The unit tests always run.
+/// running Qdrant instance (see <c>docker/docker-compose.yml</c>) and is reported
+/// as Skipped when Qdrant is not reachable (or fails when
+/// <c>LOCALRAG_REQUIRE_INTEGRATION=1</c>). The unit tests always run.
 /// </summary>
 public class QdrantVectorStoreTests
 {
@@ -54,14 +54,13 @@ public class QdrantVectorStoreTests
         Assert.Equal("topK", exception.ParamName);
     }
 
-    [Fact]
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task CanUpsertAndSearch_WhenQdrantAvailable()
     {
-        if (!await IsQdrantAvailableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Qdrant is not reachable at {Host}:{Port}. Start it with 'docker compose up -d qdrant'.");
-            return;
-        }
+        IntegrationGuard.Require(
+            await IsQdrantAvailableAsync(),
+            $"Qdrant is not reachable at {Host}:{Port}. Start it with 'docker compose up -d qdrant'.");
 
         var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
 
@@ -92,14 +91,11 @@ public class QdrantVectorStoreTests
         Assert.InRange(hit.Score, 0.99f, 1.0f);
     }
 
-    [Fact]
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task SearchAsync_AppliesSourceTypeFilter_WhenQdrantAvailable()
     {
-        if (!await IsQdrantAvailableAsync())
-        {
-            _output.WriteLine($"SKIPPED: Qdrant is not reachable at {Host}:{Port}.");
-            return;
-        }
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
 
         var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
 

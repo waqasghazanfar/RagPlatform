@@ -11,29 +11,28 @@ namespace LocalRag.Orchestration.Tests;
 
 /// <summary>
 /// End-to-end test of <see cref="IChatOrchestrator"/> against a real Ollama
-/// instance. Skips (with a log message) when Ollama or the configured chat model
-/// is not available, so the suite is safe on machines without a running Ollama.
+/// instance. Skipped when Ollama or the configured chat model is not available
+/// (or failed with <c>LOCALRAG_REQUIRE_INTEGRATION=1</c>).
 /// </summary>
 public class ChatOrchestratorIntegrationTests
 {
     private const string OllamaEndpoint = "http://localhost:11434";
     private const int OllamaPort = 11434;
-    private const string DefaultModel = "qwen2.5:0.5b";
+    private const string DefaultModel = "mistral:7b-instruct-v0.3-q5_K_M";
 
     private readonly ITestOutputHelper _output;
 
     public ChatOrchestratorIntegrationTests(ITestOutputHelper output) => _output = output;
 
-    [Fact]
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task GetResponseAsync_ReturnsNonEmptyAnswer_WhenOllamaAndModelAvailable()
     {
         var model = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? DefaultModel;
 
-        if (!await IsOllamaAvailableAsync() || !await IsQdrantAvailableAsync() || !await IsModelAvailableAsync(model))
-        {
-            _output.WriteLine($"SKIPPED: Ollama/Qdrant not reachable, or model '{model}' is not pulled.");
-            return;
-        }
+        IntegrationGuard.Require(
+            await IsOllamaAvailableAsync() && await IsQdrantAvailableAsync() && await IsModelAvailableAsync(model),
+            $"Ollama/Qdrant not reachable, or model '{model}' is not pulled.");
 
         using var provider = BuildServiceProvider(model);
         var vectorStore = provider.GetRequiredService<IVectorStore>();

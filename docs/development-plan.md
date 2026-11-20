@@ -6,7 +6,7 @@
 
 ## Current State (as of this plan)
 
-- **.NET 8 is out of support (ended Nov 10, 2026).** All projects still target `net8.0`.
+- **.NET 8 is out of support (ended Nov 10, 2026).** Stage 1 of the Platform Modernization (2026-11-20) moved all 17 projects to `net10.0`, with Central Package Management, lock files and CI; see [Stage 1 status](#stage-1---net-10-upgrade-no-functional-change).
 - **Verified baseline (2026-11-20, before any coding):**
   - 17 projects (10 `src`, 7 `tests`).
   - `dotnet test RagPlatform.sln`: 47 passed, 1 skipped. Build warnings include CS8602 in `WordDocumentParser.cs`.
@@ -14,7 +14,7 @@
   - Dev machine: .NET SDKs 9.0.317 and 11.0.100 only (no 10.0 SDK yet). Docker Desktop 28.3.2 is installed but its engine was stopped. Ollama is running with `qwen3:8b` and `nomic-embed-text` only.
   - No CI pipeline exists (`.github/workflows` is empty); added by U.10.
 - **Coding entry point:** [POC Delivery - readiness and coding order](#poc-delivery---readiness-and-coding-order-agreed-2026-11-20).
-- **Platform modernization approved (2026-11-20), not started**: (D1) upgrade to .NET 10 LTS, (D2) switch chat/embedding calls from the alpha Ollama connector to Semantic Kernel's GA OpenAI connector against Ollama's OpenAI-compatible `/v1` endpoint, (D3) standardize on `qwen3:8b` with thinking disabled and function calling enabled. See [Platform Modernization](#platform-modernization-approved-2026-11-20). Until Stage 3 of that plan lands, the configured chat model remains `mistral`; switching the model setting alone is unsafe (see the validation evidence there).
+- **Platform modernization approved (2026-11-20); Stages 0 and 1 complete, Stages 2-4 pending**: (D1) upgrade to .NET 10 LTS (done), (D2) switch chat/embedding calls from the alpha Ollama connector to Semantic Kernel's GA OpenAI connector against Ollama's OpenAI-compatible `/v1` endpoint, (D3) standardize on `qwen3:8b` with thinking disabled and function calling enabled. See [Platform Modernization](#platform-modernization-approved-2026-11-20). Until Stage 3 of that plan lands, the configured chat model remains `mistral`; switching the model setting alone is unsafe (see the validation evidence there).
 - **No authentication or authorization yet**: `/admin` is open to anyone who can reach the web app, every chat user can retrieve every indexed chunk, and `docker-compose.yml` publishes the unauthenticated Qdrant (6333/6334) and Ollama (11434) ports on the host. The design is proposed in `solution-design.md` section 8; the plan is [Security - Authentication and Role-Based Access](#security---authentication-and-role-based-access---proposed). Do not load protected production content before stages H, AU and AC of that plan are complete.
 - **Single-node architecture**: chat history lives in the Blazor component, state is SQLite on a shared volume, and ingestion is one sequential loop that loads every changed BLOB at once (it fails above 2,100 changed rows and leaves stale chunks after deletes or shorter documents). The scale-out design is proposed in `solution-design.md` section 9; the plan is [Scalability](#scalability---proposed). Targets were decided on 2026-11-20: 1,000 concurrent users, 3 s, 200,000 documents, 1% daily change; Docker first, then Kubernetes; PostgreSQL. Its Stage SC fixes the defects that already affect today's data size.
 - **File-path ingestion is not implemented:** the existing URL pipeline expects full URLs and uses the HTML parser. The required base URL + SQL file path workflow for authenticated PDF/Word downloads is a pending follow-up; see the section after Phase 8.
@@ -53,8 +53,8 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 
 | Stage | Status | Starts after | Blocked by / external input |
 |---|---|---|---|
-| Modernization Stage 0 (P.1-P.5) | **Ready** | Now | Install the .NET 10 SDK and start the Docker engine (P.1). |
-| Modernization Stage 1 (U.1-U.11) | Ready | Stage 0 | - |
+| Modernization Stage 0 (P.1-P.5) | **Done** (2026-11-20) | - | - |
+| Modernization Stage 1 (U.1-U.11) | **Done** (2026-11-20) | Stage 0 | - |
 | Modernization Stage 2 (C.1-C.10) | Ready | Gate 1 | - |
 | Modernization Stage 3 (M.1-M.11) | Ready with PA10 | Gate 2 | Real SQL schema, for M.5c only; Gate 3 uses a fake repository. |
 | Modernization Stage 4 (R.1-R.5) | Ready | Gate 3 | - |
@@ -442,6 +442,17 @@ Pinned package versions (U.3). "Current" is the version resolved today from the 
 
 Package update cadence after Stage 1: update the 10.0.x patch versions monthly (Patch Tuesday) in `Directory.Packages.props`, and regenerate the lock files in the same PR.
 
+**Stage 1 status: COMPLETE (2026-11-20), branch `upgrade/net10`.**
+- U.1-U.4: `global.json`, `Directory.Build.props`, `Directory.Packages.props` (versions as in the table above, plus `Xunit.SkippableFact` 1.5.85) and 17 `packages.lock.json` files. `dotnet restore --locked-mode` succeeds on Windows and in the Linux `sdk:10.0` image (SDK 10.0.404 in both).
+- Finding (U.4/U.8): the SDK adds the implicit package `Microsoft.AspNetCore.App.Internal.Assets` to a Web project only when `.razor` files are present. The Docker restore layer copies only the `.csproj`, so the lock file did not match. `LocalRag.Web.csproj` now sets `RequiresAspNetWebAssets=true` explicitly.
+- U.5: `Program.cs` uses `WebApplication` with the same middleware order; `Startup.cs` is deleted; `EnsureCollectionAsync` is awaited before `RunAsync`.
+- U.6/U.7: the worker builds unchanged. No .NET 9/10 breaking change affects the code: SyncState uses `EnsureCreated` (not migrations), and `blazor.server.js` is served by the static-asset pipeline through `UseStaticFiles`. The `CS0618` pragma in `QdrantVectorStore.cs` stays (Qdrant `SearchAsync` is still used intentionally).
+- U.8: layered Dockerfiles with `--locked-mode`; compose pins `qdrant/qdrant:v1.20.2` and `ollama/ollama:0.40.16`. Non-root `USER` deferred to SD.1.
+- U.9: integration tests use `[SkippableFact]`, `[Trait("Category", "Integration")]` and an `IntegrationGuard` helper per test project. Verified: without Qdrant they are reported as Skipped; with `LOCALRAG_REQUIRE_INTEGRATION=1` they fail. `ChatOrchestratorIntegrationTests` defaulted to `qwen2.5:0.5b`, which was never installed, so it had always passed silently; its default is now `mistral:7b-instruct-v0.3-q5_K_M` like the other integration tests.
+- U.10: `.github/workflows/build.yml`: locked restore, Release build, unit tests (`Category!=Integration`, 43 tests), `docker compose build`, and a manually triggered Qdrant integration job. `Directory.Build.props` sets `TreatWarningsAsErrors` when `CI=true`; `LocalRag.Documents.Parsing` opts out until CS8602 is fixed. CI runs on the first push (the work is committed locally only).
+- U.11 Gate 1: build 0 errors, 1 warning (the baseline CS8602). `dotnet test` with Qdrant 1.20.2, Ollama and `LOCALRAG_REQUIRE_INTEGRATION=1`: 47 passed, 1 skipped (`SqlEndToEndIntegrationTests`, removed in M.8). `docker compose build` succeeds. Smoke test: `rag-web` returns HTTP 200, serves `_framework/blazor.server.js` and creates the `localrag` collection; `rag-ingestion` creates the SQLite schema and completes a cycle (no SQL connection configured). Data Protection: a value protected by DataProtection 8.0.34 (application name `/app`, purpose `LocalRag.AdminSettings`) was decrypted unchanged by DataProtection 10.0.15 with the same key ring.
+- Follow-ups (not blocking): the integration tests create `*_test_*` Qdrant collections and never delete them (add cleanup with SR.1); the web container logs that `ASPNETCORE_URLS` overrides `HTTP_PORTS` and that no HTTPS port is known for redirection (handled by Security H.4).
+
 ### Stage 2 - OpenAI-compatible `/v1` connector
 
 The model stays `mistral` in this stage, so behaviour changes are limited to the transport.
@@ -815,7 +826,7 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 7. **Phase 6** - Real document/URL ingestion (manual trigger; existing URL pipeline handles HTML). **Implemented**
 8. **Phase 7** - Scheduled ingestion worker + Docker Compose. **Complete**
 9. **Phase 8** - Admin UI & runtime configurability. **Complete**
-10. **Platform Modernization** (approved 2026-11-20) - Stage 1 .NET 10 LTS -> Stage 2 OpenAI-compatible `/v1` connector -> Stage 3 `qwen3:8b` + function calling (closes Phase 5) -> Stage 4 docs/release. Do this before further feature work.
+10. **Platform Modernization** (approved 2026-11-20) - Stage 1 .NET 10 LTS (**Complete**, Stage 0 also complete) -> Stage 2 OpenAI-compatible `/v1` connector -> Stage 3 `qwen3:8b` + function calling (closes Phase 5) -> Stage 4 docs/release. Do this before further feature work.
 11. **Security - Authentication and Role-Based Access** - Stage H (hardening) can start immediately; Stages AU (sign-in, roles, audit), AC (document ACLs) and SQ (user-scoped SQL) follow Platform Modernization Stage 1 and the identity/permission decisions. Required before protected production content is loaded.
 12. **Scalability** (targets decided 2026-11-20) - Begin with SC (scale-blocking defects; do before the initial full load) and SO (observability) right after Modernization Stage 1; ST.2 and ST.3 start when a GPU server and a document sample are available. Next, SS (PostgreSQL; the migrations work is shared with AU.7). Then, in parallel, SW (web scale-out), SI (PostgreSQL work-queue ingestion), SR (retrieval) and SL (inference gateway + GPU serving; overlaps Phase 9). Then **phase 1** SX (Docker scale-out) -> SV (1,000-user load test), and **phase 2** SD (Kubernetes) -> SV failure drills.
 13. **Follow-up** � Web-served file ingestion from SQL paths, including access control and base URL configuration.

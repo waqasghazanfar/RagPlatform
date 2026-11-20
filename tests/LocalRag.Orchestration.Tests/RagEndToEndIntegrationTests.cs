@@ -12,7 +12,8 @@ namespace LocalRag.Orchestration.Tests;
 /// <summary>
 /// End-to-end RAG test: seeds a Qdrant collection with real Ollama embeddings,
 /// then asks a question through <see cref="IChatOrchestrator"/> and verifies the
-/// answer carries citations. Skips when Qdrant/Ollama/models are unavailable.
+/// answer carries citations. Skipped (or failed with
+/// <c>LOCALRAG_REQUIRE_INTEGRATION=1</c>) when Qdrant/Ollama/models are unavailable.
 /// </summary>
 public class RagEndToEndIntegrationTests
 {
@@ -23,19 +24,18 @@ public class RagEndToEndIntegrationTests
 
     public RagEndToEndIntegrationTests(ITestOutputHelper output) => _output = output;
 
-    [Fact]
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task Chat_ReturnsAnswerWithCitations_WhenKnowledgeBaseSeeded()
     {
         var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "mistral:7b-instruct-v0.3-q5_K_M";
 
-        if (!await IsTcpAvailableAsync(6334) ||
-            !await IsTcpAvailableAsync(11434) ||
-            !await IsOllamaModelAvailableAsync(chatModel) ||
-            !await IsOllamaModelAvailableAsync(EmbeddingModel))
-        {
-            _output.WriteLine($"SKIPPED: Qdrant, Ollama, or models ('{chatModel}', '{EmbeddingModel}') not available.");
-            return;
-        }
+        IntegrationGuard.Require(
+            await IsTcpAvailableAsync(6334) &&
+            await IsTcpAvailableAsync(11434) &&
+            await IsOllamaModelAvailableAsync(chatModel) &&
+            await IsOllamaModelAvailableAsync(EmbeddingModel),
+            $"Qdrant, Ollama, or models ('{chatModel}', '{EmbeddingModel}') not available.");
 
         using var provider = BuildProvider(chatModel);
 

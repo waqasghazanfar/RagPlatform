@@ -6,7 +6,7 @@
 
 ## 1. Coding Conventions & Standards
 
-- Target framework: **.NET 10** (LTS), set once in the root `Directory.Build.props`. The projects still target `net8.0` until Stage 1 of the Platform Modernization in [`development-plan.md`](./development-plan.md) is delivered.
+- Target framework: **.NET 10** (LTS), set once in the root `Directory.Build.props` (Stage 1 of the Platform Modernization in [`development-plan.md`](./development-plan.md), delivered 2026-11-20). Package versions are pinned only in `Directory.Packages.props`; never put `Version=` on a `PackageReference`. Commit the regenerated `packages.lock.json` files with every package change.
 - Use **nullable reference types** enabled across all projects.
 - Use **dependency injection** for all services (Ollama client, Qdrant client, SQL repositories) � no static singletons except configuration options.
 - SQL access: **parameterized queries only**, no string concatenation of user input. Read-only DB login for SQL Server 2012 connections.

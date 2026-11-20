@@ -15,7 +15,8 @@ namespace LocalRag.Orchestration.Tests;
 /// routed by SK function-calling to the SQL plugin and answered with a
 /// <see cref="CitationSourceType.SqlRow"/> citation. Uses a fake
 /// <see cref="ISqlRepository"/> (no real SQL Server) but a real Ollama model for
-/// function calling. Skips when Ollama/Qdrant/models are unavailable.
+/// function calling. Skipped (or failed with <c>LOCALRAG_REQUIRE_INTEGRATION=1</c>)
+/// when Ollama/Qdrant/models are unavailable.
 /// </summary>
 public class SqlEndToEndIntegrationTests
 {
@@ -26,19 +27,18 @@ public class SqlEndToEndIntegrationTests
 
     public SqlEndToEndIntegrationTests(ITestOutputHelper output) => _output = output;
 
-    [Fact(Skip = "SK function-calling requires a provider that supports native tool calling. The Ollama connector (1.79.0-alpha) does not support it yet (verified: the model describes the function but emits no tool call). Enable once a function-calling-capable provider is wired (Phase 9).")]
+    [SkippableFact(Skip = "SK function-calling requires a provider that supports native tool calling. The Ollama connector (1.79.0-alpha) does not support it yet (verified: the model describes the function but emits no tool call). Enable once a function-calling-capable provider is wired (Phase 9).")]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task Chat_RoutesToSqlFunction_AndReturnsSqlRowCitation()
     {
         var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "mistral:7b-instruct-v0.3-q5_K_M";
 
-        if (!await IsTcpAvailableAsync(6334) ||
-            !await IsTcpAvailableAsync(11434) ||
-            !await IsOllamaModelAvailableAsync(chatModel) ||
-            !await IsOllamaModelAvailableAsync(EmbeddingModel))
-        {
-            _output.WriteLine($"SKIPPED: Qdrant, Ollama, or models ('{chatModel}', '{EmbeddingModel}') not available.");
-            return;
-        }
+        IntegrationGuard.Require(
+            await IsTcpAvailableAsync(6334) &&
+            await IsTcpAvailableAsync(11434) &&
+            await IsOllamaModelAvailableAsync(chatModel) &&
+            await IsOllamaModelAvailableAsync(EmbeddingModel),
+            $"Qdrant, Ollama, or models ('{chatModel}', '{EmbeddingModel}') not available.");
 
         using var provider = BuildProvider(chatModel);
         var vectorStore = provider.GetRequiredService<IVectorStore>();
