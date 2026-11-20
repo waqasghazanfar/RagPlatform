@@ -1,0 +1,4 @@
+{$LOCALRAG_TLS_DOMAIN} {
+	tls /run/secrets/tls_cert /run/secrets/tls_key
+	reverse_proxy rag-web:8080
+}

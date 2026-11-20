@@ -65,7 +65,26 @@ docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.overrid
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml down
 ```
 
-`down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only, and the web UI is also loopback-only by default. To serve users over a VPN, set `LOCALRAG_WEB_BIND_ADDRESS` in `.env` to the specific trusted VPN interface address, never `0.0.0.0`; also enforce VPN/firewall restrictions. The web app has no authentication and must not be exposed to an untrusted network.
+`down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only, and the web UI is also loopback-only by default. Compose file changes do not alter already-running containers: review the deployment and recreate affected services after setting `QDRANT_API_KEY`. Recreating containers preserves named volumes; do not use `down -v` unless you intend to delete the stored data. To serve users over a VPN, set `LOCALRAG_WEB_BIND_ADDRESS` in `.env` to the specific trusted VPN interface address, never `0.0.0.0`; also enforce VPN/firewall restrictions. The web app has no authentication and must not be exposed to an untrusted network.
+
+### Optional TLS reverse proxy
+
+The optional Caddy deployment requires a certificate and private key issued for the DNS name clients will use. Store the files outside the repository and add their absolute paths and DNS name to the ignored root `.env` file:
+
+```text
+LOCALRAG_TLS_DOMAIN=rag.example.internal
+LOCALRAG_TLS_CERT_PATH=C:/secrets/rag.crt
+LOCALRAG_TLS_KEY_PATH=C:/secrets/rag.key
+LOCALRAG_HTTPS_BIND_ADDRESS=127.0.0.1
+```
+
+Use a trusted VPN interface address for `LOCALRAG_HTTPS_BIND_ADDRESS` only when remote VPN clients need access; keep firewall rules restricted to that VPN. Start the stack with the TLS Compose file:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml -f .\docker\docker-compose.tls.yml up -d --build
+```
+
+Caddy terminates TLS on host port 8443 and proxies to the web container. ASP.NET Core accepts only `X-Forwarded-For` and `X-Forwarded-Proto` from Caddy's fixed Compose IP, with one proxy hop. The default Compose subnet is `172.30.0.0/24` and Caddy address is `172.30.0.2`; if that subnet overlaps an existing network, choose a non-overlapping subnet and set `LOCALRAG_CADDY_IP` to an address inside it. The web container's HTTP-to-HTTPS redirect is disabled because TLS is terminated at Caddy. Access by the DNS name in the supplied certificate, for example `https://rag.example.internal:8443`. This proxy does not add authentication; restrict access to a trusted network until Stage AU is implemented. The Caddy image is pinned to a verified digest; review and update that pin deliberately when upgrading.
 
 ## Build and tests
 

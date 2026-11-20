@@ -71,6 +71,8 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
+      - Web__UseHttpsRedirection=false
+      - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.2}
       - Llm__ProviderKind=OpenAiCompatible
       - Llm__Endpoint=http://ollama:11434/v1
       - Llm__ModelId=qwen3:8b
@@ -126,3 +128,9 @@ volumes:
   qdrant_storage:
   ollama_data:
   sync_data:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${LOCALRAG_DOCKER_SUBNET:-172.30.0.0/24}

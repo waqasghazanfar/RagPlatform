@@ -6,11 +6,11 @@
 
 **Last updated:** 2026-11-20
 
-**Current position:** Security Stage H is in progress; H.1-H.3 are complete. Qdrant/Ollama are internal-only; the web UI binds to loopback by default and requires an explicit trusted interface address for VPN access.
+**Current position:** Security H.1-H.3 configuration is complete. H.4's optional Caddy TLS proxy and trusted forwarded-header handling are implemented and validated with a disposable self-signed certificate. Actual deployment still needs an approved certificate. The Qdrant container currently running in this workspace predates H.1-H.2 and still publishes ports 6333/6334 on all host interfaces; the Compose changes do not update an existing container.
 
-**Recommended next work:** Security H.4 - add TLS termination with a trusted certificate and correctly handle forwarded headers. Certificate-dependent deployment validation needs an organizational/internal-CA certificate or an explicitly approved POC certificate.
+**Recommended next work:** Start the ready Scalability SC tasks with SC.1 (bounded, cancellable SQL change reads). Separately, plan a controlled Qdrant recreation with a configured API key after confirming the existing data and intended downtime; do not treat the current running instance as hardened.
 
-**Latest commits:** Security H.3 is the current uncommitted checkpoint; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** Security H.4 is the current uncommitted checkpoint; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
@@ -52,7 +52,7 @@ These are the remaining planned workstreams in the order and dependency context 
 
 | Status | Workstream and steps | Current state / dependency |
 |---|---|---|
-| [ ] | Security - platform hardening (H.1-H.4) | In progress: H.1-H.3 complete. Base Compose keeps Qdrant/Ollama internal and binds web to loopback; a specific trusted VPN interface can be selected explicitly. H.4 pending. |
+| [ ] | Security - platform hardening (H.1-H.4) | H.1-H.3 config complete. H.4 Caddy/TLS validated with a disposable test certificate; approved-certificate deployment remains pending. Existing Qdrant container still has its prior all-interface port bindings until safely recreated. |
 | [ ] **BLOCKED** | Security - authentication, roles and audit (AU.1-AU.9) | Depends on the identity-provider/groups decision and shared-state PostgreSQL/migrations work (SS.1-SS.3). |
 | [ ] **BLOCKED** | Security - document ACLs and retrieval trimming (AC.1-AC.9) | Depends on authentication and the legacy permission model. Default-deny behavior is required before protected content is indexed. |
 | [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
@@ -81,13 +81,13 @@ These are the remaining planned workstreams in the order and dependency context 
 - [ ] **BLOCKED** - GPU serving hardware and on-premises Kubernetes cluster; required for the dependent capacity and deployment gates.
 - [ ] **BLOCKED** - Legacy web application's file base URL, access method and service account; required for RF production rollout.
 
-**Production readiness:** not achieved. The POC has no authentication/authorization, does not enforce per-user document access, and uses placeholder SQL functions. Keep it on a trusted development network and do not load protected or production data until the applicable security, schema, ingestion and operational gates pass.
+**Production readiness:** not achieved. The POC has no authentication/authorization, does not enforce per-user document access, and uses placeholder SQL functions. Keep it on a trusted development network and do not load protected or production data until the applicable security, schema, ingestion and operational gates pass. The local `localrag-qdrant` container observed during this checkpoint still publishes 6333/6334 on all host interfaces and predates the required API-key configuration. Existing containers are not changed by editing Compose files; secure runtime status requires a controlled recreation after confirming data and downtime.
 
 ## Checkpoint log
 
 | Date | Stopped after | Completed in checkpoint | Next |
 |---|---|---|---|
-| 2026-11-20 | Security H.3 | Bound the web UI to loopback by default; documented explicit VPN-interface binding and firewall requirements. Compose configuration verified for loopback default and explicit interface address. | Continue Security H.4: provide TLS termination and forwarded-header handling; obtain a trusted/approved certificate for deployment validation. |
+| 2026-11-20 | Security H.4 configuration | Added optional digest-pinned Caddy TLS deployment and ASP.NET forwarded-header trust limited to the configured proxy IP. Compose and Caddy configuration validated with a disposable test certificate; actual deployment needs an approved certificate. | Start SC.1 bounded SQL change reads; separately plan safe recreation of the existing Qdrant container with the required key and internal-only ports. |
 
 ## How to maintain this tracker
 

@@ -1,0 +1,31 @@
+services:
+  rag-proxy:
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    container_name: localrag-proxy
+    environment:
+      - LOCALRAG_TLS_DOMAIN=${LOCALRAG_TLS_DOMAIN:?Set LOCALRAG_TLS_DOMAIN in the root .env file}
+    ports:
+      - "${LOCALRAG_HTTPS_BIND_ADDRESS:-127.0.0.1}:8443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    secrets:
+      - tls_cert
+      - tls_key
+    networks:
+      default:
+        ipv4_address: ${LOCALRAG_CADDY_IP:-172.30.0.2}
+    depends_on:
+      - rag-web
+    restart: unless-stopped
+
+secrets:
+  tls_cert:
+    file: ${LOCALRAG_TLS_CERT_PATH:?Set LOCALRAG_TLS_CERT_PATH in the root .env file}
+  tls_key:
+    file: ${LOCALRAG_TLS_KEY_PATH:?Set LOCALRAG_TLS_KEY_PATH in the root .env file}
+
+volumes:
+  caddy_data:
+  caddy_config:
