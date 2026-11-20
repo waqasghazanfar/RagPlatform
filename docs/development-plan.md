@@ -608,7 +608,7 @@ flowchart LR
 | Step | Area | Task | Status |
 |---|---|---|---|
 | H.1 | `docker-compose.yml` | Remove the host `ports` mappings for `qdrant` (6333/6334) and `ollama` (11434); the apps reach them over the internal compose network. For local debugging, use a `docker-compose.override.yml` that binds them to `127.0.0.1` only. | **Complete**: base Compose is internal-only; `docker-compose.override.yml` publishes loopback-only ports. |
-| H.2 | Qdrant API key | Set `QDRANT__SERVICE__API_KEY` on `qdrant` and `VectorStore__ApiKey` on `rag-web` and `rag-ingestion` from an untracked `.env` file or Docker secret. `VectorStoreOptions.ApiKey` is already supported by `QdrantVectorStore`. | Pending. |
+| H.2 | Qdrant API key | Set `QDRANT__SERVICE__API_KEY` on `qdrant` and `VectorStore__ApiKey` on `rag-web` and `rag-ingestion` from an untracked `.env` file or Docker secret. `VectorStoreOptions.ApiKey` is already supported by `QdrantVectorStore`. | **Complete**: Compose requires `QDRANT_API_KEY`, passes it to Qdrant and both clients, and `.env` files are ignored by Git. README documents generating a local key without printing it. |
 | H.3 | Web exposure | Until Stage AU lands, expose `rag-web` only to a trusted admin network or VPN, because `/admin` is unauthenticated. | Pending. |
 | H.4 | TLS | Put a reverse proxy (for example Caddy, nginx or IIS ARR) with an organizational certificate in front of `rag-web`. Configure `ForwardedHeaders` and remove the HTTPS-redirect inconsistency inside the HTTP-only container. | Pending. |
 

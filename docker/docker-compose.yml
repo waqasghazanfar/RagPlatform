@@ -41,6 +41,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.2
     container_name: localrag-qdrant
+    environment:
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
     volumes:
       - qdrant_storage:/qdrant/storage
     restart: unless-stopped
@@ -83,6 +85,7 @@ services:
       - Ingestion__EmbeddingModel=nomic-embed-text
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
+      - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
       - SyncState__ConnectionString=Data Source=/data/localrag-sync.db
@@ -107,6 +110,7 @@ services:
       - Ingestion__PollInterval=00:05:00
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
+      - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
       # External SQL Server 2012 (read-only ingestion login):

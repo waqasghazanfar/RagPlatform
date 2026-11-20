@@ -39,6 +39,9 @@ Thumbs.db
 .idea/
 
 ################################################################################
-# Local development settings (machine-specific endpoints/models)
+# Local development settings and secrets
 ################################################################################
 appsettings.Development.json
+.env
+.env.*
+!.env.example

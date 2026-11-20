@@ -13,7 +13,21 @@ LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using
 
 ## Quick start (Docker Compose)
 
-Run commands from the repository root. The base Compose file keeps Qdrant and Ollama ports private to the Compose network. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
+Run commands from the repository root. Generate a strong random Qdrant API key and save it in the ignored root `.env` file. In PowerShell, this generates 256 bits of randomness and writes the key without displaying it:
+
+```powershell
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$bytes = New-Object 'Byte[]' 32
+$rng.GetBytes($bytes)
+$key = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+Set-Content -Path .env -Encoding Ascii -Value "QDRANT_API_KEY=$key"
+$rng.Dispose()
+Remove-Variable rng, bytes, key
+```
+
+Keep `.env` private and never commit or share it. Compose requires this key and supplies the same value to Qdrant, the web app and the ingestion worker; it fails configuration if the value is missing. For production, use the deployment platform's secret store rather than a file.
+
+The base Compose file keeps Qdrant and Ollama ports private to the Compose network. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d qdrant ollama
