@@ -2,7 +2,7 @@ namespace LocalRag.SyncState;
 
 /// <summary>
 /// Persistence for ingestion sync state: last processed change version per table,
-/// and last known hash/etag per URL.
+/// and each URL's content hash, HTTP validators and last check time.
 /// </summary>
 public interface ISyncStateStore
 {

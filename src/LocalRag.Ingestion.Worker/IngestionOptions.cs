@@ -11,6 +11,10 @@ public sealed class IngestionOptions
     public const string SectionName = "Ingestion";
     public const int DefaultEmbeddingBatchSize = 32;
     public const int MaximumEmbeddingBatchSize = 256;
+    public const int DefaultUrlMaxChecksPerCycle = 100;
+    public const int MaximumUrlChecksPerCycle = 1000;
+    public const long DefaultMaxUrlResponseBytes = 20 * 1024 * 1024;
+    public const long MaximumUrlResponseBytes = 100 * 1024 * 1024;
 
     public string OllamaEndpoint { get; init; } = "http://localhost:11434";
 
@@ -35,6 +39,15 @@ public sealed class IngestionOptions
 
     /// <summary>Maximum chunks sent to the embedding model in one request.</summary>
     public int EmbeddingBatchSize { get; init; } = DefaultEmbeddingBatchSize;
+
+    /// <summary>Minimum interval between checks of each URL.</summary>
+    public TimeSpan UrlRecheckInterval { get; init; } = TimeSpan.FromHours(24);
+
+    /// <summary>Maximum URLs checked in one ingestion cycle.</summary>
+    public int UrlMaxChecksPerCycle { get; init; } = DefaultUrlMaxChecksPerCycle;
+
+    /// <summary>Maximum response body size accepted from a URL.</summary>
+    public long MaxUrlResponseBytes { get; init; } = DefaultMaxUrlResponseBytes;
 
     public IReadOnlyList<IngestionSourceMapping> Sources { get; init; } = Array.Empty<IngestionSourceMapping>();
 }

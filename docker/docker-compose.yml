@@ -113,6 +113,9 @@ services:
       - Ingestion__PollInterval=00:05:00
       - Ingestion__ChangePageSize=${LOCALRAG_INGESTION_CHANGE_PAGE_SIZE:-500}
       - Ingestion__EmbeddingBatchSize=${LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE:-32}
+      - Ingestion__UrlRecheckInterval=${LOCALRAG_INGESTION_URL_RECHECK_INTERVAL:-1.00:00:00}
+      - Ingestion__UrlMaxChecksPerCycle=${LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE:-100}
+      - Ingestion__MaxUrlResponseBytes=${LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES:-20971520}
       - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334

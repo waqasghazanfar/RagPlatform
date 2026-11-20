@@ -11,7 +11,7 @@ internal sealed class TestDb : IDisposable
 {
     private readonly SqliteConnection _connection;
 
-    public TestDb()
+    public TestDb(bool createLegacyUrlStateTable = false)
     {
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
@@ -20,8 +20,17 @@ internal sealed class TestDb : IDisposable
             .UseSqlite(_connection)
             .Options;
 
-        using var db = new SyncStateDbContext(options);
-        db.Database.EnsureCreated();
+        if (createLegacyUrlStateTable)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "CREATE TABLE \"UrlSyncStates\" (\"Url\" TEXT NOT NULL PRIMARY KEY, \"ETag\" TEXT NULL, \"ContentHash\" TEXT NULL, \"LastSyncedUtc\" TEXT NOT NULL);";
+            command.ExecuteNonQuery();
+        }
+        else
+        {
+            using var db = new SyncStateDbContext(options);
+            db.Database.EnsureCreated();
+        }
 
         Factory = new SimpleFactory(options);
     }

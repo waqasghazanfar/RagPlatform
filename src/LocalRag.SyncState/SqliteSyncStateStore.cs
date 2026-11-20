@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 
 namespace LocalRag.SyncState;
@@ -13,6 +14,7 @@ public sealed class SqliteSyncStateStore : ISyncStateStore
     {
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await db.Database.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
+        await EnsureUrlSyncStateColumnsAsync(db, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default)
@@ -55,7 +57,9 @@ public sealed class SqliteSyncStateStore : ISyncStateStore
         else
         {
             existing.ETag = state.ETag;
+            existing.LastModifiedUtc = state.LastModifiedUtc;
             existing.ContentHash = state.ContentHash;
+            existing.LastCheckedUtc = state.LastCheckedUtc;
             existing.LastSyncedUtc = state.LastSyncedUtc;
         }
 
@@ -68,5 +72,50 @@ public sealed class SqliteSyncStateStore : ISyncStateStore
         db.TableSyncStates.RemoveRange(db.TableSyncStates);
         db.UrlSyncStates.RemoveRange(db.UrlSyncStates);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureUrlSyncStateColumnsAsync(
+        SyncStateDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var connection = db.Database.GetDbConnection();
+        var shouldCloseConnection = connection.State != ConnectionState.Open;
+        if (shouldCloseConnection)
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "PRAGMA table_info('UrlSyncStates');";
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    columns.Add(reader.GetString(1));
+                }
+            }
+
+            foreach (var column in new[] { "LastModifiedUtc", "LastCheckedUtc" })
+            {
+                if (columns.Contains(column))
+                {
+                    continue;
+                }
+
+                await using var command = connection.CreateCommand();
+                command.CommandText = $"ALTER TABLE \"UrlSyncStates\" ADD COLUMN \"{column}\" TEXT NULL;";
+                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (shouldCloseConnection)
+            {
+                await connection.CloseAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

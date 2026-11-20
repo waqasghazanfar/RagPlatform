@@ -7,7 +7,11 @@ public sealed class UrlSyncState
 
     public string? ETag { get; set; }
 
+    public DateTimeOffset? LastModifiedUtc { get; set; }
+
     public string? ContentHash { get; set; }
+
+    public DateTimeOffset? LastCheckedUtc { get; set; }
 
     public DateTimeOffset LastSyncedUtc { get; set; }
 }
