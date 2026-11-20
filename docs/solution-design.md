@@ -10,7 +10,7 @@ An **on-premises Retrieval-Augmented Generation (RAG)** system that lets users a
 
 1. A legacy **SQL Server 2012** database (~10GB, growing).
 2. **PDF/Word files stored as VARBINARY BLOBs** in SQL tables.
-3. **Files referenced by URL** in separate SQL tables (external file locations).
+3. **Files served by a legacy web application**, whose file paths are stored in SQL. A configured base URL is combined with each SQL path to retrieve the file over HTTP(S).
 
 The system must respond via a web chat interface **with citations** back to source (SQL row, document, or URL), and must support **configurable system instructions** via an admin UI.
 
@@ -20,9 +20,10 @@ The system must respond via a web chat interface **with citations** back to sour
 
 - Must run **entirely on-premises**, no paid cloud APIs.
 - Target hardware: **Intel Core Ultra 9** CPU, **Intel Arc GPU**, **32GB RAM**.
-- LLM must be a **quantized (4-bit) local model** (e.g., Llama-3-8B-Instruct, Mistral-7B) served via **Ollama** (Intel GPU support via SYCL/oneAPI).
+- LLM must be a **quantized (4-bit) local model** served via **Ollama**. Standardized on **`qwen3:8b`** (Q4_K_M; see Open Questions and the Platform Modernization plan). Intel Arc GPU acceleration is optional and not used by the stock Ollama build.
 - Prefer **disk-backed** vector storage over pure in-memory to conserve RAM (SQL Server + LLM + OS already consume significant memory).
 - Solution must be built from **free, open-source components** wherever possible.
+- **Scalability (2026-11-20):** the architecture must scale horizontally. Hardware and model capability are not constraints for the target design; the single-host setup above is the development and small-installation profile. See section 9.
 
 ---
 
@@ -41,8 +42,8 @@ graph TB
     end
 
     subgraph IngestionSvc["Ingestion Worker (rag-ingestion container)"]
-        CTReader["Change Tracking Reader"]
-        UrlChecker["URL ETag/Hash Checker"]
+        CTReader["SQL BLOB and file-path reader"]
+        FileFetcher["Base URL + SQL path<br/>authenticated file fetch and change check"]
         Parse["PdfPig / OpenXml Parser"]
         Chunk["Chunker + Embedder"]
         StateDb["SQLite Sync State<br/>(volume-mounted)"]
@@ -54,6 +55,7 @@ graph TB
     end
 
     SQLServer["SQL Server 2012<br/>(existing, external, read-only login)"]
+    FileWebApp["Legacy web application<br/>(serves protected files)"]
 
     UI --> SK
     SK --> RAGPlugin
@@ -65,8 +67,12 @@ graph TB
 
     CTReader --> SQLServer
     CTReader --> StateDb
-    UrlChecker --> StateDb
-    CTReader --> Parse --> Chunk --> Qdrant
+    CTReader -->|SQL file path| FileFetcher
+    FileFetcher -->|HTTP/S with authorized identity| FileWebApp
+    FileFetcher --> StateDb
+    FileFetcher --> Parse
+    CTReader -->|BLOB| Parse
+    Parse --> Chunk --> Qdrant
     Chunk --> Ollama
 ```
 
@@ -74,13 +80,15 @@ graph TB
 
 | Decision | Rationale |
 |---|---|
-| **Semantic Kernel** for orchestration | Native .NET, first-class Ollama connector support, plugin model maps cleanly to RAG + SQL tools. |
+| **Semantic Kernel** for orchestration | Native .NET; plugin model maps cleanly to RAG + SQL tools. It talks to Ollama through the **GA OpenAI connector** against Ollama's OpenAI-compatible `/v1` endpoint (replacing the alpha-only Ollama connector), and the same connector reaches hosted OpenAI-compatible providers (Phase 9). |
+| **.NET 10 (LTS)** runtime | .NET 8 support ended 2026-11-10. .NET 10 and .NET 11 (STS) both end support on 2028-11-14, so the LTS release is preferred. |
+| **`qwen3:8b`** chat model, thinking disabled | Reliable native tool calling for the bounded SQL plugin. Fits the shared 32 GB host (6.2 GB resident at an 8K context). Thinking must be disabled per request (`reasoning_effort=none`), otherwise answers take over 100 s on CPU. |
 | **Qdrant** over Milvus Lite / ChromaDB | Mature official **.NET client** (`Qdrant.Client`), disk-backed storage (RAM-friendly), Docker-friendly, supports metadata filtering + HNSW. Milvus Lite is Python-first; ChromaDB is RAM-heavy and caps ~1M vectors. |
 | **Bounded/parameterized SQL functions**, not free-form Text-to-SQL | SQL Server 2012 has limited security surface; letting an LLM generate arbitrary SQL against production data is an unacceptable risk. Expose specific, reviewed, parameterized query functions as SK plugin functions instead. |
-| **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure � fits "cheapest possible" constraint. |
+| **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure � fits "cheapest possible" constraint. Single-node only; replaced by PostgreSQL in the scale-out design (section 9). |
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
-| **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. |
-| **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. |
+| **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. Scale-out needs sticky sessions plus persisted conversations (section 9.4). |
+| **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
 
 ---
 
@@ -102,9 +110,9 @@ sequenceDiagram
     RAG->>Ollama: Generate embedding
     RAG->>Qdrant: Similarity search
     Qdrant-->>RAG: Top-k chunks + metadata
-    SK->>SQL: (if needed) bounded query function
+    SK->>SQL: (if the model emits a tool call) bounded query function
     SQL-->>SK: Structured result rows
-    SK->>Ollama: Chat completion (context + citations)
+    SK->>Ollama: /v1 chat completion (context, Sql tools, reasoning_effort=none)
     Ollama-->>SK: Answer
     SK-->>UI: Answer + Citation list
     UI-->>User: Rendered answer with citations
@@ -114,27 +122,46 @@ sequenceDiagram
 
 ## 5. Ingestion Flow
 
+For web-served files, configure a base URL for each source and map the SQL table, key and file-path column. For example, base `https://legacy.example/files/` plus SQL path `reports/report.pdf` resolves to `https://legacy.example/files/reports/report.pdf`. The path is not a full external URL or a local filesystem path. The worker retrieves the actual file bytes from the legacy web application, rather than indexing the URL or an HTML login page, and parses the downloaded PDF/Word file before chunking and embedding it. Store the source row identity and a usable source reference in vector metadata for citations.
+
+The worker runs independently of an interactive browser session. Protected files therefore require an explicitly configured, least-privilege service identity and an authentication mechanism supported by the legacy application; a user's browser login is not automatically available to the worker. Store credentials as secrets, never in URLs or citations. If access fails, the response is a login page, or the file type is unsupported, report the failure and do not mark the file successfully ingested.
+
+Treat database paths as untrusted: validate and resolve them within the configured HTTP(S) base URL and allowed path prefix, rejecting absolute URLs, traversal and redirects outside the allowed destination. Apply bounded download sizes and timeouts. Enforce source authorization on retrieval and citations so a service account's access does not expose protected content to unauthorized chat users.
+
+SQL Change Tracking can detect row/path changes, but a file can change without its SQL row changing. Recheck web-served content on a schedule using server validators such as ETag or Last-Modified when available, or a content hash after download; reconcile removed or changed paths and stale vectors. Advance sync state only after successful processing and vector updates.
+
+**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, authenticated PDF/Word retrieval, and the authorization and synchronization requirements above remain to be implemented. See the follow-up in [`development-plan.md`](./development-plan.md).
+
 ```mermaid
 sequenceDiagram
     participant Worker as Ingestion Worker
     participant SQLServer
+    participant Legacy as Legacy file-serving web app
     participant StateDb as SQLite Sync State
     participant Parser as PdfPig/OpenXml
     participant Ollama
     participant Qdrant
 
     loop Poll interval
-        Worker->>SQLServer: CHANGETABLE(CHANGES ...)
-        SQLServer-->>Worker: Changed rows (BLOBs, URLs)
-        Worker->>StateDb: Check last processed version/hash
-        alt New/changed content
-            Worker->>Parser: Extract text (PDF/Word)
+        Worker->>SQLServer: Read BLOB changes and mapped file paths
+        SQLServer-->>Worker: BLOBs or row keys and file paths
+        Worker->>StateDb: Check previous sync state
+        alt Web-served file
+            Worker->>Worker: Resolve and validate base URL + SQL path
+            Worker->>Legacy: Authenticated HTTP/S request for file
+            Legacy-->>Worker: File bytes and optional validators
+            Worker->>Worker: Detect content change
+        else SQL BLOB
+            Worker->>Worker: Use BLOB bytes
+        end
+        alt New or changed content
+            Worker->>Parser: Extract text from PDF/Word bytes
             Parser-->>Worker: Raw text
             Worker->>Worker: Chunk text
             Worker->>Ollama: Generate embeddings
             Ollama-->>Worker: Vectors
-            Worker->>Qdrant: Upsert vectors + metadata
-            Worker->>StateDb: Update sync state
+            Worker->>Qdrant: Replace source vectors and metadata
+            Worker->>StateDb: Update sync state after success
         end
     end
 ```
@@ -150,8 +177,8 @@ LocalRag.sln
 ?   ??? LocalRag.Orchestration       (Semantic Kernel setup, plugin registration, system-instruction management)
 ?   ??? LocalRag.Plugins.Rag         (RAG plugin: vector search + citation builder)
 ?   ??? LocalRag.Plugins.Sql         (Bounded/read-only SQL tool functions)
-?   ??? LocalRag.Ingestion.Worker    (BackgroundService: CT reader, URL checker, parser, chunker, embedder)
-?   ??? LocalRag.Data.Sql            (SQL Server 2012 access - Dapper/ADO.NET, Change Tracking queries, BLOB extraction)
+?   ??? LocalRag.Ingestion.Worker    (BackgroundService: SQL reader, web file fetcher, parser, chunker, embedder)
+?   ??? LocalRag.Data.Sql            (SQL Server 2012 access - Change Tracking, BLOB and file-path retrieval)
 ?   ??? LocalRag.Data.VectorStore    (Qdrant client abstraction: upsert, search, filtering)
 ?   ??? LocalRag.Documents.Parsing   (PdfPig / OpenXml parsers, chunking logic)
 ?   ??? LocalRag.Shared              (DTOs, interfaces, options/config classes shared across projects)
@@ -170,14 +197,14 @@ LocalRag.sln
 ### 6.1 Project Responsibilities Quick Reference
 
 - **LocalRag.Web** � Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
-- **LocalRag.Orchestration** � Owns `Kernel` construction, Ollama connector registration, plugin registration, prompt/system-instruction injection.
+- **LocalRag.Orchestration** � Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
 - **LocalRag.Plugins.Rag** � `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
 - **LocalRag.Plugins.Sql** � Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) � **never** free-form SQL generation.
-- **LocalRag.Ingestion.Worker** � Polls SQL Change Tracking + URL sources, extracts/parses/chunks/embeds, upserts to Qdrant, tracks state in SQLite.
-- **LocalRag.Data.Sql** � Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction.
+- **LocalRag.Ingestion.Worker** � Polls SQL BLOBs and mapped file paths; the planned file fetcher resolves paths against a configured base URL, then downloads, parses, chunks and embeds files, updates Qdrant, and tracks sync state in SQLite (PostgreSQL after development-plan Stage SS).
+- **LocalRag.Data.Sql** � Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped file-path retrieval.
 - **LocalRag.Data.VectorStore** � Qdrant collection management, upsert, filtered similarity search.
 - **LocalRag.Documents.Parsing** � PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
-- **LocalRag.SyncState** � EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping.
+- **LocalRag.SyncState** � EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping. Moves to PostgreSQL (decided 2026-11-20; section 9.4).
 - **LocalRag.Shared** � `ChatMessage`, `Citation`, `ChunkMetadata`, `SystemInstructionSettings`, `IOptions<T>` config classes.
 
 Per-project conventions and detailed responsibilities are also tracked in [`project-guidelines.md`](./project-guidelines.md).
@@ -188,23 +215,566 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 
 | Project | Packages |
 |---|---|
-| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, Ollama connector (official or community) |
+| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (used against Ollama `/v1`; the alpha Ollama connector is removed in Platform Modernization Stage 2) |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
-| `LocalRag.SyncState` | `Microsoft.EntityFrameworkCore.Sqlite` (or `Microsoft.Data.Sqlite` + Dapper) |
+| `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`; after Stage SS `Npgsql.EntityFrameworkCore.PostgreSQL` with EF migrations |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
 | `LocalRag.Web` | Blazor Server built-in (`Microsoft.AspNetCore.Components.Web`) |
 
 ---
 
-## 8. Open Questions / Assumptions Log
+## 8. Security - Authentication and Role-Based Access (PROPOSED)
+
+> **Status**: Proposed design (2026-11-20), not implemented. The application currently has **no authentication or authorization**: `/admin` is open, and every chat user can retrieve every indexed chunk. Implementation is tracked in [`development-plan.md`](./development-plan.md#security---authentication-and-role-based-access---proposed).
+
+### 8.1 Why RAG needs more than page-level roles
+
+In a RAG application, the model can only reveal what is placed in its prompt. Access control therefore has to be enforced **before** content reaches the LLM:
+
+- in the vector search (document chunks);
+- in the SQL functions (structured rows).
+
+Instructions such as "don't show HR documents to non-HR users" in the system prompt are **not** a security control. Prompt injection, through the user's question or through text inside indexed documents, can override them. The worker reads with a privileged service identity, so without data-level filtering its access would silently become every chat user's access.
+
+Access control is built in four layers:
+
+| Layer | Question answered | Mechanism |
+|---|---|---|
+| 1. Authentication | Who is the user? | Organizational identity provider; no local passwords. |
+| 2. Functional roles (RBAC) | Which screens and actions can they use? | App roles mapped from directory groups; ASP.NET Core authorization policies. |
+| 3. Data authorization | Which documents and rows can they see? | ACL payload on every vector chunk, enforced as a Qdrant pre-filter. User-scoped predicates in the bounded SQL functions. |
+| 4. Platform hardening | Can anyone bypass layers 1-3? | Qdrant, Ollama and SQLite are not reachable from the network; secrets protected; TLS; audit log. |
+
+### 8.2 Authentication
+
+- **Recommended: OpenID Connect** (`Microsoft.AspNetCore.Authentication.OpenIdConnect` with a cookie session) against the organization's identity provider:
+  - Active Directory through AD FS;
+  - Microsoft Entra ID, if the organization is hybrid;
+  - Keycloak federating Active Directory, if neither is available.
+
+  OIDC works the same in Linux containers and behind a reverse proxy.
+- **Alternative: Windows Integrated Authentication** (`Negotiate`/Kerberos). It gives seamless sign-in on domain PCs, but in Linux containers it needs a service principal, a keytab and Kerberos configuration. It is a better fit if the web app is hosted on Windows/IIS.
+- **Not recommended:** authenticating against the legacy web app's own user/password tables. This would mean handling passwords in a new system. The legacy app's role and permission **data** can still be used for authorization (8.4).
+- Blazor Server specifics:
+  - Authentication happens at the HTTP level before the circuit starts.
+  - Set a fallback policy of `RequireAuthenticatedUser` (the whole app, including the Blazor hub, requires sign-in), and use `AuthorizeRouteView` with cascading authentication state.
+  - Re-validate the session periodically with `RevalidatingServerAuthenticationStateProvider`, so a disabled account or removed group ends long-lived circuits.
+
+### 8.3 Functional roles
+
+| App role | Can | Typical source group |
+|---|---|---|
+| `LocalRag.User` | Use chat; see answers and citations limited to their data permissions. | `GG-LocalRag-Users` |
+| `LocalRag.Admin` | Everything in `/admin`: system instruction, source mappings, connection strings, reset vector store, re-ingest. Admin rights do **not** bypass data ACLs in chat. | `GG-LocalRag-Admins` |
+| `LocalRag.Auditor` (optional) | Read-only access to the audit log and ingestion status. | `GG-LocalRag-Auditors` |
+
+- Map directory groups to app roles in configuration (`Authorization:RoleMappings`) through an `IClaimsTransformation`, so the group names are not hard-coded.
+- Define named policies (`ChatUser`, `Admin`, `Auditor`). Apply them to pages with `[Authorize(Policy = ...)]`, **and** check them again in the admin services (settings store writes, pending-command creation) as defence in depth.
+- If the admin role needs splitting later, the natural split is `ContentAdmin` (instructions, mappings) versus `SystemAdmin` (connection strings, reset).
+
+### 8.4 Data authorization (security trimming)
+
+**Documents and web-served files (vector store)**
+
+- **At ingestion**, each chunk gets an `acl` payload field: a keyword array of the access-group identifiers allowed to read the source (for example `["HR", "Managers"]`). An optional `classification` field (for example `Public`, `Internal`, `Confidential`) supports later policy decisions such as which content may go to a hosted LLM in Phase 9.
+- **Where ACLs come from**: each `IngestionSourceMapping` gets an ACL rule, using one of:
+  - (a) a column on the source row holding the group or groups;
+  - (b) a reviewed, parameterized lookup against the legacy permission tables by row key;
+  - (c) a fixed ACL for the whole source.
+
+  The source system (the legacy application's permission model) stays the system of record. LocalRag does not maintain its own copy of who can see which document.
+- **Default deny**: a chunk whose ACL cannot be resolved is not indexed as visible; it is reported in the ingestion status. An empty ACL never means "everyone". Public content must be labelled explicitly (for example `["AllStaff"]`).
+- **At query time**:
+  - `ChatOrchestrator` builds a server-side `UserSecurityContext` (user id plus access groups from claims), never from chat text.
+  - `RagPlugin` passes it to `IVectorStore.SearchAsync` as a filter: Qdrant `must` / `MatchAny(acl, userGroups)`, with a keyword payload index on `acl`.
+  - Because this is a **pre-filter**, the top-K results are chosen only from permitted chunks. Post-filtering would leak nothing, but it would return fewer or empty results.
+- **Permission changes**:
+  - The worker stores a hash of each source's ACL in SyncState. When the ACL changes, it updates the payload in place (Qdrant `SetPayload` filtered by `source_key`); no re-embedding is needed.
+  - Changes are detected through Change Tracking on the permission tables, plus a nightly full ACL reconciliation.
+  - **Revocation latency** is one poll interval (5 minutes by default). Document it as the service level, and offer an admin "re-sync permissions now" command.
+- **Citations**: only filtered chunks can produce citations. Citation links to the legacy app are checked again by that app's own authentication when clicked.
+
+**Structured data (SQL plugin)**
+
+- SQL Server 2012 has **no Row-Level Security** (introduced in SQL Server 2016), so scoping is enforced in the bounded repository functions.
+- Each function receives the `UserSecurityContext` from a server-side accessor, using the same `AsyncLocal` pattern as `SqlCitationCollector`. The context is **never** a `[KernelFunction]` parameter the model can set. The function applies mandatory scope predicates, for example `WHERE OrderId = @Id AND RegionId IN @AllowedRegions`.
+- Tools are offered per role: `FunctionChoiceBehavior.Auto(functions: ...)` includes only the functions the user's role may call.
+
+**Other leakage paths**
+
+- Chat history is per user (Blazor circuit); if it is ever persisted, it is keyed and authorized by user id.
+- No cross-user answer or semantic cache.
+- Logs record chunk ids and citations, not retrieved text.
+
+### 8.5 Platform hardening (prevent bypass)
+
+- Qdrant and Ollama have no authentication by default, and `docker-compose.yml` currently **publishes 6333, 6334 and 11434 on the host**. Anyone who can reach the host can read every chunk directly and bypass all ACLs. Therefore:
+  - remove the host port mappings, or bind them to `127.0.0.1` for local debugging;
+  - keep these services on the internal compose network;
+  - enable a Qdrant API key (`QDRANT__SERVICE__API_KEY`; `VectorStoreOptions.ApiKey` is already supported).
+- Terminate TLS at a reverse proxy; set forwarded headers and secure, `SameSite` cookies; resolve the current HTTPS-redirect inconsistency.
+- The SQLite database and Data Protection keys in `sync_data` hold encrypted connection strings; only the two app containers mount the volume.
+- Use least-privilege SQL logins: ingestion (read source tables and permission tables) and web (`SELECT` only on the tables exposed to the SQL plugin).
+
+### 8.6 Audit
+
+- Log every chat turn: user id, timestamp, retrieved chunk ids, citations, tool calls with argument names, and the result count. Store prompts minimally; set a retention period.
+- Log every admin change and command with the user id. Add a `ModifiedBy` column to `AdminSetting` and `PendingCommand`.
+
+```mermaid
+sequenceDiagram
+    participant U as User browser
+    participant IdP as Identity provider (AD FS / Entra / Keycloak)
+    participant W as LocalRag.Web
+    participant CO as ChatOrchestrator
+    participant Q as Qdrant (internal only)
+    participant S as SqlPlugin (bounded)
+    participant L as Ollama (internal only)
+
+    U->>W: open app
+    W-->>U: redirect to sign-in (OIDC)
+    U->>IdP: authenticate
+    IdP-->>W: id token (user, groups)
+    W->>W: claims transformation: groups -> app roles + access groups
+    U->>W: chat question (Blazor circuit, policy ChatUser)
+    W->>CO: history + UserSecurityContext (server-side)
+    CO->>Q: vector search with filter acl MatchAny(user access groups)
+    Q-->>CO: only permitted chunks
+    CO->>L: prompt (permitted context only, role-filtered tools)
+    L-->>CO: tool call
+    CO->>S: function + UserSecurityContext (not model-supplied)
+    S-->>CO: user-scoped rows
+    CO->>L: tool results
+    L-->>CO: answer
+    CO-->>W: answer + citations (permitted sources only)
+    W->>W: audit log (user, chunk ids, tool calls)
+```
+
+```mermaid
+flowchart LR
+    subgraph Source["Source of truth"]
+        LegacyPerm["Legacy permission tables<br/>(SQL Server 2012)"]
+        Rows["Document / path rows"]
+    end
+    Worker["Ingestion worker<br/>(service identity)"]
+    Sync["SyncState<br/>ACL hash per source"]
+    Qd["Qdrant chunk payload<br/>acl[], classification"]
+
+    Rows --> Worker
+    LegacyPerm -->|ACL rule per mapping| Worker
+    Worker -->|embed + upsert with acl| Qd
+    Worker -->|ACL changed: SetPayload, no re-embed| Qd
+    Worker --> Sync
+```
+
+---
+
+## 9. Scalability Architecture (PROPOSED)
+
+> Requirement (2026-11-20): the architecture must scale horizontally. For the target design, hardware capacity and model capability are **not** treated as constraints. Any model reached through an OpenAI-compatible endpoint is acceptable, whether local or frontier.
+>
+> **Decided targets (2026-11-20):**
+> - 1,000 peak concurrent users.
+> - 3 s response time, interpreted as p95 time to first streamed token (section 9.6).
+> - About 200,000 documents.
+> - 1% daily change (about 2,000 documents per day).
+>
+> **Decided platform:**
+> - Phase 1 is Docker (Compose) only; phase 2 is on-premises Kubernetes (section 9.7).
+> - The state database is PostgreSQL.
+> - A readable secondary or reporting copy of SQL Server 2012 is available.
+>
+> The deployment stays on-premises with open-source components (section 2).
+
+### 9.1 Principles
+
+1. **Each tier scales independently.** Web, inference, retrieval and ingestion each have their own scale unit and scaling signal.
+2. **Stateless compute, state in purpose-built stores.** Nothing that must survive a request, reconnect or node loss lives in process memory or on a node-local disk.
+3. **Inference is the bottleneck.** It costs orders of magnitude more per request than everything else. The application never calls a model server directly; it goes through an OpenAI-compatible gateway with admission control, which decision D2 (OpenAI-compatible connector) already enables.
+4. **Ingestion is event-driven and idempotent.** Change detection is separate from processing, work is distributed through a durable queue, and reprocessing a message is always safe.
+5. **Everything is bounded.** Every read, batch, prompt, queue prefetch and outbound call has a size, concurrency and time limit.
+6. **Observable by default.** Traces, metrics and health endpoints provide the autoscaling and capacity signals.
+
+### 9.2 Current architecture - scale assessment
+
+The current design is a correct single-node design. These are the issues that stop it scaling, ordered by tier. Items marked **(defect)** are also correctness bugs at today's size.
+
+| # | Tier | Issue | Evidence | Impact at scale |
+|---|---|---|---|---|
+| 1 | Web | Conversation history lives only in the Blazor component (`_history` list) and the full history is sent on every turn. | `Pages/Chat.razor` | History is lost on reconnect or node failure, and replicas need sticky sessions with no failover. Prompts grow without limit, and Ollama silently truncates the oldest tokens. |
+| 2 | Web | A single blocking LLM call per turn, with no streaming, admission control, rate limiting or configurable timeout. | `ChatOrchestrator.GetResponseAsync` | A traffic spike queues unboundedly on the model server and cascades into timeouts. Users see nothing until the full answer is ready. |
+| 3 | Web | `EnsureCollectionAsync().GetAwaiter().GetResult()` runs at startup on every replica. | `Startup.Configure` | Startup races between replicas, startup is blocked when Qdrant is slow, and schema ownership is unclear. |
+| 4 | State | Admin settings, sync state, pending commands and the Data Protection key ring are SQLite and files on a shared Docker volume. | `AddSyncState`, compose `sync_data` | Works on a single host only. SQLite allows one writer and is unsafe on network file systems, so the web and worker cannot run on different nodes. |
+| 5 | Inference | One Ollama instance. Embeddings are called in two provider-specific ways: native `/api/embed` and the SK Ollama generator. | `OllamaTextEmbedder`, `AddOrchestration` | Requests can't be pooled, routed or metered across replicas, and Ollama has low concurrency per instance. Two code paths also risk embedding drift. |
+| 6 | Ingestion | A single sequential loop with no leasing: one document at a time, all sources in series. | `IngestionBackgroundService`, `IngestionRunner` | A second worker duplicates all the work, so throughput is capped at one document at a time. |
+| 7 | Ingestion | **(defect)** All changed BLOBs are fetched in one `IN @Keys` query. | `SqlServerRepository.GetBlobRowsAsync` | Fails above 2,100 keys (SQL Server's parameter limit). Memory equals the total size of every changed BLOB, so the initial 10 GB load will not complete. |
+| 8 | Ingestion | **(defect)** The table watermark is advanced only after every document in the batch succeeds. | `BlobIngestionPipeline.RunAsync` | One unparseable document blocks the whole table forever, and every retry reprocesses the entire batch. |
+| 9 | Ingestion | **(defect)** No delete or replace semantics: deleted rows (`SYS_CHANGE_OPERATION = 'D'`) are ignored, and a shorter new version of a document leaves its old higher-numbered chunks behind. | `BlobIngestionPipeline`, `ChunkEmbedder` | Stale chunks produce wrong answers and, once ACLs exist, permission leaks. |
+| 10 | Ingestion | **(defect)** `CHANGE_TRACKING_MIN_VALID_VERSION` is not checked, and there is no initial snapshot mode. | `GetChangedRowsAsync` | If the worker is down longer than the change-tracking retention period, changes are silently lost. |
+| 11 | Ingestion | The URL pipeline downloads every file on every cycle to compare hashes. | `UrlIngestionPipeline.RunAsync` | Traffic grows as O(all files) every 5 minutes, putting continuous load on the legacy web app. |
+| 12 | Ingestion | Each document's chunks are embedded in one unbounded request. | `OllamaTextEmbedder.EmbedAsync` | Large documents cause timeouts and memory spikes. |
+| 13 | Retrieval | Single-node Qdrant, no payload indexes, a fixed collection, and a vector size fixed per deployment (configurable, default 768) with no re-index path. Reset deletes the live collection. | `QdrantVectorStore`, compose | ACL and source filters degrade as the corpus grows, there is no high availability, and changing the embedding model requires downtime. |
+| 14 | Source | The SQL plugin queries the production SQL Server 2012 OLTP database for every tool call, with no command timeout, row cap or cancellation (Dapper is called without `CommandDefinition`). | `SqlServerRepository` | Chat load becomes production database load, and long queries hold connections after the user has gone. |
+| 15 | Cross-cutting | No health checks, OpenTelemetry, resilience policies or capacity metrics. | all hosts | There are no autoscaling signals and failures are hard to diagnose. |
+
+**What already scales and stays:**
+- The layered project boundaries and the `IVectorStore`, `ISqlRepository` and `ISystemInstructionProvider` abstractions.
+- Deterministic point IDs (idempotent upserts).
+- Bounded SQL functions.
+- The OpenAI-compatible connector (D2).
+- The ACL payload filter design (section 8.4), which scales with a payload index.
+
+### 9.3 Target architecture
+
+```mermaid
+graph TB
+    Users["Users (browser)"] --> LB["Reverse proxy / load balancer<br/>TLS, WebSockets, sticky sessions"]
+    LB --> Web["LocalRag.Web x N<br/>Blazor Server UI + orchestrator<br/>no durable state in process"]
+
+    subgraph StateTier["Shared state (HA)"]
+        PG[("PostgreSQL<br/>conversations, admin settings, sync state,<br/>document status, audit, DP keys,<br/>ingestion work queue")]
+        Cache["HybridCache<br/>in-process"]
+    end
+
+    subgraph RetrievalTier["Retrieval tier"]
+        QD[("Qdrant cluster<br/>sharded + replicated, payload indexes,<br/>alias per index version")]
+        RR["Reranker (optional)"]
+    end
+
+    subgraph InferenceTier["Inference tier (OpenAI-compatible)"]
+        GW["LLM gateway<br/>routing, admission control, quotas,<br/>retries, token metering"]
+        ChatPool["Chat model pool x N<br/>(local or frontier)"]
+        EmbPool["Embedding model pool x N"]
+    end
+
+    subgraph IngestionTier["Ingestion tier"]
+        Det["Change detector x 1 (leased)<br/>CT pages, URL validators"]
+        Proc["Ingestion processors x N<br/>scaled on pending work items"]
+    end
+
+    SQL[("SQL Server 2012<br/>primary (change tracking, BLOBs)")]
+    SQLRO[("Readable secondary or<br/>reporting copy (chat SQL functions)")]
+    Legacy["Legacy web app (files)"]
+    OTel["OpenTelemetry collector<br/>traces, metrics, logs"]
+
+    Web --> PG
+    Web --> Cache
+    Web --> QD
+    Web --> RR
+    Web --> GW
+    Web -->|bounded, user-scoped SQL functions| SQLRO
+    GW --> ChatPool
+    GW --> EmbPool
+    Det --> SQL
+    Det -->|watermark + work items in one transaction| PG
+    PG -->|claim work items: FOR UPDATE SKIP LOCKED| Proc
+    Proc --> SQL
+    Proc --> Legacy
+    Proc --> GW
+    Proc --> QD
+    Proc --> PG
+    Web -.-> OTel
+    Det -.-> OTel
+    Proc -.-> OTel
+```
+
+### 9.4 Tier design
+
+**Web tier (`LocalRag.Web`, N replicas)**
+- **Conversations are persisted** in the state database (`Conversation` and `Message` tables keyed by user ID). The Blazor component holds only a view of them, so a reconnect or failover to another replica resumes the conversation. The same tables feed the audit log (section 8.6).
+- **Token-budgeted prompts:** system instruction + retrieved context + the most recent messages that fit the model's context budget. Older turns are dropped or summarized and are never silently truncated by the server.
+- **Streaming:** `GetStreamingChatMessageContentsAsync` renders tokens as they arrive. When the circuit is disposed, the request's `CancellationToken` is cancelled, which frees inference capacity as soon as a user leaves.
+- **Admission control:**
+  - Per-user rate limits and a per-replica concurrency limiter on chat turns, using `System.Threading.RateLimiting` from the chat service. ASP.NET Core's HTTP rate-limiting middleware does not see Blazor Server circuit events.
+  - When the limit is reached, the user sees "busy, queued" instead of a timeout.
+  - Global quotas are enforced at the LLM gateway.
+- **Blazor Server specifics:**
+  - The load balancer must support WebSockets with sticky sessions.
+  - The Data Protection key ring is shared through the database (`PersistKeysToDbContext`) so all replicas can read antiforgery tokens and protected secrets.
+  - Circuit retention limits are set explicitly.
+  - No SignalR backplane is needed, because nothing broadcasts across circuits.
+- **Startup does no schema work:** creating Qdrant collections and running EF migrations move to an init job that runs once per deployment.
+- **Option, not required now:** the orchestration library is already separate, so a stateless `LocalRag.Api` (HTTP + server-sent events) can be extracted cheaply when a second client appears (Teams bot, mobile app, other systems). The Blazor UI would then call it as a backend-for-frontend.
+
+**Inference tier**
+- All chat and embedding calls go through **one OpenAI-compatible base URL per purpose**: chat and embeddings are configured separately so they scale independently. The application has no model-server-specific code.
+  - The worker's `OllamaTextEmbedder` (native `/api/embed`) and the web's Ollama embedding generator are replaced by a single `IEmbeddingGenerator` against `/v1/embeddings`.
+- An **LLM gateway** sits in front of the model pools and handles:
+  - load balancing;
+  - per-user and per-deployment quotas;
+  - retries and fallback between pools or providers;
+  - token metering.
+
+  Examples are an OpenAI-compatible proxy such as LiteLLM, or a thin YARP-based gateway.
+- **Model servers are interchangeable behind the gateway:**
+  - Ollama for development and small installations;
+  - a continuous-batching server (for example vLLM) for high concurrency;
+  - a hosted frontier provider, subject to the data-residency decision in Phase 9.
+- **Production chat and embedding pools use a continuous-batching server** (vLLM-class) on data-centre GPUs. The decided targets need about 200 concurrent sequences (section 9.6). Ollama serves a model with low parallelism and is for development only.
+- **Thinking/reasoning is disabled at the serving layer**, through the server's default chat-template settings or a non-thinking instruct model. Correctness and latency therefore do not depend on a provider-specific request flag: the `reasoning_effort=none` flag in Stage 2 works for Ollama, but vLLM uses different parameters. The application's `ReasoningEffort` setting stays optional.
+- **Prompt-prefix caching** on the model server is enabled. The system instruction is a shared prefix, so placing it first and keeping it stable reduces prefill time.
+- Embeddings are batched (configurable batch size, for example 64 inputs) and cached by `(model, text hash)` for repeated queries.
+
+**Retrieval tier (Qdrant)**
+- **Distributed mode:** at least 3 nodes, `shard_number` sized to the corpus and `replication_factor` ≥ 2 for availability and read throughput.
+- **Payload indexes** on `source_key`, `source_type`, `acl` and `source_version`. These are required for fast filtered search once ACL filters apply to every query (section 8.4).
+- **Memory:** vectors on disk with scalar (int8) quantization and the HNSW graph in RAM, tuned to the corpus size.
+- **Versioned indexes:** the physical collection is named `localrag_{embeddingModel}_{n}`, and the application uses an **alias** (`localrag`). Changing the embedding model, chunking or vector size means building a new collection in the background and switching the alias atomically. There is no downtime, and "reset" no longer deletes the live index.
+- **Retrieval quality at scale:** precision drops as the corpus grows. The design therefore moves to:
+  - hybrid search: dense + sparse/BM25 vectors fused with reciprocal rank fusion through `QueryAsync`, replacing the obsolete `SearchAsync`;
+  - an optional reranker (top 50 → top k);
+  - a recorded evaluation set to measure each change.
+
+**Ingestion tier**
+- **Change detector (exactly one active instance, leader lease in PostgreSQL or a Kubernetes Lease):**
+  - Before each cycle, checks `CHANGE_TRACKING_MIN_VALID_VERSION` and runs a full snapshot when the stored watermark is too old.
+  - Reads `CHANGETABLE` in pages (key, version, operation).
+  - Writes the work items and the new watermark in **one PostgreSQL transaction**. A crash can therefore neither lose a change nor advance the watermark past unqueued work. No outbox relay or message broker is needed (section 9.6).
+  - Change tracking is read from the **primary**. SQL Server does not support change tracking on AlwaysOn readable secondaries (verify on the installed version), and a reporting copy usually does not carry change-tracking data. Ingestion's load on the primary is small (about 2,000 documents per day) and capped; the initial full load is throttled and scheduled off-hours.
+  - For URL and file-path sources, uses change tracking on the path table plus conditional `GET` (`ETag` / `If-Modified-Since`). Content rechecks are spread over a configurable window instead of re-downloading everything every cycle.
+- **Processors (N replicas, scaled on the number and age of pending work items):**
+  - Each work item is one source item. Processors claim items with `SELECT ... FOR UPDATE SKIP LOCKED` and a visibility timeout, so a crashed processor's item becomes claimable again.
+  - BLOBs are read from the primary by key, so the version read always matches the change-tracking version.
+  - Inserts and updates: stream the single BLOB (`CommandBehavior.SequentialAccess`), parse, chunk, embed in batches, then upsert points tagged with `source_version`. Finally, delete that `source_key`'s points from older versions (replace semantics).
+  - Deletes: remove all points for the `source_key`.
+  - Every step is idempotent.
+- **Failure isolation:**
+  - Retry with exponential backoff (a `NotBefore` timestamp on the work item), then mark it **dead-lettered** after N attempts.
+  - Per-document status (`Pending` / `Indexed` / `Failed`, error, attempts, hash, version) is stored in PostgreSQL and shown in the admin UI with a "retry" action.
+  - One bad document never blocks a table.
+- **Back-pressure on legacy systems:** processor count, claim batch size and per-source concurrency limits cap the load on SQL Server 2012 and the legacy web app.
+- **Admin commands** ("reset", "re-ingest source") become work items in the same PostgreSQL queue instead of rows in a polled SQLite table.
+- **Broker option:** `IIngestionQueue` hides the queue implementation. A message broker (for example RabbitMQ) can replace the PostgreSQL queue if volumes grow by orders of magnitude; it is not justified at about 2,000 changes per day.
+
+**State tier**
+- **PostgreSQL (decided 2026-11-20)** replaces SQLite through the EF Core provider plus EF migrations. It holds:
+  - admin settings, sync state and document status;
+  - conversations and audit;
+  - the Data Protection key ring;
+  - the ingestion work queue and the leader lease.
+- Phase 1 runs a single instance with backups; phase 2 adds a standby replica.
+- Hot reads (system instruction, role mappings, source mappings) are cached with `HybridCache` in-process and a short TTL (for example 30 s), so admin changes propagate without pub/sub. Redis is not needed at the decided load.
+- Conversation and audit tables are partitioned by month, with a retention policy. At peak they receive about 35-50 inserts/s.
+
+**Legacy source (SQL Server 2012)**
+- **Decided (2026-11-20): a readable secondary or reporting copy is available.** Chat-time SQL functions read only from it, never from the OLTP primary. Answers can therefore lag the primary by the replication delay, which is acceptable for chat and documented in the UI help.
+- Ingestion keeps reading change tracking and BLOBs from the primary (see Ingestion tier).
+- Every query has a command timeout, a row cap, a cancellation token and a connection-pool cap, plus a circuit breaker.
+- Results can be cached briefly per user scope; the cache key includes the `UserSecurityContext` scope (section 8.4).
+
+**Cross-cutting**
+- **OpenTelemetry** traces cover web → Qdrant → gateway → SQL, using Semantic Kernel's built-in activity sources and token-usage metrics. Metrics include:
+  - active circuits;
+  - chat time-to-first-token and total latency;
+  - queue depth and age;
+  - documents per minute and dead-letter count;
+  - Qdrant latency.
+- **Health checks:** `/health/live` and `/health/ready` (database, Qdrant, gateway, SQL replica) on every host.
+- **Resilience:** `Microsoft.Extensions.Http.Resilience` on the gateway and legacy-web HTTP clients. LLM calls get a long attempt timeout and no automatic retry of non-idempotent streaming calls.
+- **Deployment:** phase 1 uses Docker Compose; phase 2 uses Kubernetes (section 9.7). The same images and configuration keys are used in both phases, and an init command runs migrations and collection creation.
+
+```mermaid
+sequenceDiagram
+    participant D as Change detector (1, leased)
+    participant S as SQL Server 2012 primary
+    participant P as PostgreSQL (state + work queue)
+    participant W as Processor (N)
+    participant E as Embedding pool (via gateway)
+    participant V as Qdrant
+
+    D->>S: check CHANGE_TRACKING_MIN_VALID_VERSION
+    D->>S: CHANGETABLE page (key, version, operation)
+    D->>P: one transaction: work items + new watermark
+    W->>P: claim work items (FOR UPDATE SKIP LOCKED, visibility timeout)
+    P-->>W: work item, status = Processing
+    alt operation = delete
+        W->>V: delete points where source_key = key
+    else insert or update
+        W->>S: read one row (streamed BLOB)
+        W->>W: parse + chunk
+        W->>E: embed in batches
+        W->>V: upsert points with source_version = v
+        W->>V: delete points where source_key = key and source_version != v
+    end
+    W->>P: complete work item, document status = Indexed (hash, version)
+    Note over W,P: Failure: retry with backoff (NotBefore), dead-lettered after N attempts (visible in admin UI)
+```
+
+### 9.5 Scale units
+
+| Tier | Scale unit | Scaling signal | Holds state? |
+|---|---|---|---|
+| Web | Replica | Active circuits, CPU, p95 time-to-first-token | No (sticky circuits only) |
+| Chat inference | Model-server replica or provider quota | Gateway queue wait, tokens/s, accelerator utilization | No |
+| Embedding inference | Model-server replica | Gateway queue wait | No |
+| Retrieval | Qdrant node, shard and replica | p95 search latency, RAM/disk per node | Yes |
+| Ingestion processors | Replica | Queue depth and oldest-message age | No |
+| Change detector | Exactly 1 active (lease) | Not applicable | Watermark in PostgreSQL |
+| State | PostgreSQL primary + standby | Connections, I/O | Yes |
+| Ingestion queue | Table in PostgreSQL | Pending items, oldest item age | Yes (in PostgreSQL) |
+
+### 9.6 Capacity model for the decided targets
+
+**Working assumptions** (validate in development-plan stages ST.2, ST.3 and SV):
+- **"3 seconds" means p95 time to the first streamed token** for answers grounded in documents. The answer then streams. A complete ~300-token answer within 3 s for 1,000 users would need about 100 tokens/s per stream under full load, which is not a realistic target for any serving stack, including hosted frontier APIs.
+- At peak, every concurrent user asks **one question per minute**, so about 17 turns/s. Typical enterprise use is lower; this is the design point.
+- Prompt about 3,500 tokens: instruction ~200 + 3 chunks × ~650 tokens (500-word chunks) + trimmed history ~800 + tool schemas ~500. Answer about 300 tokens.
+- About 30% of turns call a SQL function, which adds a second model pass of about 3,700 prompt tokens.
+- Documents average about 10 chunks (about 4,500 words). Confirm from a sample in ST.3; the upper estimate is 25 chunks.
+
+| Quantity | Estimate | Derivation |
+|---|---|---|
+| Chat turns at peak | ≈ 17/s | 1,000 users × 1 per minute |
+| Prompt (prefill) tokens | ≈ 78,000/s | 17 × (3,500 + 0.3 × 3,700) |
+| Generated tokens | ≈ 5,300/s | 17 × (300 + 0.3 × 30) |
+| Concurrent generations | ≈ 140; plan for 200 | Little's law: 17/s × about 8 s per turn at about 40 tokens/s per stream |
+| Query embeddings | ≈ 17/s | One per turn; repeats are cached |
+| Vector searches | ≈ 17-35/s | 1-2 per turn (hybrid) |
+| State database writes | ≈ 35-50/s | Messages, audit, token usage |
+| Blazor circuits | 1,000 WebSockets | 3 web replicas, so one can fail with headroom left |
+| Indexed chunks | ≈ 2 million (upper ≈ 5 million) | 200,000 documents × 10 (× 25) |
+| Qdrant footprint | ≈ 6 GB vectors + ≈ 7 GB payload on disk, ≈ 1.5 GB RAM with int8 quantization (upper ≈ 15 + 16 GB disk, ≈ 4 GB RAM) | 768 × 4 bytes per vector; about 3.3 KB of text per chunk |
+| Daily changes | ≈ 2,000 documents, ≈ 20,000 chunks | 1%; about 1.4 documents/minute on average |
+| Full (re)index | 200,000 documents, ≈ 2 million chunks | Duration measured in ST.3; bounded by the legacy read cap and embedding throughput |
+
+**Conclusions:**
+- **Inference is the only tier that needs significant hardware.** About 78,000 prefill tokens/s and about 200 concurrent sequences require a continuous-batching server on data-centre GPUs, across several replicas. Replica count = required throughput ÷ the per-replica throughput measured at p95 time-to-first-token ≤ 3 s (SV). Ollama on the development CPU (≈ 8 tokens/s) cannot serve this load.
+- **Everything else is small at these numbers.**
+  - One Qdrant node holds the corpus; phase 2 adds replicas for availability, not capacity.
+  - PostgreSQL write rates are low.
+  - The ingestion queue sees about 2,000 items per day. **A message broker is therefore not justified:** the queue lives in PostgreSQL, which also removes the outbox relay. Redis is not needed either.
+- **The main levers on time to first token** are bounded prompts (TopK, history trimming), prompt-prefix caching, and gateway admission control. Under overload, admission control queues users visibly instead of letting every request slow down.
+
+**Latency budget (p95, document answers):**
+
+| Step | Budget |
+|---|---|
+| Web, admission, conversation load | 50 ms |
+| Query embedding | 50 ms |
+| Hybrid vector search with ACL filter | 100 ms |
+| Reranking (optional) | 200 ms |
+| Gateway and model-server queue wait | 500 ms |
+| Prefill (~3,500 tokens) to first token | 700 ms |
+| Headroom | ~1.4 s |
+| **Time to first token** | **≤ 3 s** |
+
+Turns that call a SQL function add three steps: a tool-call generation pass (~0.5 s), the query on the read replica (target ≤ 300 ms, 2 s timeout), and a second prefill (~0.7 s). The UI shows a "Looking up data..." status for these turns. **Assumed target for them: ≤ 5 s p95 to the first answer token** (to be confirmed).
+
+### 9.7 Delivery phases
+
+**Phase 1 - Docker (decided first):**
+- The same images, code and configuration keys as phase 2; no Kubernetes-specific code.
+- **Application host(s)**, one Compose project:
+  - a reverse proxy with TLS, WebSockets and sticky sessions (for example Traefik or nginx);
+  - 3 `rag-web` replicas (`deploy.replicas`; requires removing `container_name` and the host port mapping);
+  - the ingestion worker as 1 detector + N processors;
+  - PostgreSQL;
+  - single-node Qdrant;
+  - the LLM gateway;
+  - an OpenTelemetry collector.
+- **Inference host(s):** GPU servers running the chat and embedding servers in their own Compose projects, reached only through the gateway. Compose is single-host, so cross-host placement is by separate Compose projects plus configuration, not by an orchestrator.
+- **Capacity:** phase 1 can meet the 1,000-user capacity target if the inference hosts are sized per section 9.6. Phase 2 adds availability and elasticity, not capacity.
+- **Accepted phase 1 limitations:**
+  - no automatic failover across hosts (restart policies only);
+  - fixed replica counts sized from section 9.6, no autoscaling;
+  - single PostgreSQL and Qdrant instances protected by backups and restore drills;
+  - maintenance windows for upgrades of stateful services.
+
+**Phase 2 - on-premises Kubernetes:**
+- A Helm chart with a HorizontalPodAutoscaler for web.
+- Processors scaled by KEDA's PostgreSQL scaler on pending work items.
+- Qdrant with 3 nodes and replication factor 2; PostgreSQL through an operator (primary + standby).
+- GPU inference pools as deployments; network policies; rolling updates.
+
+```mermaid
+graph LR
+    subgraph AppHost["Phase 1 application host (Docker Compose)"]
+        Proxy["Reverse proxy<br/>TLS, sticky sessions"]
+        W1["rag-web 1"]
+        W2["rag-web 2"]
+        W3["rag-web 3"]
+        Det1["ingestion detector x 1"]
+        P1["ingestion processors x N"]
+        PGc[("PostgreSQL")]
+        QDc[("Qdrant (single node)")]
+        GWc["LLM gateway"]
+        OT["OTel collector"]
+    end
+
+    subgraph GpuHosts["Inference host(s) (Docker Compose)"]
+        ChatSrv["Chat model server(s)<br/>continuous batching"]
+        EmbSrv["Embedding server"]
+    end
+
+    SQLP[("SQL Server 2012 primary")]
+    SQLR[("Readable secondary / reporting copy")]
+
+    Proxy --> W1
+    Proxy --> W2
+    Proxy --> W3
+    W1 --> PGc
+    W1 --> QDc
+    W1 --> GWc
+    W1 --> SQLR
+    Det1 --> SQLP
+    Det1 --> PGc
+    P1 --> PGc
+    P1 --> SQLP
+    P1 --> GWc
+    P1 --> QDc
+    GWc --> ChatSrv
+    GWc --> EmbSrv
+    W1 -.-> OT
+    P1 -.-> OT
+```
+
+The diagram shows `rag-web 1`'s connections only; replicas 2 and 3 connect the same way.
+
+Plan: [development-plan.md](development-plan.md#scalability---proposed).
+
+---
+
+## 10. Open Questions / Assumptions Log
 
 > Update this section as decisions are made or requirements change.
+>
+> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA11 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
 
-- [ ] Which quantized model to standardize on (Llama-3-8B-Instruct vs Mistral-7B) � **pending decision**.
-- [ ] SK function-calling (SQL plugin routing, Phase 5) does not work with the Ollama connector (1.79.0-alpha) because it lacks native tool calling. To enable it, wire a function-calling-capable provider (e.g., SK's OpenAI-compatible connector against Ollama's `/v1` endpoint) � or wait for the Ollama connector to add tool support.
-- [ ] Embedding model choice (must match Ollama-supported embedding models).
-- [ ] Exact list of SQL tables/columns holding BLOB files and URL references � **needed for `LocalRag.Data.Sql` schema mapping**.
+- [x] **Embedding model - POC assumption (PA6):** `nomic-embed-text` (768 dimensions), already used by both hosts. A later change goes through the alias re-index (section 9.4).
+- [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
+- [x] **POC identity provider - POC assumption (PA8):** a Keycloak development realm over OIDC. The production IdP below remains open.
+- [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f06...`). Benchmarked on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by Ollama):
+  - ~12 s cold load, ~8 tokens/s generation, correct `GetOrderById(123)` tool call.
+  - 6.2 GB resident at an 8K context.
+  - Thinking is **on by default** and must be disabled per request with `reasoning_effort=none`: ~100-120 s without it, 0.8 s with it.
+  - The `/no_think` prompt switch does not work.
+  - Fallback for speed: `qwen3:4b`. `qwen27b` was removed (too large). Mistral-7B is retired (weak tool calling).
+  - Implementation: [development-plan.md](development-plan.md#platform-modernization-approved-2026-11-20), Stage 3.
+- [x] **LLM connector - DECIDED (2026-11-20): Semantic Kernel GA OpenAI connector against Ollama `/v1`**; the alpha Ollama connector is removed.
+  - Correction of an earlier entry: the Ollama connector *does* support tool calling. The Phase 5 blocker was the model plus `EnableFunctionCalling=false`.
+  - SK 1.82 accepts `ReasoningEffort` only as `new ChatReasoningEffortLevel("none")`; the string `"none"` throws.
+  - The LLM `HttpClient` timeout becomes configurable; the 100 s default is too short for CPU inference.
+  - Implementation: Stage 2 of the same plan.
+- [x] **Runtime - DECIDED (2026-11-20): .NET 10 LTS** (Stage 1 of the same plan).
+- [ ] Embedding model choice for production (POC: `nomic-embed-text`, PA6).
+- [ ] Exact list of SQL tables/columns holding BLOB files and web-served file paths � **needed for `LocalRag.Data.Sql` schema mapping**.
 - [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables � confirm DBA access to enable this.
-- [ ] Authentication/authorization model for the Blazor Web UI � not yet defined (assume single-tenant/internal-only for now).
+- [ ] Authentication and authorization - **design proposed (section 8)**, implementation pending. Decisions needed:
+  - (1) the identity provider: AD FS, Entra ID or Keycloak with OIDC (recommended), or Windows Integrated Authentication;
+  - (2) the directory groups to map to `LocalRag.User` / `LocalRag.Admin` / `LocalRag.Auditor`;
+  - (3) whether admins also need data access beyond their own groups (default: no).
+- [ ] Confirm the legacy web application's base URL, SQL path format, supported document types, and authentication mechanism for a non-interactive worker service identity.
+- [ ] Define how legacy document permissions map to chat users and citation access before exposing protected document content - **needed for section 8.4**: the legacy application's permission tables and columns per source, and how users and groups are identified there (AD group names, legacy role ids or departments), so they can be matched to identity-provider claims.
+- [ ] SQL plugin data scoping: which user attributes restrict structured rows (for example region, department or customer assignment), and where those assignments are stored.
+- [x] **Scalability targets - DECIDED (2026-11-20):** 1,000 peak concurrent users; 3 s response time; about 200,000 documents; 1% daily change. Capacity model in section 9.6.
+- [x] **Platform - DECIDED (2026-11-20):** phase 1 Docker (Compose) only, phase 2 on-premises Kubernetes (section 9.7).
+- [x] **State database - DECIDED (2026-11-20):** PostgreSQL.
+- [x] **SQL read replica - DECIDED (2026-11-20):** a readable secondary or reporting copy is available. Chat-time SQL functions use it; ingestion stays on the primary because change tracking is not readable there (section 9.4).
+- [ ] Confirm the interpretation of "3 s": p95 time to the **first streamed token** for document answers, and ≤ 5 s for turns that call a SQL function (section 9.6). **POC assumption PA1.**
+- [ ] Confirm the peak usage assumption of one question per user per minute (it sizes the inference tier). **POC assumption PA2.**
+- [ ] Which replica exactly: an AlwaysOn readable secondary or a reporting copy (restore, log shipping or replication)? What is its typical lag, and is a dedicated read-only login available on it? What maximum ingestion read load is allowed on the primary and the legacy web app, especially for the initial 200,000-document load? **POC assumption PA3.**
+- [ ] Average document length (pages or words) and the share of documents that are scanned images. Scanned PDFs have no text layer and would need OCR, which is not in scope today. **POC assumption PA4** (no OCR; such files are reported as failed).
+- [ ] Will clients other than the Blazor UI (Teams bot, other systems) need the chat API? If so, extract `LocalRag.Api` (section 9.4). **POC assumption PA5** (Blazor only).
+- [ ] GPU hardware for the inference tier (needed for development-plan ST.2, SL.3, SL.7, SX.2 and SV). **POC assumption PA7** (Ollama on CPU).

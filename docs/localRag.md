@@ -1,3 +1,5 @@
+> Historical conversation transcript. Its original URL-based description and proposed architecture are superseded by [`solution-design.md`](./solution-design.md), including the clarified requirement to resolve SQL file paths against a configured web base URL.
+
 ## Page 1
 
 On-Premises RAG Solution Design

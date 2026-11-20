@@ -6,7 +6,7 @@
 
 ## 1. Coding Conventions & Standards
 
-- Target framework: **.NET 8** (LTS) unless stated otherwise.
+- Target framework: **.NET 10** (LTS), set once in the root `Directory.Build.props`. The projects still target `net8.0` until Stage 1 of the Platform Modernization in [`development-plan.md`](./development-plan.md) is delivered.
 - Use **nullable reference types** enabled across all projects.
 - Use **dependency injection** for all services (Ollama client, Qdrant client, SQL repositories) � no static singletons except configuration options.
 - SQL access: **parameterized queries only**, no string concatenation of user input. Read-only DB login for SQL Server 2012 connections.
@@ -14,6 +14,18 @@
 - Each project should expose an `IServiceCollection` extension method (e.g., `AddRagPlugin(...)`) for clean DI registration from `LocalRag.Web`/`LocalRag.Ingestion.Worker`.
 - Citations returned to the UI must include: source type (`SqlRow` / `Document` / `Url`), a human-readable label, and a resolvable reference (row id, doc chunk id, or URL).
 - Keep secrets (connection strings, API keys) out of source � use `appsettings.Development.json` (gitignored) or environment variables / Docker secrets.
+- **Access control is enforced in code before content reaches the LLM, never by prompt instructions** (see `solution-design.md` section 8):
+  - Chat retrieval must use the user-scoped vector search (ACL filter; an empty group list returns nothing).
+  - SQL plugin functions take the server-side `UserSecurityContext`, never a model-supplied user, role or scope argument.
+  - Ingestion defaults to deny when a source's ACL cannot be resolved.
+  - Admin operations check the `Admin` policy at the service boundary as well as on the page.
+- **Scale-out rules** (see `solution-design.md` section 9):
+  - No state that must survive a request, reconnect or node loss in process memory or on a node-local disk. Use the state database, Qdrant or the queue.
+  - Every read, batch, prompt, prefetch and outbound call is bounded in size, concurrency and time. Never load an unbounded result set or all BLOBs at once, and keep `IN` lists well below SQL Server's 2,100-parameter limit.
+  - Pass the `CancellationToken` through every I/O call, including Dapper (`CommandDefinition`).
+  - Ingestion handlers are idempotent: deterministic point IDs plus replace-by-`source_key` semantics. Reprocessing a message must be safe.
+  - No schema or collection creation in request-serving hosts; that belongs to the init command.
+  - Model servers are reached only through OpenAI-compatible endpoints from configuration; no model-server-specific APIs.
 
 ---
 
@@ -24,7 +36,7 @@
 - Depends on: `LocalRag.Orchestration`, `LocalRag.Shared`.
 
 ### LocalRag.Orchestration
-- Owns `Kernel` construction, Ollama connector registration, plugin registration, prompt/system-instruction injection.
+- Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
 - Depends on: `LocalRag.Shared`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`.
 
 ### LocalRag.Plugins.Rag
@@ -36,11 +48,11 @@
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Shared`.
 
 ### LocalRag.Ingestion.Worker
-- Polls SQL Change Tracking + URL sources, extracts/parses/chunks/embeds, upserts to Qdrant, tracks state in SQLite.
+- Polls SQL BLOBs and mapped file paths; the target design resolves paths against a configured base URL, fetches files from the legacy web app using an authorized worker identity, parses PDF/Word bytes, chunks/embeds, and updates Qdrant and the sync state store (SQLite today; PostgreSQL after Stage SS). See `solution-design.md` for validation, access control, and change-detection requirements; this path-based workflow is not yet implemented.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.SyncState`, `LocalRag.Shared`.
 
 ### LocalRag.Data.Sql
-- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction.
+- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped SQL file-path retrieval.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Data.VectorStore
@@ -52,7 +64,7 @@
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.SyncState
-- EF Core Sqlite or Dapper + `Microsoft.Data.Sqlite` for sync bookkeeping.
+- EF Core Sqlite or Dapper + `Microsoft.Data.Sqlite` for sync bookkeeping. **Decided (2026-11-20):** moves to PostgreSQL (Npgsql EF Core provider plus EF migrations). It will also hold conversations, audit, the Data Protection keys and the ingestion work queue (`development-plan.md` Stage SS / SI).
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Shared
@@ -98,15 +110,35 @@ graph LR
 
 | Project | Packages |
 |---|---|
-| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.Ollama` |
+| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (against Ollama `/v1`), `Microsoft.Extensions.Http`. `Microsoft.SemanticKernel.Connectors.Ollama` is removed in Platform Modernization Stage 2. |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
-| `LocalRag.SyncState` | `Microsoft.EntityFrameworkCore.Sqlite` (or `Microsoft.Data.Sqlite` + Dapper) |
+| `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`. After Stage SS: `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.Design` (migrations) and `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`. |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
 | `LocalRag.Web` | Blazor Server built-in (`Microsoft.AspNetCore.Components.Web`) |
 
 **Note on package versions**: When adding a `PackageReference` that is also a transitive dependency of another package (e.g., `Microsoft.Extensions.DependencyInjection.Abstractions` via `Microsoft.SemanticKernel`), avoid pinning a version lower than what the transitive dependency requires � this causes `NU1605` package downgrade errors. Prefer omitting the explicit reference unless a specific version override is required.
 
-- **Ollama connector is alpha-only**: `Microsoft.SemanticKernel.Connectors.Ollama` ships only `*-alpha` versions; it is pinned to `1.79.0-alpha` to match the resolved `Microsoft.SemanticKernel` `1.79.0`.
-- **Microsoft.Extensions version skew**: `Microsoft.SemanticKernel` 1.79.0 pulls `Microsoft.Extensions.*` **10.x** (not 8.x). The `LocalRag.Orchestration` project therefore uses `10.*` for any explicit `Microsoft.Extensions` reference (e.g. `Microsoft.Extensions.Options.ConfigurationExtensions`). Other projects (e.g. `LocalRag.Data.VectorStore`) use `8.*` independently; NuGet unifies upward when both are referenced by a consumer (Phase 4+).
+- **Target package policy (Platform Modernization Stage 1)**: Central Package Management (`Directory.Packages.props`) with **exact** versions, no floating `x.*` ranges, and committed `packages.lock.json` restored with `--locked-mode`. `Microsoft.Extensions.*`, EF Core and Data Protection follow the **10.0.x** patch train (not 11.x). No prerelease packages. The pinned versions are listed in [`development-plan.md`](./development-plan.md#platform-modernization-approved-2026-11-20).
+- **LLM call conventions (Stage 2/3)**:
+  - Set `ReasoningEffort` with the `OpenAI.Chat.ChatReasoningEffortLevel` struct; the string `"none"` throws in SK 1.82.
+  - Use the `IHttpClientFactory` client `Llm`, whose timeout comes from `Llm:RequestTimeout`.
+  - Offer only `Sql.*` functions as tools; RAG retrieval is injected into the prompt, not exposed as a tool.
+  - Limit auto-invocation to 3 rounds.
+- **Current state until Stage 1/2 land**: `Microsoft.SemanticKernel.Connectors.Ollama` is pinned to `1.79.0-alpha` (alpha-only package). `LocalRag.Orchestration` uses `10.*` for explicit `Microsoft.Extensions` references because Semantic Kernel pulls 10.x, while other projects use `8.*`; NuGet unifies upward. Both notes are removed when Stage 1/2 are delivered.
+
+---
+
+## 5. Definition of Done (every change set)
+
+Applies from Platform Modernization Stage 0 onward (`development-plan.md`, POC Delivery).
+
+- **Scope:** one plan stage, or a coherent group of its steps, per branch and pull request. The PR description lists the step ids (for example `U.1-U.4`) and any deviation from the plan.
+- **Build:** 0 errors and no new warnings compared with the recorded baseline.
+- **Tests:** new behaviour has unit tests. Integration tests carry `[Trait("Category", "Integration")]` and must never pass silently: a missing service is a skip, or a failure when `LOCALRAG_REQUIRE_INTEGRATION=1`. Stage gates run the integration tests against real Qdrant and Ollama.
+- **CI:** the build workflow is green (from U.10 onward).
+- **Commits:** commit locally at the end of every stage or phase, after its verification gate passes (agreed 2026-11-20). The message names the stage and step ids. Pushing to the remote happens only on request.
+- **Packages:** versions only in `Directory.Packages.props`, lock files regenerated in the same PR, no prerelease packages.
+- **Configuration and secrets:** new settings have defaults in `appsettings.json`, matching entries in `docker-compose.yml`, and options validation; secrets come only from environment variables, `.env` files that are not committed, or Docker secrets.
+- **Documentation:** in the same PR, mark the steps done in `development-plan.md` with a short status note, and update `solution-design.md` or this file when a design decision or convention changed.
