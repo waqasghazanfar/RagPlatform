@@ -32,6 +32,10 @@
 	<PackageVersion Include="OpenTelemetry.Instrumentation.SqlClient" Version="1.21.0" />
 	</ItemGroup>
 
+	<ItemGroup Label="Resilience">
+	<PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.0.0" />
+	</ItemGroup>
+
 	<ItemGroup Label="Data access and documents">
 	<!-- Stay on 5.2: 6.x/7.x need a separate compatibility check against SQL Server 2012. -->
 	<PackageVersion Include="Microsoft.Data.SqlClient" Version="5.2.3" />

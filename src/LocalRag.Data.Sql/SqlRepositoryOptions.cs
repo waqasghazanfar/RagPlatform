@@ -15,5 +15,8 @@ public sealed class SqlRepositoryOptions
     /// <summary>Timeout applied to each SQL command.</summary>
     public int CommandTimeoutSeconds { get; init; } = 15;
 
+    /// <summary>Enables bounded SqlClient transient-error retries for the ingestion worker.</summary>
+    public bool EnableTransientRetries { get; init; }
+
     public const int MaximumBlobBatchSize = 500;
 }

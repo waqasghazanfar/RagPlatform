@@ -122,6 +122,7 @@ services:
       - Ingestion__UrlMaxChecksPerCycle=${LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE:-100}
       - Ingestion__MaxUrlResponseBytes=${LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES:-20971520}
       - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
+      - Sql__EnableTransientRetries=true
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}

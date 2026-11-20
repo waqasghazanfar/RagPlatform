@@ -235,6 +235,19 @@ public sealed class SqlServerRepository : ISqlRepository
                 "Provide a read-only SQL Server connection string.");
         }
 
-        return new SqlConnection(_options.ConnectionString);
+        var connection = new SqlConnection(_options.ConnectionString);
+        if (_options.EnableTransientRetries)
+        {
+            connection.RetryLogicProvider = SqlConfigurableRetryFactory.CreateExponentialRetryProvider(
+                new SqlRetryLogicOption
+                {
+                    NumberOfTries = 3,
+                    DeltaTime = TimeSpan.FromMilliseconds(500),
+                    MinTimeInterval = TimeSpan.FromMilliseconds(500),
+                    MaxTimeInterval = TimeSpan.FromSeconds(5),
+                });
+        }
+
+        return connection;
     }
 }

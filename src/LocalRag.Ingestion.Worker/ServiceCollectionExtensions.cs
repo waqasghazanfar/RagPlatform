@@ -5,6 +5,7 @@ using LocalRag.Shared;
 using LocalRag.SyncState;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -52,7 +53,23 @@ public static class ServiceCollectionExtensions
                 .AddMeter(LocalRagTelemetry.MeterName));
         ConfigureOtlpExporter(openTelemetry, configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
 
-        services.AddSingleton<HttpClient>();
+        services.AddHttpClient("Embedding")
+            .AddStandardResilienceHandler(options =>
+            {
+                options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(100);
+                options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(100);
+                options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(200);
+                options.Retry.DisableForUnsafeHttpMethods();
+            });
+        services.AddHttpClient<UrlIngestionPipeline>("SourceFiles")
+            .AddStandardResilienceHandler(options =>
+            {
+                options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(100);
+                options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(100);
+                options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(200);
+            });
+        services.AddSingleton<HttpClient>(sp =>
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("Embedding"));
         services.AddSingleton<ITextEmbedder>(sp =>
             new OllamaTextEmbedder(
                 sp.GetRequiredService<HttpClient>(),
@@ -65,7 +82,6 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IVectorStore>(),
             options.EmbeddingBatchSize));
         services.AddSingleton<BlobIngestionPipeline>();
-        services.AddSingleton<UrlIngestionPipeline>();
         services.AddSingleton<PendingCommandProcessor>();
 
         services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(

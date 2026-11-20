@@ -5,10 +5,11 @@ using LocalRag.Plugins.Rag;
 using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
@@ -46,7 +47,25 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<EmbeddingModelConsistencyPostConfigure>>()));
         services.Configure<SystemInstructionSettings>(
             configuration.GetSection(SystemInstructionSettings.SectionName));
-        services.AddHttpClient("Llm");
+        var requestTimeout = configuration.GetValue<TimeSpan>(
+            $"{LlmProviderOptions.SectionName}:{nameof(LlmProviderOptions.RequestTimeout)}",
+            TimeSpan.FromMinutes(5));
+        services.AddHttpClient("Llm")
+            .AddStandardResilienceHandler(options =>
+            {
+                options.TotalRequestTimeout.Timeout = requestTimeout;
+                options.AttemptTimeout.Timeout = requestTimeout;
+                options.CircuitBreaker.SamplingDuration = requestTimeout + requestTimeout;
+                options.Retry.DisableForUnsafeHttpMethods();
+            });
+        services.AddHttpClient("Embedding")
+            .AddStandardResilienceHandler(options =>
+            {
+                options.TotalRequestTimeout.Timeout = requestTimeout;
+                options.AttemptTimeout.Timeout = requestTimeout;
+                options.CircuitBreaker.SamplingDuration = requestTimeout + requestTimeout;
+                options.Retry.DisableForUnsafeHttpMethods();
+            });
 
         // Optional admin-settings store: defaults to a no-op when AddSyncState was not called.
         services.TryAddSingleton<IAdminSettingsStore, NullAdminSettingsStore>();
@@ -58,7 +77,7 @@ public static class ServiceCollectionExtensions
         {
             var options = sp.GetRequiredService<IOptions<LlmProviderOptions>>().Value;
             var endpoint = LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.Endpoint);
-            var client = sp.GetRequiredService<IHttpClientFactory>().CreateClient("Llm");
+            var client = sp.GetRequiredService<IHttpClientFactory>().CreateClient("Embedding");
             client.Timeout = options.RequestTimeout;
             var apiKey = string.IsNullOrWhiteSpace(options.ApiKey) ? "ollama" : options.ApiKey;
             var openAiClient = new OpenAIClient(
