@@ -6,9 +6,9 @@
 
 **Last updated:** 2026-11-20
 
-**Current position:** POC modernization Stages 0-4 are complete. No active task is in progress.
+**Current position:** Security Stage H is in progress; H.1 is complete. Qdrant and Ollama are not published by the base Compose deployment; local debugging uses loopback-only bindings.
 
-**Recommended next work:** Security Stage H (H.1-H.4), starting with network/service hardening.
+**Recommended next work:** Security H.2 - configure Qdrant API-key protection for the service and both application clients.
 
 **Latest commits:** Stage 3 `c0e81ba`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
@@ -52,7 +52,7 @@ These are the remaining planned workstreams in the order and dependency context 
 
 | Status | Workstream and steps | Current state / dependency |
 |---|---|---|
-| [ ] | Security - platform hardening (H.1-H.4) | Ready now. Restrict Qdrant/Ollama exposure, configure Qdrant API key, limit web exposure and add TLS/reverse proxy. Recommended next work. |
+| [ ] | Security - platform hardening (H.1-H.4) | In progress: H.1 complete (base Compose does not publish Qdrant/Ollama; local override is loopback-only). H.2-H.4 pending; H.2 is next. |
 | [ ] **BLOCKED** | Security - authentication, roles and audit (AU.1-AU.9) | Depends on the identity-provider/groups decision and shared-state PostgreSQL/migrations work (SS.1-SS.3). |
 | [ ] **BLOCKED** | Security - document ACLs and retrieval trimming (AC.1-AC.9) | Depends on authentication and the legacy permission model. Default-deny behavior is required before protected content is indexed. |
 | [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
@@ -87,7 +87,7 @@ These are the remaining planned workstreams in the order and dependency context 
 
 | Date | Stopped after | Completed in checkpoint | Next |
 |---|---|---|---|
-| 2026-11-20 | Modernization Stage 4 | Stage 3 implementation and Gate 3; Stage 4 docs and local release tag `v0.1.0`. Commits `c0e81ba`, `2a21677`. | Begin Security Stage H, with H.1 as the first bounded task. |
+| 2026-11-20 | Security H.1 | Removed Qdrant/Ollama host ports from the base Compose file; added loopback-only local override and updated README usage. | Continue Security H.2: require a Qdrant API key for the server and application clients. |
 
 ## How to maintain this tracker
 

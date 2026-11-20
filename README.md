@@ -13,10 +13,10 @@ LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using
 
 ## Quick start (Docker Compose)
 
-Run commands from the repository root. Start the model and vector-store services first:
+Run commands from the repository root. The base Compose file keeps Qdrant and Ollama ports private to the Compose network. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
 
 ```powershell
-docker compose -f .\docker\docker-compose.yml up -d qdrant ollama
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d qdrant ollama
 ```
 
 Provision and verify the chat model, then pull the embedding model. The script contacts the Ollama endpoint in `OLLAMA_HOST` (default `http://127.0.0.1:11434`) and verifies the pinned `qwen3:8b` digest:
@@ -37,21 +37,21 @@ $env:LOCALRAG_SQL_CONNECTION_WEB = 'Server=<host>;Database=<db>;User Id=<web-rea
 
 The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
 
-Build and start the web app and ingestion worker:
+Build and start the web app and ingestion worker (keep both Compose files in the command so the model provisioning endpoint remains available only on loopback):
 
 ```powershell
-docker compose -f .\docker\docker-compose.yml up -d --build
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d --build
 ```
 
 Open <http://localhost:8080>. Useful commands:
 
 ```powershell
-docker compose -f .\docker\docker-compose.yml ps
-docker compose -f .\docker\docker-compose.yml logs -f rag-web
-docker compose -f .\docker\docker-compose.yml down
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml ps
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml logs -f rag-web
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml down
 ```
 
-`down` stops containers but preserves the named data volumes. The Compose file publishes Qdrant (6333/6334) and Ollama (11434) on the host; restrict network access. The web app is unauthenticated and is suitable only for a trusted development environment.
+`down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only. The web app is unauthenticated and is suitable only for a trusted development environment.
 
 ## Build and tests
 

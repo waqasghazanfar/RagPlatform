@@ -13,8 +13,10 @@
 #   sh ./docker/pull-models.sh          (Linux/macOS)
 #
 # Notes:
-# - Qdrant exposes 6333 (REST) and 6334 (gRPC). The .NET client uses gRPC:6334.
-# - Ollama serves its API on 11434.
+# - Qdrant exposes 6333 (REST) and 6334 (gRPC) only inside the Compose network;
+#   the .NET client uses gRPC:6334. Ollama's API (11434) is also internal-only.
+# - For local host debugging and model provisioning, explicitly include
+#   docker-compose.override.yml, which binds these ports to 127.0.0.1 only.
 # - The web app and worker reach Ollama/Qdrant via the compose network names
 #   (ollama / qdrant), overriding the localhost defaults in appsettings.json.
 # - The ingestion worker connects to an EXTERNAL SQL Server 2012 using a read-only
@@ -39,9 +41,6 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.20.2
     container_name: localrag-qdrant
-    ports:
-      - "6333:6333" # REST API
-      - "6334:6334" # gRPC
     volumes:
       - qdrant_storage:/qdrant/storage
     restart: unless-stopped
@@ -49,8 +48,6 @@ services:
   ollama:
     image: ollama/ollama:0.40.16
     container_name: localrag-ollama
-    ports:
-      - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     environment:
