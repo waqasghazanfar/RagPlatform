@@ -28,6 +28,9 @@ public sealed class IngestionOptions
     /// <summary>Initial retry delay (doubles on each retry).</summary>
     public TimeSpan RetryInitialDelay { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>Maximum change-tracking rows fetched per SQL page.</summary>
+    public int ChangePageSize { get; init; } = 500;
+
     public IReadOnlyList<IngestionSourceMapping> Sources { get; init; } = Array.Empty<IngestionSourceMapping>();
 }
 

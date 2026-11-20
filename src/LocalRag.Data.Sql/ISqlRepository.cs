@@ -18,11 +18,14 @@ public interface ISqlRepository
     /// <summary>Returns the current change-tracking version of the database.</summary>
     Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Returns the keys changed since <paramref name="lastVersion"/> for a table.</summary>
+    /// <summary>Returns one ordered page of changes between the stored and captured versions.</summary>
     Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
         string tableName,
         string keyColumn,
         long lastVersion,
+        long currentVersion,
+        int pageSize,
+        ChangedRow? after,
         CancellationToken cancellationToken = default);
 
     /// <summary>Returns the VARBINARY blob content for the given row keys.</summary>

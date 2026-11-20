@@ -1,0 +1,199 @@
+using LocalRag.Data.Sql;
+using LocalRag.Data.VectorStore;
+using LocalRag.Documents.Parsing;
+using LocalRag.Shared;
+using LocalRag.SyncState;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace LocalRag.Ingestion.Worker.Tests;
+
+public sealed class BlobIngestionPipelineTests
+{
+    [Fact]
+    public async Task RunAsync_PagesChangesAndLimitsBlobRequestsTo500Keys()
+    {
+        var changes = Enumerable.Range(1, 501)
+            .Select(index => new ChangedRow(index.ToString("D4"), 1, "I"))
+            .ToArray();
+        var sql = new FakeSqlRepository(changes, currentVersion: 1);
+        var syncState = new FakeSyncStateStore();
+        using var cancellation = new CancellationTokenSource();
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions());
+
+        await pipeline.RunAsync(CreateMapping(), cancellation.Token);
+
+        Assert.Equal(new[] { 500, 1 }, sql.BlobBatchSizes);
+        Assert.Equal(3, sql.ChangeQueries.Count);
+        Assert.Equal(500, sql.ChangeQueries[0].PageSize);
+        Assert.Null(sql.ChangeQueries[0].After);
+        Assert.Equal(changes[499], sql.ChangeQueries[1].After);
+        Assert.Equal(changes[500], sql.ChangeQueries[2].After);
+        Assert.All(sql.CancellationTokens, token => Assert.Equal(cancellation.Token, token));
+        Assert.Equal(1, syncState.StoredVersion);
+    }
+
+    [Fact]
+    public void Constructor_RejectsChangePageSizeAboveBlobBatchLimit()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CreatePipeline(new FakeSqlRepository(Array.Empty<ChangedRow>(), currentVersion: 0), new FakeSyncStateStore(), new IngestionOptions
+            {
+                ChangePageSize = SqlRepositoryOptions.MaximumBlobBatchSize + 1,
+            }));
+
+        Assert.Contains("Ingestion:ChangePageSize", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SqlRepository_RejectsChangePageAboveMaximumBeforeOpeningConnection()
+    {
+        var repository = new SqlServerRepository(Options.Create(new SqlRepositoryOptions()));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            repository.GetChangedRowsAsync("Documents", "Id", 0, 10, SqlRepositoryOptions.MaximumBlobBatchSize + 1, null));
+    }
+
+    private static BlobIngestionPipeline CreatePipeline(
+        ISqlRepository sql,
+        ISyncStateStore syncState,
+        IngestionOptions options) => new(
+            sql,
+            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), new FakeVectorStore()),
+            syncState,
+            Options.Create(options));
+
+    private static IngestionSourceMapping CreateMapping() => new()
+    {
+        TableName = "Documents",
+        KeyColumn = "Id",
+        SourceColumn = "Content",
+        ContentKind = IngestionContentKind.PdfBlob,
+        CitationLabelTemplate = "Document #{KeyValue}",
+    };
+
+    private sealed class FakeSqlRepository : ISqlRepository
+    {
+        private readonly ChangedRow[] _changes;
+
+        public FakeSqlRepository(ChangedRow[] changes, long currentVersion)
+        {
+            _changes = changes;
+            CurrentVersion = currentVersion;
+        }
+
+        public long CurrentVersion { get; }
+        public List<(int PageSize, ChangedRow? After)> ChangeQueries { get; } = [];
+        public List<int> BlobBatchSizes { get; } = [];
+        public List<CancellationToken> CancellationTokens { get; } = [];
+
+        public Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default)
+        {
+            CancellationTokens.Add(cancellationToken);
+            return Task.FromResult(CurrentVersion);
+        }
+
+        public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
+            string tableName,
+            string keyColumn,
+            long lastVersion,
+            long currentVersion,
+            int pageSize,
+            ChangedRow? after,
+            CancellationToken cancellationToken = default)
+        {
+            CancellationTokens.Add(cancellationToken);
+            ChangeQueries.Add((pageSize, after));
+            var rows = _changes
+                .Where(change => change.Version > lastVersion && change.Version <= currentVersion)
+                .Where(change => after is null
+                    || change.Version > after.Version
+                    || (change.Version == after.Version && string.CompareOrdinal(change.Key, after.Key) > 0))
+                .OrderBy(change => change.Version)
+                .ThenBy(change => change.Key, StringComparer.Ordinal)
+                .Take(pageSize)
+                .ToArray();
+            return Task.FromResult<IReadOnlyList<ChangedRow>>(rows);
+        }
+
+        public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            IReadOnlyList<string> keys,
+            CancellationToken cancellationToken = default)
+        {
+            CancellationTokens.Add(cancellationToken);
+            BlobBatchSizes.Add(keys.Count);
+            return Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+        }
+
+        public Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<OrderRecord?>(null);
+
+        public Task<IReadOnlyList<OrderRecord>> SearchOrdersByCustomerAsync(
+            string customerName,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<OrderRecord>>(Array.Empty<OrderRecord>());
+
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
+
+        public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(false);
+
+        public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) => Task.FromResult(false);
+    }
+
+    private sealed class FakeSyncStateStore : ISyncStateStore
+    {
+        public long StoredVersion { get; private set; }
+
+        public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<long> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(StoredVersion);
+
+        public Task SetLastChangeVersionAsync(string tableName, long version, CancellationToken cancellationToken = default)
+        {
+            StoredVersion = version;
+            return Task.CompletedTask;
+        }
+
+        public Task<UrlSyncState?> GetUrlStateAsync(string url, CancellationToken cancellationToken = default) =>
+            Task.FromResult<UrlSyncState?>(null);
+
+        public Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task ClearAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class FakeTextEmbedder : ITextEmbedder
+    {
+        public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<float[]>>(Array.Empty<float[]>());
+    }
+
+    private sealed class FakeVectorStore : IVectorStore
+    {
+        public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task UpsertAsync(
+            IReadOnlyList<ChunkMetadata> chunks,
+            IReadOnlyList<float[]> vectors,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
+            float[] queryVector,
+            int topK,
+            VectorSearchFilter? filter = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<VectorSearchResult>>(Array.Empty<VectorSearchResult>());
+
+        public Task DeleteCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+}

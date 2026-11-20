@@ -145,7 +145,13 @@ public class SqlEndToEndIntegrationTests
             Task.FromResult(0L);
 
         public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
-            string tableName, string keyColumn, long lastVersion, CancellationToken cancellationToken = default) =>
+            string tableName,
+            string keyColumn,
+            long lastVersion,
+            long currentVersion,
+            int pageSize,
+            ChangedRow? after,
+            CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ChangedRow>>(Array.Empty<ChangedRow>());
 
         public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(

@@ -11,4 +11,9 @@ public sealed class SqlRepositoryOptions
 
     /// <summary>Read-only connection string to SQL Server 2012.</summary>
     public string? ConnectionString { get; init; }
+
+    /// <summary>Timeout applied to each SQL command.</summary>
+    public int CommandTimeoutSeconds { get; init; } = 15;
+
+    public const int MaximumBlobBatchSize = 500;
 }

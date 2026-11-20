@@ -2,6 +2,7 @@ using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.Extensions.Options;
 
 namespace LocalRag.Ingestion.Worker;
 
@@ -16,50 +17,85 @@ public sealed class BlobIngestionPipeline
     private readonly DocumentParserResolver _parsers;
     private readonly ChunkEmbedder _chunkEmbedder;
     private readonly ISyncStateStore _syncState;
+    private readonly int _changePageSize;
 
     public BlobIngestionPipeline(
         ISqlRepository sql,
         DocumentParserResolver parsers,
         ChunkEmbedder chunkEmbedder,
-        ISyncStateStore syncState)
+        ISyncStateStore syncState,
+        IOptions<IngestionOptions> options)
     {
         _sql = sql;
         _parsers = parsers;
         _chunkEmbedder = chunkEmbedder;
         _syncState = syncState;
+        _changePageSize = options.Value.ChangePageSize;
+        if (_changePageSize is <= 0 or > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Ingestion:ChangePageSize must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
+        }
     }
 
     public async Task RunAsync(IngestionSourceMapping mapping, CancellationToken cancellationToken = default)
     {
         var lastVersion = await _syncState.GetLastChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
-        var changed = await _sql.GetChangedRowsAsync(mapping.TableName, mapping.KeyColumn, lastVersion, cancellationToken).ConfigureAwait(false);
+        var currentVersion = await _sql.GetCurrentChangeVersionAsync(cancellationToken).ConfigureAwait(false);
+        var cursor = (ChangedRow?)null;
+        var page = await _sql.GetChangedRowsAsync(
+            mapping.TableName,
+            mapping.KeyColumn,
+            lastVersion,
+            currentVersion,
+            _changePageSize,
+            cursor,
+            cancellationToken).ConfigureAwait(false);
 
-        if (changed.Count == 0)
+        if (page.Count == 0)
         {
             return;
         }
 
-        var blobs = await _sql.GetBlobRowsAsync(
-            mapping.TableName,
-            mapping.KeyColumn,
-            mapping.SourceColumn,
-            changed.Select(c => c.Key).ToList(),
-            cancellationToken).ConfigureAwait(false);
-
         var parser = _parsers.GetParser(mapping.ContentKind);
-
-        foreach (var blob in blobs)
+        var maxVersion = lastVersion;
+        while (page.Count > 0)
         {
-            var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
-            await _chunkEmbedder.IngestAsync(
-                $"{mapping.TableName}-{blob.Key}",
-                blob.Key,
-                CitationSourceType.Document,
-                IngestionLabeling.BuildLabel(mapping, blob.Key),
-                text,
+            foreach (var batch in page.Chunk(SqlRepositoryOptions.MaximumBlobBatchSize))
+            {
+                var blobs = await _sql.GetBlobRowsAsync(
+                    mapping.TableName,
+                    mapping.KeyColumn,
+                    mapping.SourceColumn,
+                    batch.Select(change => change.Key).ToArray(),
+                    cancellationToken).ConfigureAwait(false);
+
+                foreach (var blob in blobs)
+                {
+                    var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
+                    await _chunkEmbedder.IngestAsync(
+                        $"{mapping.TableName}-{blob.Key}",
+                        blob.Key,
+                        CitationSourceType.Document,
+                        IngestionLabeling.BuildLabel(mapping, blob.Key),
+                        text,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            maxVersion = Math.Max(maxVersion, page[^1].Version);
+            cursor = page[^1];
+            page = await _sql.GetChangedRowsAsync(
+                mapping.TableName,
+                mapping.KeyColumn,
+                lastVersion,
+                currentVersion,
+                _changePageSize,
+                cursor,
                 cancellationToken).ConfigureAwait(false);
         }
 
-        await _syncState.SetLastChangeVersionAsync(mapping.TableName, changed.Max(c => c.Version), cancellationToken).ConfigureAwait(false);
+        await _syncState.SetLastChangeVersionAsync(mapping.TableName, maxVersion, cancellationToken).ConfigureAwait(false);
     }
 }

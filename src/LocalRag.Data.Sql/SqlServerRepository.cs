@@ -10,10 +10,20 @@ namespace LocalRag.Data.Sql;
 /// </summary>
 public sealed class SqlServerRepository : ISqlRepository
 {
-    private const int CommandTimeoutSeconds = 15;
     private readonly SqlRepositoryOptions _options;
 
-    public SqlServerRepository(IOptions<SqlRepositoryOptions> options) => _options = options.Value;
+    private int CommandTimeoutSeconds => _options.CommandTimeoutSeconds;
+
+    public SqlServerRepository(IOptions<SqlRepositoryOptions> options)
+    {
+        _options = options.Value;
+        if (_options.CommandTimeoutSeconds <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                "Sql:CommandTimeoutSeconds must be greater than zero.");
+        }
+    }
 
     public async Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default)
     {
@@ -55,16 +65,39 @@ public sealed class SqlServerRepository : ISqlRepository
         string tableName,
         string keyColumn,
         long lastVersion,
+        long currentVersion,
+        int pageSize,
+        ChangedRow? after,
         CancellationToken cancellationToken = default)
     {
+        if (pageSize is <= 0 or > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize),
+                $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
+        }
+
         await using var connection = CreateConnection();
+        var quotedKey = SqlIdentifier.Quote(keyColumn);
         var sql =
-            $"SELECT CT.SYS_CHANGE_VERSION AS Version, CT.{SqlIdentifier.Quote(keyColumn)} AS [Key] " +
-            $"FROM CHANGETABLE(CHANGES {SqlIdentifier.Quote(tableName)}, @Version) AS CT";
+            $"SELECT TOP (@PageSize) CT.SYS_CHANGE_VERSION AS Version, " +
+            $"CT.SYS_CHANGE_OPERATION AS Operation, CT.{quotedKey} AS [Key] " +
+            $"FROM CHANGETABLE(CHANGES {SqlIdentifier.Quote(tableName)}, @Version) AS CT " +
+            $"WHERE CT.SYS_CHANGE_VERSION <= @CurrentVersion " +
+            $"AND (@AfterVersion IS NULL OR CT.SYS_CHANGE_VERSION > @AfterVersion " +
+            $"OR (CT.SYS_CHANGE_VERSION = @AfterVersion AND CT.{quotedKey} > @AfterKey)) " +
+            $"ORDER BY CT.SYS_CHANGE_VERSION, CT.{quotedKey}";
 
         var command = new CommandDefinition(
             sql,
-            new { Version = lastVersion },
+            new
+            {
+                Version = lastVersion,
+                CurrentVersion = currentVersion,
+                PageSize = pageSize,
+                AfterVersion = after?.Version,
+                AfterKey = after?.Key,
+            },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         var rows = await connection.QueryAsync<ChangedRow>(command).ConfigureAwait(false);
@@ -82,6 +115,13 @@ public sealed class SqlServerRepository : ISqlRepository
         if (keys.Count == 0)
         {
             return Array.Empty<BlobRow>();
+        }
+
+        if (keys.Count > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(keys),
+                $"A BLOB query cannot contain more than {SqlRepositoryOptions.MaximumBlobBatchSize} keys.");
         }
 
         await using var connection = CreateConnection();

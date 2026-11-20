@@ -71,6 +71,7 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
+      - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - Web__UseHttpsRedirection=false
       - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.2}
       - Llm__ProviderKind=OpenAiCompatible
@@ -110,6 +111,8 @@ services:
       - Ingestion__SyncStateConnectionString=Data Source=/data/localrag-sync.db
       - Ingestion__DataProtectionKeysPath=/data/dp-keys
       - Ingestion__PollInterval=00:05:00
+      - Ingestion__ChangePageSize=${LOCALRAG_INGESTION_CHANGE_PAGE_SIZE:-500}
+      - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}

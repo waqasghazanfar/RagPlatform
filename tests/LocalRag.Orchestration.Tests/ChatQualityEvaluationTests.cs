@@ -381,6 +381,9 @@ public sealed class ChatQualityEvaluationTests
             string tableName,
             string keyColumn,
             long lastVersion,
+            long currentVersion,
+            int pageSize,
+            ChangedRow? after,
             CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<ChangedRow>>(Array.Empty<ChangedRow>());
 
         public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
