@@ -5,6 +5,10 @@ using LocalRag.Shared;
 using LocalRag.SyncState;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 namespace LocalRag.Ingestion.Worker;
 
@@ -26,6 +30,27 @@ public static class ServiceCollectionExtensions
         services.AddSyncState(options.SyncStateConnectionString, options.DataProtectionKeysPath);
         services.AddDocumentParsing();
         services.AddVectorStore(configuration);
+
+        var openTelemetry = services.AddOpenTelemetry()
+            .ConfigureResource(resource => resource.AddService(configuration["OTEL_SERVICE_NAME"] ?? "localrag-ingestion"))
+            .WithTracing(tracing => tracing
+                .AddHttpClientInstrumentation(options => options.EnrichWithHttpRequestMessage = (activity, request) =>
+                {
+                    if (request.RequestUri is { } uri)
+                    {
+                        LocalRagTelemetry.RedactHttpUrl(activity, uri);
+                    }
+                })
+                .AddSqlClientInstrumentation(options => options.RecordException = false)
+                .AddSource("Microsoft.SemanticKernel*")
+                .AddSource("Grpc.Net.Client")
+                .AddSource(LocalRagTelemetry.ActivitySourceName))
+            .WithMetrics(metrics => metrics
+                .AddHttpClientInstrumentation()
+                .AddSqlClientInstrumentation()
+                .AddMeter("Microsoft.SemanticKernel*")
+                .AddMeter(LocalRagTelemetry.MeterName));
+        ConfigureOtlpExporter(openTelemetry, configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
 
         services.AddSingleton<HttpClient>();
         services.AddSingleton<ITextEmbedder>(sp =>
@@ -50,5 +75,22 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IIngestionRunner, IngestionRunner>();
 
         return services;
+    }
+
+    private static void ConfigureOtlpExporter(OpenTelemetryBuilder openTelemetry, string? endpointValue)
+    {
+        if (string.IsNullOrWhiteSpace(endpointValue))
+        {
+            return;
+        }
+
+        if (!Uri.TryCreate(endpointValue, UriKind.Absolute, out var endpoint) ||
+            (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException("OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute HTTP or HTTPS URI.");
+        }
+
+        openTelemetry.WithTracing(tracing => tracing.AddOtlpExporter(options => options.Endpoint = endpoint));
+        openTelemetry.WithMetrics(metrics => metrics.AddOtlpExporter(options => options.Endpoint = endpoint));
     }
 }

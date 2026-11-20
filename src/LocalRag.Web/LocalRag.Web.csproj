@@ -7,6 +7,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
+    <PackageReference Include="OpenTelemetry.Instrumentation.SqlClient" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\LocalRag.Orchestration\LocalRag.Orchestration.csproj" />
     <ProjectReference Include="..\LocalRag.Shared\LocalRag.Shared.csproj" />
     <ProjectReference Include="..\LocalRag.Data.VectorStore\LocalRag.Data.VectorStore.csproj" />

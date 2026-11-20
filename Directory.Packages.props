@@ -24,7 +24,15 @@
 	<PackageVersion Include="Microsoft.AspNetCore.DataProtection" Version="10.0.15" />
   </ItemGroup>
 
-  <ItemGroup Label="Data access and documents">
+	<ItemGroup Label="OpenTelemetry">
+	<PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+	<PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+	<PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+	<PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+	<PackageVersion Include="OpenTelemetry.Instrumentation.SqlClient" Version="1.21.0" />
+	</ItemGroup>
+
+	<ItemGroup Label="Data access and documents">
 	<!-- Stay on 5.2: 6.x/7.x need a separate compatibility check against SQL Server 2012. -->
 	<PackageVersion Include="Microsoft.Data.SqlClient" Version="5.2.3" />
 	<PackageVersion Include="Dapper" Version="2.1.100" />

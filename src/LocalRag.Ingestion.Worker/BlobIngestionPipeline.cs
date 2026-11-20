@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
@@ -171,15 +172,30 @@ public sealed class BlobIngestionPipeline
 
         foreach (var blob in blobs)
         {
-            var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
-            await _chunkEmbedder.IngestAsync(
-                $"{mapping.TableName}-{blob.Key}",
-                blob.Key,
-                CitationSourceType.Document,
-                IngestionLabeling.BuildLabel(mapping, blob.Key),
-                sourceVersions[blob.Key],
-                text,
-                cancellationToken).ConfigureAwait(false);
+            using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.document");
+            try
+            {
+                var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
+                await _chunkEmbedder.IngestAsync(
+                    $"{mapping.TableName}-{blob.Key}",
+                    blob.Key,
+                    CitationSourceType.Document,
+                    IngestionLabeling.BuildLabel(mapping, blob.Key),
+                    sourceVersions[blob.Key],
+                    text,
+                    cancellationToken).ConfigureAwait(false);
+                LocalRagTelemetry.RecordDocumentProcessed();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, "Document ingestion failed.");
+                LocalRagTelemetry.RecordDocumentFailed();
+                throw;
+            }
         }
     }
 }

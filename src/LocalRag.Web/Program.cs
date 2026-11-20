@@ -1,8 +1,14 @@
+using System.Diagnostics;
 using System.Net;
 using LocalRag.Data.VectorStore;
 using LocalRag.Orchestration;
+using LocalRag.Shared;
 using LocalRag.SyncState;
 using Microsoft.AspNetCore.HttpOverrides;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -37,6 +43,29 @@ var dataProtectionKeysPath = builder.Configuration["SyncState:DataProtectionKeys
 builder.Services.AddSyncState(syncStateConnectionString, dataProtectionKeysPath);
 builder.Services.AddVectorStore(builder.Configuration);
 builder.Services.AddOrchestration(builder.Configuration);
+
+var openTelemetry = builder.Services.AddOpenTelemetry()
+    .ConfigureResource(resource => resource.AddService(builder.Configuration["OTEL_SERVICE_NAME"] ?? "localrag-web"))
+    .WithTracing(tracing => tracing
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation(options => options.EnrichWithHttpRequestMessage = (activity, request) =>
+        {
+            if (request.RequestUri is { } uri)
+            {
+                LocalRagTelemetry.RedactHttpUrl(activity, uri);
+            }
+        })
+        .AddSqlClientInstrumentation(options => options.RecordException = false)
+        .AddSource("Microsoft.SemanticKernel*")
+        .AddSource("Grpc.Net.Client")
+        .AddSource(LocalRagTelemetry.ActivitySourceName))
+    .WithMetrics(metrics => metrics
+        .AddAspNetCoreInstrumentation()
+        .AddHttpClientInstrumentation()
+        .AddSqlClientInstrumentation()
+        .AddMeter("Microsoft.SemanticKernel*")
+        .AddMeter(LocalRagTelemetry.MeterName));
+ConfigureOtlpExporter(openTelemetry, builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
 
 var app = builder.Build();
 
@@ -73,3 +102,20 @@ app.MapBlazorHub();
 app.MapFallbackToPage("/_Host");
 
 await app.RunAsync();
+
+static void ConfigureOtlpExporter(OpenTelemetryBuilder openTelemetry, string? endpointValue)
+{
+    if (string.IsNullOrWhiteSpace(endpointValue))
+    {
+        return;
+    }
+
+    if (!Uri.TryCreate(endpointValue, UriKind.Absolute, out var endpoint) ||
+        (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps))
+    {
+        throw new InvalidOperationException("OTEL_EXPORTER_OTLP_ENDPOINT must be an absolute HTTP or HTTPS URI.");
+    }
+
+    openTelemetry.WithTracing(tracing => tracing.AddOtlpExporter(options => options.Endpoint = endpoint));
+    openTelemetry.WithMetrics(metrics => metrics.AddOtlpExporter(options => options.Endpoint = endpoint));
+}

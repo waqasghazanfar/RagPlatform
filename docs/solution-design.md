@@ -709,6 +709,8 @@ graph TB
 - **Resilience:** `Microsoft.Extensions.Http.Resilience` on the gateway and legacy-web HTTP clients. LLM calls get a long attempt timeout and no automatic retry of non-idempotent streaming calls.
 - **Deployment:** phase 1 uses Docker Compose; phase 2 uses Kubernetes (section 9.7). The same images and configuration keys are used in both phases, and an init command runs migrations and collection creation.
 
+**Implementation checkpoint:** Both current hosts register OpenTelemetry traces and metrics with optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`. HTTP path/query attributes are redacted; SQL query parameter values and exception events are not exported. The current chat API is non-streaming, so `localrag.chat.duration` measures response completion, not time-to-first-token. True TTFT, collector-backed end-to-end trace validation, and verification of Semantic Kernel token-usage measurements remain pending.
+
 ```mermaid
 sequenceDiagram
     participant D as Change detector (1, leased)

@@ -47,6 +47,23 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         IReadOnlyList<ChatMessage> history,
         CancellationToken cancellationToken = default)
     {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var activity = LocalRagTelemetry.ActivitySource.StartActivity("chat.request");
+
+        try
+        {
+            return await GetResponseCoreAsync(history, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            LocalRagTelemetry.RecordChatDuration(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    }
+
+    private async Task<ChatResponse> GetResponseCoreAsync(
+        IReadOnlyList<ChatMessage> history,
+        CancellationToken cancellationToken)
+    {
         var systemInstruction = await _systemInstructionProvider
             .GetCurrentAsync(cancellationToken)
             .ConfigureAwait(false);

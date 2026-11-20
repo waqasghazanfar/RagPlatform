@@ -1,3 +1,4 @@
+using LocalRag.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.SemanticKernel;
 
@@ -15,6 +16,8 @@ internal sealed class SqlAutoFunctionInvocationFilter : IAutoFunctionInvocationF
         AutoFunctionInvocationContext context,
         Func<AutoFunctionInvocationContext, Task> next)
     {
+        using var activity = LocalRagTelemetry.ActivitySource.StartActivity("sql.tool");
+        activity?.SetTag("sql.function", context.Function.Name);
         var argumentNames = string.Join(", ", context.Arguments.Keys.OrderBy(name => name, StringComparer.Ordinal));
         _logger.LogInformation(
             "Invoking SQL function {PluginName}.{FunctionName} with arguments {ArgumentNames} in round {RequestSequenceIndex}.",
@@ -32,6 +35,7 @@ internal sealed class SqlAutoFunctionInvocationFilter : IAutoFunctionInvocationF
             return;
         }
 
+        LocalRagTelemetry.RecordSqlToolCall();
         await next(context).ConfigureAwait(false);
     }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using LocalRag.Data.Sql;
@@ -80,7 +81,22 @@ public sealed class UrlIngestionPipeline
             }
 
             checkedCount++;
-            await ProcessAsync(mapping, urlRow, existing, cancellationToken).ConfigureAwait(false);
+            using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.url");
+            try
+            {
+                await ProcessAsync(mapping, urlRow, existing, cancellationToken).ConfigureAwait(false);
+                LocalRagTelemetry.RecordDocumentProcessed();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, "URL ingestion failed.");
+                LocalRagTelemetry.RecordDocumentFailed();
+                throw;
+            }
         }
     }
 

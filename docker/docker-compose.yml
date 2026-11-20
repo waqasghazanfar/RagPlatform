@@ -71,6 +71,8 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
+      - OTEL_SERVICE_NAME=localrag-web
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
       - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - Web__UseHttpsRedirection=false
       - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.2}
@@ -106,6 +108,8 @@ services:
       dockerfile: docker/Dockerfile.ingestion
     container_name: localrag-ingestion
     environment:
+      - OTEL_SERVICE_NAME=localrag-ingestion
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
       - Ingestion__OllamaEndpoint=http://ollama:11434
       - Ingestion__EmbeddingModel=nomic-embed-text
       - Ingestion__SyncStateConnectionString=Data Source=/data/localrag-sync.db

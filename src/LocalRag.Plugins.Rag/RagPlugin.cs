@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Text;
 using LocalRag.Data.VectorStore;
 using LocalRag.Shared;
@@ -55,13 +56,23 @@ public sealed class RagPlugin
             return KnowledgeSearchResult.Empty;
         }
 
-        var queryVector = await EmbedQueryAsync(query, cancellationToken).ConfigureAwait(false);
+        var started = Stopwatch.GetTimestamp();
+        using var activity = LocalRagTelemetry.ActivitySource.StartActivity("rag.search");
+        try
+        {
+            var queryVector = await EmbedQueryAsync(query, cancellationToken).ConfigureAwait(false);
 
-        var hits = await _vectorStore
-            .SearchAsync(queryVector, _options.TopK, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+            var hits = await _vectorStore
+                .SearchAsync(queryVector, _options.TopK, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
 
-        return new KnowledgeSearchResult(BuildContext(hits), BuildCitations(hits));
+            activity?.SetTag("rag.result_count", hits.Count);
+            return new KnowledgeSearchResult(BuildContext(hits), BuildCitations(hits));
+        }
+        finally
+        {
+            LocalRagTelemetry.RecordRetrievalDuration(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 
     private async Task<float[]> EmbedQueryAsync(string query, CancellationToken cancellationToken)
