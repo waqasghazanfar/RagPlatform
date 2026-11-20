@@ -6,11 +6,11 @@
 
 **Last updated:** 2026-11-20
 
-**Current position:** Security H.1-H.3 configuration is complete. H.4's optional Caddy TLS proxy and trusted forwarded-header handling are implemented and validated with a disposable self-signed certificate; actual deployment still needs an approved certificate. Scalability SC.1-SC.3 are implemented and tested, including live Qdrant validation of version replacement and deletion. SQL Server integration validation remains pending a fixture. The Qdrant container currently running in this workspace predates H.1-H.2 and still publishes ports 6333/6334 on all host interfaces; the Compose changes do not update an existing container.
+**Current position:** Security H.1-H.3 configuration is complete. H.4's optional Caddy TLS proxy and trusted forwarded-header handling are implemented and validated with a disposable self-signed certificate; actual deployment still needs an approved certificate. Scalability SC.1-SC.3 and SC.5 are implemented and tested, including live Qdrant validation of version replacement and deletion. SQL Server integration validation remains pending a fixture. The Qdrant container currently running in this workspace predates H.1-H.2 and still publishes ports 6333/6334 on all host interfaces; the Compose changes do not update an existing container.
 
-**Recommended next work:** SC.4 is blocked on PostgreSQL/EF migrations (SS.1/AU.7); proceed with ready SC.5 (bounded embedding batches). SQL Server integration validation and a controlled, approved Qdrant recreation remain separate operational follow-ups.
+**Recommended next work:** Continue with ready SC.6 (conditional URL checks, periodic revalidation and response-size limits). SC.4 remains blocked on PostgreSQL/EF migrations (SS.1/AU.7); SQL Server integration validation and a controlled, approved Qdrant recreation remain separate operational follow-ups.
 
-**Latest commits:** Scalability SC.3 `7df161e`; Scalability SC.2 `42aa319`; Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** Scalability SC.5 `1971453`; Scalability SC.3 `7df161e`; Scalability SC.2 `42aa319`; Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
@@ -58,7 +58,7 @@ These are the remaining planned workstreams in the order and dependency context 
 | [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
 | [x] | Scalability - baseline (ST.1) | Complete. |
 | [ ] **BLOCKED** | Scalability - serving capacity and document/OCR measurements (ST.2-ST.3) | Requires GPU serving hardware and a representative sample of about 1,000 documents. |
-| [ ] | Scalability - scale-blocking defects (SC) | SC.1-SC.3 complete: ordered change pages, bounded BLOB batches/timeouts, watermark recovery, versioned replacement and delete tombstones. Worker unit tests and Qdrant integration tests pass; SQL Server integration fixture still needed. SC.4 depends on PostgreSQL/EF migrations; SC.5 is next. SC.9 needs a replica/read-only login. |
+| [ ] | Scalability - scale-blocking defects (SC) | SC.1-SC.3 and SC.5 complete: ordered change pages, bounded BLOB/embedding batches and timeouts, watermark recovery, versioned replacement and delete tombstones. Worker unit tests and Qdrant integration tests pass; SQL Server integration fixture still needed. SC.4 depends on PostgreSQL/EF migrations; SC.6 is next. SC.9 needs a replica/read-only login. |
 | [ ] | Scalability - observability, health and resilience (SO) | Ready after Modernization Stage 1. |
 | [ ] | Scalability - PostgreSQL shared state (SS) | Ready after Modernization Stage 1; prerequisite for authentication and scale-out. |
 | [ ] | Scalability - web scale-out (SW) | Depends on SS; SW.2 also depends on the inference gateway. |
@@ -91,6 +91,7 @@ These are the remaining planned workstreams in the order and dependency context 
 | 2026-11-20 | Scalability SC.1 | Paged CHANGETABLE reads by version/key cursor and captured high-water mark; included operation, bounded BLOB batches, configurable command timeout, and tested cancellation and 501-row paging. Full suite: 62 passed, 1 manual evaluation skipped. No SQL Server integration fixture is available yet. | Implement SC.2 change-tracking validity checks and initial snapshot recovery. |
 | 2026-11-20 | Scalability SC.2 | Added explicit missing-watermark state, minimum-valid version checks, paged initial/stale snapshots, warning logs and captured-version persistence. Full suite: 65 passed, 1 manual evaluation skipped. SQL Server integration fixture remains pending. | Implement SC.3 source-version replacement and delete behavior. |
 | 2026-11-20 | Scalability SC.3 | Added Qdrant source-version payloads and indexes, replacement cleanup, URL content-hash versions, SQL change-version stamping, and `D` tombstone deletion. Qdrant integration tests verified retention of the current version and cleanup of older/legacy points. Full suite: 69 passed, 1 manual evaluation skipped. SQL Server integration fixture remains pending. | Implement ready SC.5 bounded embedding batches; SC.4 remains blocked on PostgreSQL/EF migrations. |
+| 2026-11-20 | Scalability SC.5 | Added configurable `Ingestion:EmbeddingBatchSize` (default 32, maximum 256) and chunk-level batched embedding/upsert, wired through worker DI and Compose. Worker tests verify batch boundaries, stable chunk positions and deletion only after all batches. Full suite: 71 passed, 1 manual evaluation skipped; Compose config validated. | Implement SC.6 conditional URL revalidation, due-item caps and response-size limits; SC.4 remains blocked on PostgreSQL/EF migrations. |
 
 ## How to maintain this tracker
 
