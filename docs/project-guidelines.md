@@ -153,6 +153,7 @@ Applies from Platform Modernization Stage 0 onward (`development-plan.md`, POC D
 - **Tests:** new behaviour has unit tests. Integration tests carry `[Trait("Category", "Integration")]` and must never pass silently: a missing service is a skip, or a failure when `LOCALRAG_REQUIRE_INTEGRATION=1`. Stage gates run the integration tests against real Qdrant and Ollama.
 - **CI:** the build workflow is green (from U.10 onward).
 - **Commits:** commit locally at the end of every stage or phase, after its verification gate passes (agreed 2026-11-20). The message names the stage and step ids. Pushing to the remote happens only on request.
+- **Progress checkpoint:** update [`progress-tracker.md`](./progress-tracker.md) at the end of each work session with completed, pending and blocked work plus the next step, so work can resume without reconstructing chat history.
 - **Packages:** versions only in `Directory.Packages.props`, lock files regenerated in the same PR, no prerelease packages.
 - **Configuration and secrets:** new settings have defaults in `appsettings.json`, matching entries in `docker-compose.yml`, and options validation; secrets come only from environment variables, `.env` files that are not committed, or Docker secrets.
-- **Documentation:** in the same PR, mark the steps done in `development-plan.md` with a short status note, and update `solution-design.md` or this file when a design decision or convention changed.
+- **Documentation:** in the same PR, mark the steps done in `development-plan.md` with a short status note, update the progress tracker, and update `solution-design.md` or this file when a design decision or convention changed.
