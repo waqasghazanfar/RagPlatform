@@ -44,7 +44,7 @@ graph TB
     subgraph IngestionSvc["Ingestion Worker (rag-ingestion container)"]
         CTReader["SQL BLOB and file-path reader"]
         FileFetcher["Base URL + SQL path<br/>authenticated file fetch and change check"]
-        Parse["PdfPig / OpenXml Parser"]
+        Parse["Content detection + extraction<br/>PdfPig / OpenXml / ExcelDataReader / CsvHelper"]
         Chunk["Chunker + Embedder"]
         StateDb["SQLite Sync State<br/>(volume-mounted)"]
     end
@@ -52,6 +52,7 @@ graph TB
     subgraph Infra["Docker Compose"]
         Ollama["Ollama container<br/>(chat + embedding models)"]
         Qdrant["Qdrant container<br/>(volume-mounted storage)"]
+        Tika["Apache Tika sidecar (PROPOSED, DF)<br/>OCR via Tesseract + legacy formats<br/>internal network only"]
     end
 
     SQLServer["SQL Server 2012<br/>(existing, external, read-only login)"]
@@ -73,6 +74,7 @@ graph TB
     FileFetcher --> Parse
     CTReader -->|BLOB| Parse
     Parse --> Chunk --> Qdrant
+    Parse -->|scanned pages, images, .doc/.rtf| Tika
     Chunk --> Ollama
 ```
 
@@ -87,6 +89,7 @@ graph TB
 | **Bounded/parameterized SQL functions**, not free-form Text-to-SQL | SQL Server 2012 has limited security surface; letting an LLM generate arbitrary SQL against production data is an unacceptable risk. Expose specific, reviewed, parameterized query functions as SK plugin functions instead. |
 | **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure � fits "cheapest possible" constraint. Single-node only; replaced by PostgreSQL in the scale-out design (section 9). |
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
+| **Content-based format detection; managed .NET extractors for born-digital files; Apache Tika sidecar for OCR and legacy formats** (PROPOSED, section 5.1) | Any file in a BLOB or path column (text or scanned PDF, Word, Excel, CSV, images) must end indexed or failed with a reason. Managed libraries keep page/sheet structure and avoid native code in the worker; Tika (Apache-2.0, Tesseract included) isolates OCR and native crashes in a stateless, horizontally scalable sidecar. |
 | **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. Scale-out needs sticky sessions plus persisted conversations (section 9.4). |
 | **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
 
@@ -122,7 +125,7 @@ sequenceDiagram
 
 ## 5. Ingestion Flow
 
-For web-served files, configure a base URL for each source and map the SQL table, key and file-path column. For example, base `https://legacy.example/files/` plus SQL path `reports/report.pdf` resolves to `https://legacy.example/files/reports/report.pdf`. The path is not a full external URL or a local filesystem path. The worker retrieves the actual file bytes from the legacy web application, rather than indexing the URL or an HTML login page, and parses the downloaded PDF/Word file before chunking and embedding it. Store the source row identity and a usable source reference in vector metadata for citations.
+For web-served files, configure a base URL for each source and map the SQL table, key and file-path column. For example, base `https://legacy.example/files/` plus SQL path `reports/report.pdf` resolves to `https://legacy.example/files/reports/report.pdf`. The path is not a full external URL or a local filesystem path. The worker retrieves the actual file bytes from the legacy web application, rather than indexing the URL or an HTML login page, and extracts the downloaded file through the content-detecting extraction pipeline (section 5.1) before chunking and embedding it. Store the source row identity and a usable source reference in vector metadata for citations.
 
 The worker runs independently of an interactive browser session. Protected files therefore require an explicitly configured, least-privilege service identity and an authentication mechanism supported by the legacy application; a user's browser login is not automatically available to the worker. Store credentials as secrets, never in URLs or citations. If access fails, the response is a login page, or the file type is unsupported, report the failure and do not mark the file successfully ingested.
 
@@ -138,7 +141,8 @@ sequenceDiagram
     participant SQLServer
     participant Legacy as Legacy file-serving web app
     participant StateDb as SQLite Sync State
-    participant Parser as PdfPig/OpenXml
+    participant Parser as Extraction (detect + extract)
+    participant Tika as Tika sidecar (OCR, legacy)
     participant Ollama
     participant Qdrant
 
@@ -155,16 +159,80 @@ sequenceDiagram
             Worker->>Worker: Use BLOB bytes
         end
         alt New or changed content
-            Worker->>Parser: Extract text from PDF/Word bytes
-            Parser-->>Worker: Raw text
-            Worker->>Worker: Chunk text
-            Worker->>Ollama: Generate embeddings
-            Ollama-->>Worker: Vectors
-            Worker->>Qdrant: Replace source vectors and metadata
-            Worker->>StateDb: Update sync state after success
-        end
-    end
-```
+            Worker->>Parser: Extract(bytes, hints: content kind, file name, MIME)
+            Parser->>Parser: Detect format from content, apply limits
+            opt Weak PDF pages, images, embedded images, legacy formats
+                Parser->>Tika: OCR or extract
+                Tika-->>Parser: Text per page
+            end
+            alt Text extracted
+                Parser-->>Worker: Sections with page / sheet / row locators
+                Worker->>Worker: Chunk per section
+                Worker->>Ollama: Generate embeddings
+                Ollama-->>Worker: Vectors
+                Worker->>Qdrant: Replace source vectors and metadata
+                Worker->>StateDb: Update sync state after success
+            else Extraction failed
+                Parser-->>Worker: Failure reason (Encrypted, Unsupported, OcrFailed, ...)
+                            Worker->>StateDb: Record failure and reason (retry only if transient)
+                            end
+                        end
+                    end
+                ```
+
+                ### 5.1 Document format coverage (PROPOSED)
+
+                **Requirement (2026-11-20):** the system ingests any document in a BLOB column, a file path or a URL: text-layer PDF, image-based (scanned) PDF, Word, Excel and CSV, plus plain text, images and common legacy formats. Plan: [development-plan.md - Document Format Coverage (DF)](development-plan.md#document-format-coverage-df---proposed).
+
+                **Principles:**
+                - **Every file ends indexed or failed with a reason.** Empty extraction is a failure (`NoExtractableText`), never a silent success. Reasons are `Encrypted`, `Corrupt`, `Unsupported`, `TooLarge`, `Timeout`, `NoExtractableText`, `OcrFailed` and `EngineUnavailable`; each is permanent or transient, which drives retries.
+                - **Detect by content, not by configuration.** Magic bytes plus ZIP/OLE2 inspection decide the format. The mapping's `ContentKind`, file name and MIME type are hints only; a new `FileBlob` content kind means "auto-detect".
+                - **Native first, OCR only where needed.** Born-digital files are extracted in-process with managed libraries. PDFs are checked **per page**, and only pages without a usable text layer are OCR'd.
+                - **Keep structure for citations.** Extraction returns sections with page, sheet, row-range and heading locators. Chunks never span two pages or sheets, and labels read for example `Contract 123, page 4 (OCR)` or `Prices.xlsx, sheet 'Q1', rows 2-41`.
+                - **Bounded and isolated.** Size, page, row and time limits plus a zip-bomb guard run before parsing. OCR and legacy parsing run in the Apache Tika sidecar (internal network only, no egress, memory-limited), so a crash there never takes down the worker.
+                - **Honest limits.** Password-encrypted files, corrupt files and handwriting cannot be guaranteed; they are reported (`Encrypted`, `Corrupt`, `LowQualityOcr`) rather than hidden. Spreadsheets are indexed for lookups; aggregations stay with SQL functions.
+
+                ```mermaid
+                flowchart TD
+                    In["File bytes + hints<br/>(content kind, file name, MIME)"] --> Lim{"Limits OK?<br/>size, zip-bomb guard"}
+                    Lim -->|no| FTL["Failed: TooLarge / Corrupt"]
+                    Lim -->|yes| Det{"Detect format<br/>from content"}
+                    Det -->|"%PDF-"| Pdf["PdfPig per page"]
+                    Pdf --> Weak{"Weak pages?<br/>few chars or garbage"}
+                    Weak -->|none| Sec["Sections with<br/>page / sheet / row locators"]
+                    Weak -->|some or all| OcrP["Tika OCR of weak pages<br/>merge by page number"]
+                    OcrP --> Sec
+                    Det -->|"ZIP: word/"| Docx["OpenXml: body, tables,<br/>headers, footers, notes, text boxes"]
+                    Docx -->|text sparse| OcrI["Tika OCR of<br/>embedded images"]
+                    Docx --> Sec
+                    OcrI --> Sec
+                    Det -->|"ZIP: xl/ or OLE2 .xls"| Xls["ExcelDataReader<br/>sheets, header rows, row groups"]
+                    Xls --> Sec
+                    Det -->|"decodable text"| Csv["CsvHelper or plain text<br/>BOM / UTF-8 / fallback encoding"]
+                    Csv --> Sec
+                    Det -->|"JPEG / PNG / TIFF / BMP"| Img["Tika OCR"]
+                    Img --> Sec
+                    Det -->|"OLE2 .doc, RTF, ODT, PPTX"| Leg["Tika text extraction<br/>(allow-list)"]
+                    Leg --> Sec
+                    Det -->|"encrypted"| FEnc["Failed: Encrypted"]
+                    Det -->|"anything else"| FUn["Failed: Unsupported<br/>(MIME type recorded)"]
+                    Sec --> Q{"Any usable text?"}
+                    Q -->|no| FNo["Failed: NoExtractableText / OcrFailed"]
+                    Q -->|yes| Chunk["Chunk per section<br/>embed, upsert with locators"]
+                ```
+
+                | Format | Extractor | Locator |
+                |---|---|---|
+                | PDF, text layer | PdfPig (in-process) | Page |
+                | PDF, scanned or mixed | PdfPig + Tika/Tesseract OCR for weak pages | Page, "(OCR)" |
+                | Word `.docx`/`.docm` | OpenXml (in-process), OCR of embedded images when sparse | Heading |
+                | Word `.doc`, RTF, ODT, PPTX | Tika (best effort) | None / slide |
+                | Excel `.xlsx`/`.xlsm`/`.xlsb`/`.xls` | ExcelDataReader (in-process) | Sheet + rows |
+                | CSV / TSV / text | CsvHelper / direct (in-process) | Rows |
+                | Images (JPEG, PNG, TIFF, BMP) | Tika/Tesseract OCR | Page (TIFF frame) |
+                | HTML | HtmlAgilityPack (existing) | None |
+
+                **Scale:** OCR is the only expensive step (roughly 1-3 s per page per core). Tika is stateless and scales with replicas; in the scale-out design the processors route OCR work through a separate lane with its own concurrency limit (section 9.4), and section 9.6 holds the capacity estimate.
 
 ---
 
@@ -180,7 +248,7 @@ LocalRag.sln
 ?   ??? LocalRag.Ingestion.Worker    (BackgroundService: SQL reader, web file fetcher, parser, chunker, embedder)
 ?   ??? LocalRag.Data.Sql            (SQL Server 2012 access - Change Tracking, BLOB and file-path retrieval)
 ?   ??? LocalRag.Data.VectorStore    (Qdrant client abstraction: upsert, search, filtering)
-?   ??? LocalRag.Documents.Parsing   (PdfPig / OpenXml parsers, chunking logic)
+?   ??? LocalRag.Documents.Parsing   (format detection, PdfPig / OpenXml / ExcelDataReader / CsvHelper extractors, Tika client, chunking logic)
 ?   ??? LocalRag.Shared              (DTOs, interfaces, options/config classes shared across projects)
 ?   ??? LocalRag.SyncState           (SQLite state tracking for ingestion sync � last row version, URL hash, timestamps)
 ??? tests/
@@ -189,7 +257,7 @@ LocalRag.sln
 ?   ??? LocalRag.Documents.Parsing.Tests
 ?   ??? LocalRag.Ingestion.Worker.Tests
 ??? docker/
-    ??? docker-compose.yml            (Ollama, Qdrant, rag-web, rag-ingestion)
+    ??? docker-compose.yml            (Ollama, Qdrant, rag-web, rag-ingestion; Tika after DF)
     ??? Dockerfile.web
     ??? Dockerfile.ingestion
 ```
@@ -203,7 +271,7 @@ LocalRag.sln
 - **LocalRag.Ingestion.Worker** � Polls SQL BLOBs and mapped file paths; the planned file fetcher resolves paths against a configured base URL, then downloads, parses, chunks and embeds files, updates Qdrant, and tracks sync state in SQLite (PostgreSQL after development-plan Stage SS).
 - **LocalRag.Data.Sql** � Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped file-path retrieval.
 - **LocalRag.Data.VectorStore** � Qdrant collection management, upsert, filtered similarity search.
-- **LocalRag.Documents.Parsing** � PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
+- **LocalRag.Documents.Parsing** � PdfPig (PDF), DocumentFormat.OpenXml (Word), HtmlAgilityPack (HTML), token-aware chunker today. After DF (section 5.1): content-based format detection, a structured extraction contract with page/sheet/row locators and failure reasons, ExcelDataReader (Excel), CsvHelper (CSV/TSV), and a Tika HTTP client for OCR and legacy formats.
 - **LocalRag.SyncState** � EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping. Moves to PostgreSQL (decided 2026-11-20; section 9.4).
 - **LocalRag.Shared** � `ChatMessage`, `Citation`, `ChunkMetadata`, `SystemInstructionSettings`, `IOptions<T>` config classes.
 
@@ -217,7 +285,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 |---|---|
 | `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (used against Ollama `/v1`; the alpha Ollama connector is removed in Platform Modernization Stage 2) |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
-| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
+| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`; after DF: `ExcelDataReader` 3.9.0 (MIT), `CsvHelper` 34.1.0 (MS-PL / Apache-2.0). OCR and legacy formats use the Apache Tika server over HTTP (a container, not a NuGet package). |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
 | `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`; after Stage SS `Npgsql.EntityFrameworkCore.PostgreSQL` with EF migrations |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
@@ -451,7 +519,8 @@ graph TB
 
     subgraph IngestionTier["Ingestion tier"]
         Det["Change detector x 1 (leased)<br/>CT pages, URL validators"]
-        Proc["Ingestion processors x N<br/>scaled on pending work items"]
+        Proc["Ingestion processors x N<br/>scaled on pending work items<br/>(Fast and OCR lanes)"]
+        Tika["Extraction / OCR pool x N<br/>Apache Tika + Tesseract, stateless"]
     end
 
     SQL[("SQL Server 2012<br/>primary (change tracking, BLOBs)")]
@@ -475,6 +544,7 @@ graph TB
     Proc --> GW
     Proc --> QD
     Proc --> PG
+    Proc -->|OCR, legacy formats| Tika
     Web -.-> OTel
     Det -.-> OTel
     Proc -.-> OTel
@@ -537,7 +607,8 @@ graph TB
 - **Processors (N replicas, scaled on the number and age of pending work items):**
   - Each work item is one source item. Processors claim items with `SELECT ... FOR UPDATE SKIP LOCKED` and a visibility timeout, so a crashed processor's item becomes claimable again.
   - BLOBs are read from the primary by key, so the version read always matches the change-tracking version.
-  - Inserts and updates: stream the single BLOB (`CommandBehavior.SequentialAccess`), parse, chunk, embed in batches, then upsert points tagged with `source_version`. Finally, delete that `source_key`'s points from older versions (replace semantics).
+  - Inserts and updates: stream the single BLOB (`CommandBehavior.SequentialAccess`), detect the format and extract (section 5.1; OCR through the Tika pool when needed), chunk per section, embed in batches, then upsert points tagged with `source_version`. Finally, delete that `source_key`'s points from older versions (replace semantics).
+  - **OCR lane:** a work item that needs OCR moves to an `Ocr` lane with its own concurrency limit, so text documents are never queued behind slow OCR work. Permanent extraction failures (`Encrypted`, `Unsupported`, `Corrupt`, `TooLarge`) are recorded once and not retried.
   - Deletes: remove all points for the `source_key`.
   - Every step is idempotent.
 - **Failure isolation:**
@@ -611,6 +682,7 @@ sequenceDiagram
 | Embedding inference | Model-server replica | Gateway queue wait | No |
 | Retrieval | Qdrant node, shard and replica | p95 search latency, RAM/disk per node | Yes |
 | Ingestion processors | Replica | Queue depth and oldest-message age | No |
+| Extraction / OCR (Tika) | Replica | OCR lane depth, CPU, OCR seconds per page | No |
 | Change detector | Exactly 1 active (lease) | Not applicable | Watermark in PostgreSQL |
 | State | PostgreSQL primary + standby | Connections, I/O | Yes |
 | Ingestion queue | Table in PostgreSQL | Pending items, oldest item age | Yes (in PostgreSQL) |
@@ -623,6 +695,7 @@ sequenceDiagram
 - Prompt about 3,500 tokens: instruction ~200 + 3 chunks × ~650 tokens (500-word chunks) + trimmed history ~800 + tool schemas ~500. Answer about 300 tokens.
 - About 30% of turns call a SQL function, which adds a second model pass of about 3,700 prompt tokens.
 - Documents average about 10 chunks (about 4,500 words). Confirm from a sample in ST.3; the upper estimate is 25 chunks.
+- OCR (development-plan PA13, until ST.3 measures it): 30% of documents are scanned, at about 10 pages each; Tesseract needs about 1-3 s per page per core at 300 DPI.
 
 | Quantity | Estimate | Derivation |
 |---|---|---|
@@ -638,6 +711,8 @@ sequenceDiagram
 | Qdrant footprint | ≈ 6 GB vectors + ≈ 7 GB payload on disk, ≈ 1.5 GB RAM with int8 quantization (upper ≈ 15 + 16 GB disk, ≈ 4 GB RAM) | 768 × 4 bytes per vector; about 3.3 KB of text per chunk |
 | Daily changes | ≈ 2,000 documents, ≈ 20,000 chunks | 1%; about 1.4 documents/minute on average |
 | Full (re)index | 200,000 documents, ≈ 2 million chunks | Duration measured in ST.3; bounded by the legacy read cap and embedding throughput |
+| OCR pages, daily | ≈ 6,000 pages, ≈ 2-5 core-hours | 2,000 × 30% × 10 pages; 4-8 Tika cores |
+| OCR pages, initial load | ≈ 600,000 pages, ≈ 170-500 core-hours | 200,000 × 30% × 10; about 5-16 h on 32 cores. A full re-index (SR.3) reuses the cached extracted text (development-plan DF.17), so OCR does not run again |
 
 **Conclusions:**
 - **Inference is the only tier that needs significant hardware.** About 78,000 prefill tokens/s and about 200 concurrent sequences require a continuous-batching server on data-centre GPUs, across several replicas. Replica count = required throughput ÷ the per-replica throughput measured at p95 time-to-first-token ≤ 3 s (SV). Ollama on the development CPU (≈ 8 tokens/s) cannot serve this load.
@@ -670,6 +745,7 @@ Turns that call a SQL function add three steps: a tool-call generation pass (~0.
   - a reverse proxy with TLS, WebSockets and sticky sessions (for example Traefik or nginx);
   - 3 `rag-web` replicas (`deploy.replicas`; requires removing `container_name` and the host port mapping);
   - the ingestion worker as 1 detector + N processors;
+  - an Apache Tika pool (OCR and legacy formats, internal network only);
   - PostgreSQL;
   - single-node Qdrant;
   - the LLM gateway;
@@ -697,6 +773,7 @@ graph LR
         W3["rag-web 3"]
         Det1["ingestion detector x 1"]
         P1["ingestion processors x N"]
+        TkC["Tika x N (OCR)"]
         PGc[("PostgreSQL")]
         QDc[("Qdrant (single node)")]
         GWc["LLM gateway"]
@@ -724,6 +801,7 @@ graph LR
     P1 --> SQLP
     P1 --> GWc
     P1 --> QDc
+    P1 --> TkC
     GWc --> ChatSrv
     GWc --> EmbSrv
     W1 -.-> OT
@@ -740,7 +818,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 
 > Update this section as decisions are made or requirements change.
 >
-> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA11 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
+> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA15 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
 
 - [x] **Embedding model - POC assumption (PA6):** `nomic-embed-text` (768 dimensions), already used by both hosts. A later change goes through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
@@ -775,6 +853,12 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [ ] Confirm the interpretation of "3 s": p95 time to the **first streamed token** for document answers, and ≤ 5 s for turns that call a SQL function (section 9.6). **POC assumption PA1.**
 - [ ] Confirm the peak usage assumption of one question per user per minute (it sizes the inference tier). **POC assumption PA2.**
 - [ ] Which replica exactly: an AlwaysOn readable secondary or a reporting copy (restore, log shipping or replication)? What is its typical lag, and is a dedicated read-only login available on it? What maximum ingestion read load is allowed on the primary and the legacy web app, especially for the initial 200,000-document load? **POC assumption PA3.**
-- [ ] Average document length (pages or words) and the share of documents that are scanned images. Scanned PDFs have no text layer and would need OCR, which is not in scope today. **POC assumption PA4** (no OCR; such files are reported as failed).
+- [ ] Average document length (pages or words) and the share of documents that are scanned images. **Updated 2026-11-20:** OCR is now in scope (section 5.1); scanned pages are OCR'd instead of failed. **POC assumption PA13** (30% scanned, about 10 pages each) sizes the OCR pool until ST.3 measures it.
+- [ ] Which file formats actually exist in the BLOB and path columns (PDF, Word, Excel, CSV, images, `.doc`, PowerPoint, email `.msg`, archives)? Are mixed types stored in one column, and is a file-name or MIME-type column available as a detection hint? Needed for DF.2 and DF.12 and the `Extraction:Tika:AllowedTypes` list.
+- [ ] OCR languages: English only, or also Urdu, Arabic or others? **POC assumption PA12** (English). Other languages need a derived Tika image with extra Tesseract language packs.
+- [ ] Handwritten documents: is searchable handwriting required? Tesseract quality on handwriting is poor; **POC assumption PA13** treats it as best effort with a `LowQualityOcr` warning. A vision-model OCR engine is the later option.
+- [ ] Password-protected files: are there any, and is failing them with reason `Encrypted` acceptable? **POC assumption PA14** (yes; no password store).
+- [ ] Spreadsheets: expected rows per sheet, and whether users expect calculated answers (totals, averages) from them. **POC assumption PA14** (lookups only, sheets capped at 100,000 rows; aggregations via SQL functions).
+- [ ] OCR engine: Apache Tika 3.x `-full` sidecar for the POC (**POC assumption PA15**); confirm that running a Java sidecar on-premises is acceptable to operations, and review Tika 4.x after the POC.
 - [ ] Will clients other than the Blazor UI (Teams bot, other systems) need the chat API? If so, extract `LocalRag.Api` (section 9.4). **POC assumption PA5** (Blazor only).
 - [ ] GPU hardware for the inference tier (needed for development-plan ST.2, SL.3, SL.7, SX.2 and SV). **POC assumption PA7** (Ollama on CPU).

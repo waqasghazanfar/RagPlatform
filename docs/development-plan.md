@@ -17,6 +17,7 @@
 - **Platform modernization approved (2026-11-20); Stages 0 and 1 complete, Stages 2-4 pending**: (D1) upgrade to .NET 10 LTS (done), (D2) switch chat/embedding calls from the alpha Ollama connector to Semantic Kernel's GA OpenAI connector against Ollama's OpenAI-compatible `/v1` endpoint, (D3) standardize on `qwen3:8b` with thinking disabled and function calling enabled. See [Platform Modernization](#platform-modernization-approved-2026-11-20). Until Stage 3 of that plan lands, the configured chat model remains `mistral`; switching the model setting alone is unsafe (see the validation evidence there).
 - **No authentication or authorization yet**: `/admin` is open to anyone who can reach the web app, every chat user can retrieve every indexed chunk, and `docker-compose.yml` publishes the unauthenticated Qdrant (6333/6334) and Ollama (11434) ports on the host. The design is proposed in `solution-design.md` section 8; the plan is [Security - Authentication and Role-Based Access](#security---authentication-and-role-based-access---proposed). Do not load protected production content before stages H, AU and AC of that plan are complete.
 - **Single-node architecture**: chat history lives in the Blazor component, state is SQLite on a shared volume, and ingestion is one sequential loop that loads every changed BLOB at once (it fails above 2,100 changed rows and leaves stale chunks after deletes or shorter documents). The scale-out design is proposed in `solution-design.md` section 9; the plan is [Scalability](#scalability---proposed). Targets were decided on 2026-11-20: 1,000 concurrent users, 3 s, 200,000 documents, 1% daily change; Docker first, then Kubernetes; PostgreSQL. Its Stage SC fixes the defects that already affect today's data size.
+- **Document format coverage is incomplete:** ingestion handles only text-layer PDFs (PdfPig), `.docx` body paragraphs (OpenXml) and HTML. Scanned/image-only PDF pages produce empty text silently; Word tables, headers, footers, footnotes and text boxes are dropped; `.doc`, Excel (`.xlsx`/`.xls`), CSV/TSV, plain text and image files are not supported; and the parser is chosen from the mapping's fixed `ContentKind`, not from the file content. Citations carry no page or sheet. The plan is [Document Format Coverage (DF)](#document-format-coverage-df---proposed); the design is `solution-design.md` section 5.1.
 - **File-path ingestion is not implemented:** the existing URL pipeline expects full URLs and uses the HTML parser. The required base URL + SQL file path workflow for authenticated PDF/Word downloads is a pending follow-up; see the section after Phase 8.
 - Solution `RagPlatform.sln` exists with 10 projects scaffolded:
   `LocalRag.Shared`, `LocalRag.Web` (default Blazor Server template, not yet customized), `LocalRag.Orchestration`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`, `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.Ingestion.Worker`, `LocalRag.SyncState`.
@@ -40,7 +41,7 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | PA1 | "3 s" means p95 time to the first streamed token for document answers, and ≤ 5 s for turns that call a SQL function. | SW.2, SV.1 | The production load test (SV.1). |
 | PA2 | Peak load is one question per user per minute (about 17 turns/s for 1,000 users). | ST.2, SL.3, SX.3 | Ordering inference hardware. |
 | PA3 | The SQL replica is a readable copy reachable with a `SELECT`-only login, and its lag is acceptable for chat lookups. Ingestion reads stay on the primary, capped by `Ingestion:SnapshotRowsPerMinute`, the processor count and `MaxConcurrencyPerSource`. | SC.9, SI.3, SI.4 | Pointing the system at production SQL Server. |
-| PA4 | Documents average about 10 chunks. PDFs without a text layer (scanned) are recorded as failed with reason `NoTextLayer` and reported; no OCR. | ST.3, SC.4 | The initial full load. |
+| PA4 | Documents average about 10 chunks. **Superseded in part (DF, 2026-11-20):** OCR is now in scope. Pages without a usable text layer are OCR'd (DF.4) instead of failed with `NoTextLayer`. Every file ends either indexed or recorded as failed with a precise reason (DF.1). | ST.3, SC.4, DF | The initial full load. |
 | PA5 | The Blazor UI is the only client; no separate `LocalRag.Api`. | SW | - |
 | PA6 | The embedding model is `nomic-embed-text` (768 dimensions), already used by both hosts. A later change goes through the alias re-index (SR.3). | C.5, SL.1, SR | - |
 | PA7 | Development and POC inference run on Ollama (CPU) with `qwen3:8b`. The GPU serving tier (ST.2, SL.3, SL.7, SX.2, SV) is designed but cannot be exercised until GPU hardware is available. | Stage 3, SL | Ordering inference hardware. |
@@ -48,6 +49,10 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | PA9 | POC document ACLs use `AclMode=Fixed` per mapping (AC.4) until the legacy permission model is known; the `Column` and `Lookup` modes follow. Default deny still applies. | AC | Loading protected content. |
 | PA10 | The SQL plugin keeps the placeholder `Orders` functions, tested through a fake repository, until the real schema is supplied (M.5c). | Stage 3, SQ | Production SQL use. |
 | PA11 | The LLM gateway (SL.2) is the open-source LiteLLM proxy (OpenAI-compatible, no application code). A YARP-based service is considered only if LiteLLM fails a requirement. | SL.2 | Phase 1 deployment. |
+| PA12 | OCR language is English (`eng`) only. Other languages (for example Urdu `urd` or Arabic `ara`) need a custom Tika image built with extra Tesseract language packs plus the `Extraction:Ocr:Languages` setting; no code change. | DF.4, DF.8 | The initial full load. |
+| PA13 | For OCR sizing until ST.3 measures it: 30% of documents are scanned, and scanned documents average 10 pages. Handwriting is best effort only (indexed with a `LowQualityOcr` warning, not guaranteed to be searchable). | DF capacity, SI.4, SX.3 | The initial full load. |
+| PA14 | Spreadsheets and CSV files are indexed as text for lookup questions ("what is the value of X for Y"). Sheets larger than `Extraction:MaxRowsPerSheet` (default 100,000) index the first rows and record a `Truncated` warning. Totals, averages and other aggregations are answered by SQL functions, not by RAG. Password-protected or encrypted files fail with reason `Encrypted`; there is no password store. | DF.3, DF.6, DF.7 | The initial full load. |
+| PA15 | The OCR and legacy-format engine is an Apache Tika server sidecar from the 3.x maintenance line, using the `-full` image that includes Tesseract (DF-D2). Tika 4.x is evaluated after the POC. | DF.0, DF.10, DF.13 | Production rollout. |
 
 ### Stage readiness
 
@@ -82,6 +87,11 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | SX | Partly ready | SW, SI, SO, SL.2 | SX.2 needs GPU hosts. Until then, SX runs on one host with Ollama as the model server behind the gateway. |
 | SV | **Blocked** | SX | GPU serving (PA7). |
 | SD | Phase 2 | SV phase 1 | An on-premises Kubernetes cluster. |
+| DF.0 (Tika spike) | Ready | Stage 1 | None for the spike (self-made fixtures are enough). A few real samples (a scanned PDF, an Excel file, a CSV) improve the findings. |
+| DF.1-DF.10, DF.13-DF.16 | Ready with PA12-PA15 | DF.0 | - |
+| DF.11-DF.12 | Ready | DF.1 and SC.1-SC.3 (both change the chunk payload and the pipeline) | Failure persistence needs SC.4; until then failures are logged and counted in the cycle summary. |
+| DF OCR capacity sizing | **Blocked** | ST.3 | The representative document sample (real scanned share and OCR seconds per page; PA13 until then). |
+| DF.17 (extracted-text cache) | Ready | SS and DF.1 | - |
 | Follow-up: web-served files | **Blocked** | AC | The legacy base URL, path format and service authentication. |
 | Phase 9 | Optional | Stage 2 | Data-residency approval. |
 
@@ -109,6 +119,11 @@ flowchart LR
     SI --> SX
     SO --> SX
     SL1 --> SX
+    S1 --> DF0["DF.0<br/>Tika spike"]
+    DF0 --> DF["DF format coverage<br/>(OCR, Word, Excel, CSV)"]
+    SC --> DF
+    DF -.-> SI
+    DF --> SX
 ```
 
 1. Modernization Stage 0 -> Stage 1 (Gate 1) -> Stage 2 (Gate 2) -> Stage 3 (Gate 3) -> Stage 4. Security H can be merged at any point.
@@ -117,7 +132,8 @@ flowchart LR
 4. SW.1-SW.3, SI, and SL.1-SL.2 (after Stage 2); then SW.4-SW.5.
 5. AU (PA8), then AC with `Fixed` ACLs (PA9).
 6. SX on a single host, with Ollama as the model server behind the gateway.
-7. Blocked items start as their inputs arrive (see the table above).
+7. Document format coverage: the DF.0 spike can run any time after Stage 1. DF.1-DF.10 follow, in parallel with item 2. DF.11-DF.12 start after SC.1-SC.3 because both change the chunk payload and the ingestion pipeline. DF must be complete before the initial full load; the SI OCR lane (dashed edge) applies once both exist.
+8. Blocked items start as their inputs arrive (see the table above).
 
 ---
 
@@ -259,6 +275,8 @@ Rather than fully building each project in isolation, the plan below builds a **
 **Status**: IMPLEMENTED (steps 6.1-6.9) - `IDocumentParser` (PdfPig/OpenXml/HtmlAgilityPack), `TextChunker`, SQL BLOB + Change-Tracking queries (`CHANGETABLE`), EF Core SQLite sync state, and the Blob/URL pipelines + `IIngestionRunner.RunOnceAsync()` are done; parsing + chunking unit tests pass (8 tests). The pipelines are wired but not yet run against a real SQL Server 2012 / URL fixtures in this environment (those arrive with the user's actual data); the chunk -> embed -> upsert path is already covered by the Phase 1-3 vector-store/embedding integration tests. This historical URL pipeline expects full URLs and parses HTML; it does not fulfill the new SQL file-path requirement below.
 
 **Exit criteria**: Running the ingestion worker once against real (or representative test) SQL data populates Qdrant with real chunks, and the chat UI can answer questions about that real content with correct citations.
+
+**Known gaps (2026-11-20):** Phase 6 covers text-layer PDFs, the `.docx` body and HTML only, and picks the parser from the mapping's `ContentKind`. Scanned PDFs, Word tables and headers, `.doc`, Excel, CSV and images are added by [Document Format Coverage (DF)](#document-format-coverage-df---proposed).
 
 ---
 
@@ -652,7 +670,7 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 |---|---|---|
 | ST.1 | Decision - **DONE (2026-11-20)** | Targets agreed (see Decisions above). Still to confirm: the "3 s = first token" interpretation, one question per user per minute at peak, the replica type and lag, the maximum ingestion read load on the primary and the legacy web app, the availability target, and RPO/RTO for PostgreSQL and the index. |
 | ST.2 | Serving capacity | Benchmark the chosen production chat server and model on one GPU replica with the section 9.6 profile (3,500 prompt / 300 answer tokens, shared prefix). Find the highest concurrency that keeps p95 time to first token ≤ 2 s at the model server, leaving 1 s for the rest of the budget. The chat replica count is about 17 turns/s divided by that measured rate, plus one replica of headroom. Do the same for embeddings. Harness: a load generator against the OpenAI-compatible endpoint, plus one that calls `IChatOrchestrator` directly; Blazor Server circuits are hard to load-test at protocol level, so use a small Playwright scenario for the UI path only. |
-| ST.3 | Ingestion baseline | On a representative sample of about 1,000 documents, measure chunks per document (validates the 2-5 million chunk estimate), documents/minute per processor, peak memory per document, the share of scanned PDFs without a text layer, and embedding throughput. Use these to estimate the full 200,000-document load. |
+| ST.3 | Ingestion baseline | On a representative sample of about 1,000 documents, measure chunks per document (validates the 2-5 million chunk estimate), documents/minute per processor, peak memory per document, and embedding throughput. For format coverage (DF), also measure the format mix (PDF, Word, Excel, CSV and others), the share of scanned PDFs and pages, pages per scanned document, OCR seconds per page per core, the share of encrypted, corrupt or unsupported files, the languages present, and rows per spreadsheet. Use these to estimate the full 200,000-document load, replace PA13, and size the Tika replicas (DF capacity). |
 
 ### Stage SC - Scale-blocking defects (no new infrastructure)
 
@@ -708,10 +726,10 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 | SI.1 | Work queue | Define `IIngestionQueue` (enqueue, claim, complete, retry, dead-letter) over an `IngestionWorkItem` table with columns: id, mapping id, source key, version, operation, status, attempts, `NotBefore`, `ClaimedUntil`, last error, timestamps. Claim with `UPDATE ... WHERE id IN (SELECT id ... WHERE status = 'Pending' AND NotBefore <= now() ORDER BY id LIMIT @n FOR UPDATE SKIP LOCKED) RETURNING ...`. Claims expire after `ClaimedUntil`, so a crashed processor's items become claimable again. **Coalesce bursts:** when a pending item already exists for the same source key, update its version instead of inserting another. A broker implementation (for example RabbitMQ) remains possible behind the interface if volumes grow by orders of magnitude. |
 | SI.2 | Worker roles (A6) | One image with `Ingestion:Role` = `Detector`, `Processor` or `All`. `All` runs both roles in one process for development, so no new project is needed. |
 | SI.3 | Detector | A single active instance enforced with a PostgreSQL advisory lock (`pg_try_advisory_lock`, released automatically if the connection drops). Runs the change-tracking paging and snapshot logic (SC.1, SC.2) against the **primary** and the URL/file-path due checks (SC.6). Inserts work items **in the same transaction as the watermark update**, so no outbox or relay is needed. Throttle the snapshot used for the initial 200,000-document load (`Ingestion:SnapshotRowsPerMinute`) and schedule it off-hours. |
-| SI.4 | Processor | Claims work items in small batches. Processing is idempotent (SC.3 replace semantics), reads BLOBs from the primary by key, and updates the per-document status (SC.4). Failures set `NotBefore` with exponential backoff; after `MaxDocumentAttempts` the item is marked `DeadLettered`. The processor replica count, claim batch size and `MaxConcurrencyPerSource` cap the load on SQL Server 2012 and the legacy web app. |
+| SI.4 | Processor | Claims work items in small batches. Processing is idempotent (SC.3 replace semantics), reads BLOBs from the primary by key, and updates the per-document status (SC.4). Failures set `NotBefore` with exponential backoff; after `MaxDocumentAttempts` the item is marked `DeadLettered`. **Permanent** extraction failures (`Encrypted`, `Unsupported`, `TooLarge`, `Corrupt`; see DF.1) are recorded once and never retried; transient ones (`Timeout`, `EngineUnavailable`) are retried. The processor replica count, claim batch size and `MaxConcurrencyPerSource` cap the load on SQL Server 2012 and the legacy web app. **OCR lane (with DF):** `IngestionWorkItem.Lane` (`Fast` or `Ocr`). An item moves to the `Ocr` lane when extraction finds pages that need OCR, and `Ocr` items are claimed under a separate `Extraction:Ocr:MaxConcurrency` limit, so text documents are never queued behind OCR work. |
 | SI.5 | Admin commands | Pending commands become work items. "Re-ingest source" triggers a detector snapshot of that mapping. "Reset" uses the alias rebuild (SR.3) instead of deleting the live collection. The SQLite `PendingCommand` polling is retired. |
 | SI.6 | Admin UI | Ingestion dashboard: pending count and oldest-item age, documents per status, and the dead-letter list with retry and purge. |
-| SI.7 | Docker Compose | No new service (the queue is in PostgreSQL). Split the worker into `rag-ingestion-detector` (1) and `rag-ingestion-processor` (`deploy.replicas` N). |
+| SI.7 | Docker Compose | No new service for the queue (it is in PostgreSQL). Split the worker into `rag-ingestion-detector` (1) and `rag-ingestion-processor` (`deploy.replicas` N). The `tika` service (DF.13) gets `deploy.replicas` sized from the DF capacity estimate; Compose's internal DNS spreads requests across them. |
 | SI.8 | Tests | Testcontainers PostgreSQL. Two processors never claim the same item; an item claimed by a crashed processor is reclaimed after the visibility timeout; reprocessing produces no duplicate points; dead-lettering happens after N attempts; bursts coalesce; detector failover through the lock; a crash cannot separate the work items from the watermark. |
 
 ### Stage SR - Retrieval scale and quality
@@ -791,12 +809,130 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 |---|---|
 | Configuration and SQL | Add a base URL to the source configuration and admin UI; map the table, row key and file-path column. Define validation and migration/compatibility for existing full-URL mappings rather than silently changing their meaning. |
 | Fetching and security | Resolve paths under the allowed HTTP(S) base and path prefix; reject absolute URLs, traversal and disallowed redirects. Use the legacy application's supported non-interactive service authentication, protect secrets, bound request size and duration, and explicitly report authentication, login-page, download and unsupported-type failures. |
-| Parsing and indexing | Select the correct PDF or Word parser for downloaded bytes, then chunk, embed and update Qdrant with source identity and citation metadata. Do not treat files or login pages as HTML documents. |
+| Parsing and indexing | Reuse the DF extraction pipeline (DF.2 content detection, then the matching extractor, including OCR), then chunk, embed and update Qdrant with source identity and citation metadata. Do not treat files or login pages as HTML documents: an HTML response for a file path is a login or error page and is reported as such. |
 | Synchronization | Detect SQL path changes and independently recheck file content using validators or hashes. Reconcile deleted/moved sources and stale chunks; only advance state after successful vector updates. |
 | Authorization | Reuse the ACL model from [Security Stage AC](#security---authentication-and-role-based-access---proposed): resolve each file's ACL from the legacy permission model at ingestion, default deny, and keep ACLs in sync. A privileged worker must not make restricted files visible to every chat user. |
 | Verification | Add tests for URL resolution and rejection, authentication and login failures, PDF/Word parsing, unchanged/changed files, path changes/deletions, stale chunks, and permission enforcement. Verify an end-to-end run against a representative authenticated legacy endpoint and SQL mapping. |
 
 **Exit criteria**: An admin can configure a base URL and SQL file-path mapping, and the worker can securely fetch, parse and index a representative protected PDF and Word file. Repeated runs and changes produce correct vectors and authorized, resolvable citations without indexing a login page.
+
+---
+
+## Document Format Coverage (DF) - PROPOSED
+
+**Requested 2026-11-20:** the system must ingest any document, whether a text PDF, an image-based (scanned) PDF, a Word document, an Excel file or a CSV file. This section is the plan; the design and the routing diagram are in `solution-design.md` section 5.1. **Planning only; no code yet.**
+
+**Goal:** every file that reaches ingestion ends in one of two states:
+- **Indexed:** text extracted (natively or by OCR), chunked with a page, sheet or row locator, embedded and searchable.
+- **Failed with a precise reason:** visible to admins, and retried only when the reason is transient.
+
+Nothing is dropped silently, and empty extraction is never treated as success.
+
+**What "any document" cannot mean (stated honestly):**
+- Files encrypted with an open password cannot be read without the password.
+- Truly corrupt files cannot be read.
+- Handwriting and very poor scans produce low-quality OCR text.
+
+These cases are failed or flagged with a reason, not hidden.
+
+### Coverage matrix
+
+| Input | Detected by (content, not file name) | Extractor | Citation locator | Typical failure reasons |
+|---|---|---|---|---|
+| PDF with a text layer | `%PDF-` | PdfPig, page by page | Page | `Encrypted`, `Corrupt`, `TooLarge` |
+| Scanned (image-only) PDF | `%PDF-` plus the per-page text-layer check (DF.4) | Tika with Tesseract OCR | Page, marked "(OCR)" | `OcrFailed`, `Timeout`; `LowQualityOcr` warning |
+| Mixed PDF (some pages scanned) | As above | PdfPig for good pages, OCR for weak pages, merged by page number | Page | As above |
+| Word `.docx` / `.docm` | ZIP containing `word/document.xml` | OpenXml: body, tables, headers, footers, footnotes, endnotes, text boxes; OCR of embedded images when the text is sparse | Nearest heading | `Encrypted`, `Corrupt` |
+| Word 97-2003 `.doc` | OLE2 signature, then Tika `/detect` | Tika | None (whole document) | `Encrypted`, `Corrupt` |
+| Excel `.xlsx` / `.xlsm` / `.xlsb` | ZIP containing `xl/workbook.*` | ExcelDataReader | Sheet and row range | `Encrypted`; `Truncated` warning |
+| Excel 97-2003 `.xls` | OLE2 signature, then Tika `/detect` | ExcelDataReader | Sheet and row range | `Encrypted`, `Corrupt` |
+| CSV / TSV | Decodable text with a consistent delimiter, or a file-name/MIME hint | CsvHelper | Row range | `Corrupt`; `Truncated` warning |
+| Plain text | Decodable text | Direct | None | - |
+| Images (JPEG, PNG, TIFF incl. multi-page, BMP) | Magic bytes | Tika with Tesseract OCR | Page (TIFF frame) | `OcrFailed`, `Timeout` |
+| HTML | Existing URL path, markup sniffing | HtmlAgilityPack (existing) | None | - |
+| RTF, ODT, PPTX and other Tika-supported types | `{\rtf`, ODF `mimetype` entry, ZIP containing `ppt/` | Tika (best effort; allow-list `Extraction:Tika:AllowedTypes`) | Slide for PPTX where Tika exposes it | `Unsupported` if not on the allow-list |
+| Archives (ZIP, RAR, 7z), executables, media, unknown | Signature, or nothing matched | None | - | `Unsupported` |
+
+### Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| DF-D1 | Born-digital formats (text PDF, DOCX, XLSX/XLS, CSV, TXT) are extracted **in-process** with managed .NET libraries. | Fast, no network hop, no native dependencies, and the page/sheet/row structure stays under our control. |
+| DF-D2 | OCR, images and legacy formats (`.doc`, RTF, ODT, PPTX) go to an **Apache Tika server sidecar** (`apache/tika:<3.x>-full`, Apache-2.0, includes Tesseract) over HTTP. | One proven, maintained engine for OCR and hundreds of formats. A native crash or out-of-memory error happens in the sidecar, not in the worker. It is stateless and scales by replicas (Compose now, a Kubernetes HPA later). |
+| DF-D3 | Detect the format from the **content** (magic bytes and ZIP/OLE2 inspection). The mapping's `ContentKind`, file name and MIME type are hints only; a mismatch is logged. | One mapping column often holds mixed file types, and file names and MIME types in legacy data are unreliable. |
+| DF-D4 | Extractors return a **structured** `ExtractedDocument` (sections with page, sheet, row and heading locators, plus the extraction method and warnings) instead of one flat string. | Page and sheet citations, per-page OCR merging and reporting all need the structure. |
+| DF-D5 | Empty or near-empty extraction is a **failure with a reason**, never a success. | Today a scanned PDF is silently "ingested" with zero chunks. |
+| DF-D6 | PDF OCR is **per page**: native text is kept for pages with a good text layer, and only weak pages are OCR'd. | Mixed PDFs are common, and OCR is 100-1,000 times slower than native extraction. |
+| DF-D7 | Spreadsheet rows become text lines of the form `Header: value; Header: value`, chunked in row groups with the header row repeated in every chunk. | Each chunk is self-describing for retrieval. Aggregations stay with SQL functions (PA14). |
+
+**Alternatives considered and rejected:**
+
+| Alternative | Why not |
+|---|---|
+| In-process OCR (PDFtoImage/PDFium + a Tesseract .NET wrapper) | Native libraries in the worker image; a native crash kills the worker; per-platform binaries; we would maintain rendering, DPI and rotation handling ourselves. |
+| OCRmyPDF sidecar | PDF only (no images, `.doc` or other formats), so a second sidecar would still be needed. |
+| Vision LLM OCR (for example `qwen2.5-vl`) | Needs GPU capacity that competes with chat (PA7), is slower per page, and can hallucinate text. Kept as an optional later engine behind `IOcrEngine` (DF.10) for hard scans. |
+| Cloud OCR (Azure Document Intelligence, AWS Textract) | Data leaves the premises; requires the Phase 9 data-residency approval. Possible later behind `IOcrEngine`. |
+| Tika for every format | Loses control of the page/sheet/row structure for the common formats and adds a network hop to every document. |
+| `UTF.Unknown` for encoding detection | Needs a licensing review; BOM detection plus strict UTF-8 validation plus a configured fallback encoding covers the expected inputs. |
+
+### Steps
+
+| Step | Area | Task |
+|---|---|---|
+| DF.0 | Spike: Tika (time-boxed, 1-2 days) | Run the pinned Tika 3.x `-full` image locally and record the findings in this section. Verify: (a) the latest 3.x tag includes the fixes for the 2025 PDF/XFA XXE advisories (CVE-2025-54988 and CVE-2025-66516); (b) the exact request headers for OCR strategy, OCR language and per-request timeout; (c) that `PUT /tika` with `Accept: text/html` returns one `<div class="page">` per PDF page with the OCR text inside the right page; (d) whether single PDF pages can be sent (copied with PdfPig's `PdfDocumentBuilder`) instead of the whole file; (e) the rotation and deskew options, and whether the image includes their tools; (f) `/detect/stream` results for `.doc`, `.xls`, encrypted OOXML and RTF; (g) whether the image runs as non-root, how to set the JVM heap, and the server task-timeout and child-process (fork) settings; (h) OCR seconds per page at 300 DPI on the dev machine, and word accuracy on a clean scan. **Exit:** findings recorded; DF.4, DF.8, DF.10 and DF.13 updated with the verified header names and settings. |
+| DF.1 | Extraction contract (`LocalRag.Documents.Parsing`) | Replace `IDocumentParser.ExtractTextAsync(byte[]) -> string` with `IDocumentExtractor.ExtractAsync(Stream content, ExtractionHints hints, CancellationToken)` returning `ExtractedDocument`: `Format` (detected); `Sections` (`Text`, `PageNumber?`, `SheetName?`, `RowStart?`, `RowEnd?`, `Heading?`); `Method` (`Native`, `Ocr`, `Mixed`, `Fallback`); `Warnings` (`LowQualityOcr`, `Truncated`, `FormatMismatch`, `EmbeddedImagesSkipped`); and statistics (pages, OCR pages, rows, characters). Failures throw `DocumentExtractionException` with an `ExtractionFailureReason` (`Encrypted`, `Corrupt`, `Unsupported`, `TooLarge`, `Timeout`, `NoExtractableText`, `OcrFailed`, `EngineUnavailable`), each flagged **permanent** or **transient** for the SC.4/SI.4 retry decision. `ExtractionHints` carries the mapping `ContentKind`, file name and MIME type when known. A `DocumentExtractionService` runs detect -> limits -> extractor -> quality check and is the only entry point the pipelines call. The HTML parser is wrapped to the same contract. |
+| DF.2 | Format detection | `IFormatDetector` reads the first bytes:<br>- `%PDF-` -> PDF.<br>- `PK\x03\x04` -> open as ZIP and inspect part names: `word/document.xml` -> DOCX; `xl/workbook.xml` or `xl/workbook.bin` -> XLSX/XLSB; `ppt/` -> PPTX; a `mimetype` entry -> ODF; anything else -> unsupported archive.<br>- OLE2 `D0 CF 11 E0 A1 B1 1A E1` -> Tika `/detect` to tell `.doc`, `.xls`, `.msg` and encrypted OOXML apart (encrypted OOXML is stored as OLE2).<br>- `{\rtf` -> RTF; JPEG, PNG, TIFF and BMP signatures -> image; markup -> HTML.<br>- Otherwise try to decode as text (DF.7) -> CSV, TSV or plain text; else `Unsupported`.<br>Hints only break ties (for example CSV versus plain text). Log `FormatMismatch` when a hint disagrees with the content. |
+| DF.3 | Limits and safety | Configurable under `Extraction:*`: `MaxFileBytes` (default 100 MB), `MaxPages` (2,000), `MaxRowsPerSheet` (100,000), `MaxCellsPerWorkbook` (5,000,000), `MaxExtractedChars` (20,000,000), `DocumentTimeout` (10 minutes) and `OcrPageTimeout` (60 s). Before opening any ZIP-based file, check the entry count, total uncompressed size and compression ratio (zip-bomb guard). Spool content above a size threshold to a temporary file instead of holding it in memory twice. Encrypted PDFs (PdfPig reports encryption) and encrypted OOXML fail with `Encrypted`; there is no password store (PA14). Never execute macros or follow external links; OpenXml and ExcelDataReader only read. |
+| DF.4 | PDF: text, scanned and mixed | Extract page by page with PdfPig. A page is **weak** when its text is shorter than `Extraction:Pdf:MinCharsPerPage` (default 30) **or** its garbage ratio (replacement and non-printable characters, typically from fonts without a Unicode mapping) exceeds `Extraction:Pdf:MaxGarbageRatio` (default 0.3). With no weak pages, finish natively. Otherwise send the weak pages (or the whole file, per DF.0) to Tika with the page-OCR strategy, language `Extraction:Ocr:Languages` (default `eng`, PA12), 300 DPI and rotation correction if available, then merge by page number: native text for good pages, OCR text for weak pages. `Method` is `Ocr` when every page was OCR'd and `Mixed` when some were. Flag `LowQualityOcr` when the OCR output has a low dictionary-word ratio (a simple, configurable heuristic). Fail with `NoExtractableText` only when no page yields usable text after OCR. |
+| DF.5 | Word | `.docx`/`.docm`: extend the OpenXml extractor to read, in document order, body paragraphs **and tables** (one line per row, cells separated by ` \| `), headers, footers, footnotes, endnotes, text boxes and, optionally, comments (off by default). Track the current heading (styles `Title` and `Heading1`-`Heading9`) as the section `Heading`. When the text is sparse, send the embedded images to Tika for OCR and append their text (`Extraction:Word:OcrEmbeddedImages` = `WhenTextSparse` (default), `Always` or `Never`). Fix the existing CS8602 warning in `WordDocumentParser.cs` and remove the `TreatWarningsAsErrors=false` opt-out from `LocalRag.Documents.Parsing.csproj`. `.doc` goes to Tika (DF.9). |
+| DF.6 | Excel | Add `ExcelDataReader` 3.9.0 (MIT) for `.xlsx`, `.xlsm`, `.xlsb` and `.xls`. Register `CodePagesEncodingProvider.Instance` once at startup (required for `.xls`; in-box in .NET 10, no extra package). Read cached formula values; never evaluate formulas. The header row is the first non-empty row (`Extraction:Excel:HeaderRow` = `Auto`, `FirstRow` or `None`); missing or duplicate headers become `Column A`, `Column B`, and so on. Skip hidden sheets unless `Extraction:Excel:IncludeHiddenSheets` is true. Repeat merged-cell values across the merged range. Format dates and numbers with the invariant culture, using the cell's number format where available. Each sheet becomes row-group sections (DF.11) with `SheetName`, `RowStart` and `RowEnd`. Stop at `MaxRowsPerSheet` with a `Truncated` warning (PA14). Charts and images are ignored. |
+| DF.7 | CSV, TSV and plain text | Encoding: honour a BOM (UTF-8, UTF-16 LE/BE); otherwise validate strictly as UTF-8; otherwise decode with `Extraction:Text:FallbackEncoding` (default `windows-1252`). CSV/TSV via `CsvHelper` 34.1.0 with delimiter detection (comma, semicolon, tab, pipe), quoted fields with embedded newlines, and the header and row-group rules from DF.6. CSV versus plain text is decided by a consistent column count over the first rows, or by the hint. Plain text is used as is. Fail with `Corrupt` when the text cannot be decoded and with `NoExtractableText` when it is empty. |
+| DF.8 | Image files | JPEG, PNG, TIFF (each frame of a multi-page TIFF is a page) and BMP go to Tika OCR with the same language and timeout settings. Images below `Extraction:Ocr:MinImagePixels` (default 100,000; logos and icons) are skipped with a warning. |
+| DF.9 | Legacy and other formats | Types on `Extraction:Tika:AllowedTypes` (default `.doc`, `.rtf`, `.odt`, `.ods`, `.ppt`, `.pptx`) go to Tika text extraction (`Method` = `Fallback`). Everything else fails with `Unsupported`, recording the detected MIME type so admins can see which formats exist in the data. |
+| DF.10 | Tika client and OCR abstraction | A typed `HttpClient` (`TikaClient`) for `Extraction:Tika:Endpoint` (default `http://tika:9998`) with the DF.3 per-request timeout, the standard resilience handler shared with SO.3 (retry only connection failures and 503, never a timed-out OCR request) and a circuit breaker. When Tika is down the result is `EngineUnavailable` (transient), and native formats keep working. An `IOcrEngine` interface (Tika first) leaves room for a vision-model engine later. A `SemaphoreSlim` caps in-flight OCR requests per worker at `Extraction:Ocr:MaxConcurrency` until the SI OCR lane takes over. Add a Tika check to the worker health endpoint (SO.2). |
+| DF.11 | Chunking, payload and citations | Chunk **per section**, so a chunk never spans two pages or two sheets; `TextChunker` keeps its size and overlap settings. Spreadsheet and CSV sections split into row groups that fit the chunk size, with the header row repeated at the top of each chunk. New Qdrant payload fields (additive; existing points need no re-index): `page`, `sheet`, `row_start`, `row_end`, `format`, `extraction_method`. `Position` stays the chunk index within the document. `IngestionLabeling` appends a locator to the citation label (`..., page 4` or `..., sheet 'Q1', rows 2-41`) plus ` (OCR)` when the chunk text came from OCR. The chat citation rendering is unchanged (it shows the label). Coordinate with SC.3, which adds `source_version` to the same payload. |
+| DF.12 | Ingestion and admin integration | Add `IngestionContentKind.FileBlob` ("Any file (auto-detect)"). `PdfBlob` and `WordBlob` keep working but become hints, so existing mappings also gain scanned-PDF and mixed-type support. Add optional mapping columns `FileNameColumn` and `MimeTypeColumn`, used as detection hints and as a `{FileName}` label placeholder; the SQL repository selects them when configured. `BlobIngestionPipeline` and `UrlIngestionPipeline` call `DocumentExtractionService` instead of `DocumentParserResolver`; the URL pipeline passes the response `Content-Type` as a hint, so a downloaded PDF is no longer parsed as HTML. Failures: until SC.4 exists, log one structured warning per document (key, detected format, reason) and add per-reason counts to the cycle summary; after SC.4, persist the reason and warnings in the document status table. Admin page: the new content kind and hint columns, plus an **extraction report** per mapping (counts by format, method and outcome; failed documents with reasons; retry for transient failures). |
+| DF.13 | Docker and CI | Compose: a `tika` service pinned to the exact 3.x `-full` tag from DF.0, on the internal network only (**no host port**, consistent with H.1), with a memory limit, a JVM heap below that limit, a health check, `restart: unless-stopped` and no outbound internet access. `rag-ingestion` depends on it (`service_healthy`) and gets `Extraction__Tika__Endpoint=http://tika:9998`. The worker image is unchanged (all new .NET packages are managed). CI: add a `tika` service to the manual integration job. Phase 2: a Tika Deployment with an HPA on CPU (SD.2) and a network policy that admits only the worker (SD.4). Non-English OCR (PA12): document building a derived image with extra Tesseract language packs. |
+| DF.14 | Observability | Metrics (with SO.1): `ingestion_extraction_total{format,method,outcome,reason}`, `ingestion_ocr_pages_total`, `ingestion_ocr_seconds` (per-page histogram), `ingestion_extraction_seconds{format}` and `ingestion_tika_requests_total{status}`. Logs: one structured line per document with the detected format, method, pages, OCR pages, rows, characters, chunk count, warnings and duration. Never log extracted document text. |
+| DF.15 | Tests and fixture corpus | Self-made fixtures only (no customer data in the repository), under `tests/LocalRag.Documents.Parsing.Tests/Fixtures`: text PDF; scanned (image-only) PDF; mixed PDF; rotated scan; PDF with a font lacking a Unicode mapping; encrypted PDF; corrupt PDF; DOCX with tables, headers, footers, footnotes and text boxes; DOCX containing only an image of text; `.doc`; encrypted DOCX; multi-sheet XLSX with formulas, merged cells, a hidden sheet, dates and an empty sheet; `.xls`; `.xlsb`; CSVs with comma and semicolon delimiters, quoted newlines, a UTF-8 BOM and windows-1252 text; TSV; plain text; PNG and multi-page TIFF scans; an empty file; a zip bomb; an oversized file; an unknown binary.<br>**Unit tests** (no Tika): detection of every fixture, native extractors, limits, chunk locators and labels, failure reasons.<br>**Integration tests** (`[SkippableFact]` with `IntegrationGuard`, Tika container): OCR of scanned and mixed PDFs and images, `.doc`, embedded-image OCR, and Tika down -> `EngineUnavailable`.<br>**End-to-end:** a SQL mapping with mixed BLOB types produces searchable chunks, and chat answers cite the page or sheet. |
+| DF.16 | Documentation | After implementation: `solution-design.md` sections 5.1, 6.1 and 7 from PROPOSED to implemented; `project-guidelines.md` sections 2 and 4; this section's status; and the runbook (SX.6) with Tika operations and how to add OCR languages. |
+| DF.17 | Extracted-text cache (after SS) | Store each document's `ExtractedDocument` (compressed JSON) keyed by the SHA-256 of the file content and the extractor version, in PostgreSQL or on a volume. Re-chunking, an embedding-model change or a full re-index through the alias (SR.3) then reuses the text instead of running OCR again (about 600,000 pages for the corpus under PA13). Entries are deleted with their source and expire when the extractor version changes. Treat the cache as sensitive as the documents themselves (same access rules and backups). |
+
+### OCR capacity (estimate; replaced by ST.3 measurements)
+
+Tesseract needs roughly 1-3 s per page per CPU core at 300 DPI. With PA13 (30% scanned, 10 pages each):
+
+| Load | Documents | OCR pages | Core-hours | Wall time |
+|---|---|---|---|---|
+| Daily change (1% of 200,000) | 2,000 | about 6,000 | about 2-5 | Spread across the day; 4-8 Tika cores keep within the 1-hour freshness target. |
+| Initial full load | 200,000 | about 600,000 | about 170-500 | About 5-16 h on 32 cores, or 11-31 h on 16 cores. The initial load is also throttled by the SQL read caps (SI.3). |
+
+Tika is stateless, so capacity is added with replicas (`deploy.replicas` in Compose, an HPA in Kubernetes). The SI OCR lane keeps text documents flowing while OCR runs.
+
+### Gate DF (exit criteria)
+
+- 100% of the DF.15 fixture corpus ends either indexed or failed with the expected reason; no fixture yields zero chunks with a success status.
+- At least 95% word accuracy on clean 300-DPI English scans; mixed PDFs keep native text for their text pages.
+- Answers about spreadsheet and CSV content cite the sheet and row range; answers about PDFs cite the page.
+- Existing `PdfBlob`/`WordBlob` mappings keep working without configuration changes, and existing unit tests pass.
+- With Tika stopped, native formats still ingest, and OCR documents report `EngineUnavailable` and are retried.
+- The extraction report shows counts by format, method and outcome for a mixed test mapping.
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| OCR cost of the initial load (hundreds of core-hours) | Measure in ST.3; scale Tika replicas; run the initial load off-hours (SI.3); the OCR lane protects text documents. |
+| Re-index repeats all OCR work | The DF.17 extracted-text cache; re-indexing then costs only chunking and embedding. |
+| Large spreadsheets inflate the chunk count and index size | `MaxRowsPerSheet`, `MaxCellsPerWorkbook` and `Truncated` warnings; measure rows per sheet in ST.3; where the same data already lives in SQL Server, answer from SQL instead. |
+| Users expect totals and averages from spreadsheets | RAG retrieves rows; it does not compute. Aggregations belong in SQL functions (PA14); state this in the user guide. |
+| Poor scans and handwriting | `LowQualityOcr` warning in the extraction report; an optional vision-model engine later (`IOcrEngine`). |
+| Non-English documents | PA12; a derived Tika image with extra language packs; ST.3 records the languages found. |
+| Vulnerabilities in Tika or PDF parsing (untrusted files) | Pinned, patched image (checked in DF.0); internal network only, no egress; memory and time limits; non-root where supported; isolated process. Track Tika security advisories in the dependency review. |
+| End of Tika 3.x maintenance | PA15: evaluate Tika 4.x after the POC; the `IOcrEngine` and `TikaClient` boundaries limit the change. |
+
+---
 
 ## Phase 9 � Pluggable LLM Provider (Optional / Future)
 
@@ -829,8 +965,9 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 10. **Platform Modernization** (approved 2026-11-20) - Stage 1 .NET 10 LTS (**Complete**, Stage 0 also complete) -> Stage 2 OpenAI-compatible `/v1` connector -> Stage 3 `qwen3:8b` + function calling (closes Phase 5) -> Stage 4 docs/release. Do this before further feature work.
 11. **Security - Authentication and Role-Based Access** - Stage H (hardening) can start immediately; Stages AU (sign-in, roles, audit), AC (document ACLs) and SQ (user-scoped SQL) follow Platform Modernization Stage 1 and the identity/permission decisions. Required before protected production content is loaded.
 12. **Scalability** (targets decided 2026-11-20) - Begin with SC (scale-blocking defects; do before the initial full load) and SO (observability) right after Modernization Stage 1; ST.2 and ST.3 start when a GPU server and a document sample are available. Next, SS (PostgreSQL; the migrations work is shared with AU.7). Then, in parallel, SW (web scale-out), SI (PostgreSQL work-queue ingestion), SR (retrieval) and SL (inference gateway + GPU serving; overlaps Phase 9). Then **phase 1** SX (Docker scale-out) -> SV (1,000-user load test), and **phase 2** SD (Kubernetes) -> SV failure drills.
-13. **Follow-up** � Web-served file ingestion from SQL paths, including access control and base URL configuration.
-14. **Phase 9** � Pluggable LLM provider (optional, do last).
+13. **Document Format Coverage (DF)** (requested 2026-11-20) - Content-based detection, OCR of scanned PDFs and images (Apache Tika sidecar), full Word extraction, Excel, CSV/TSV and legacy formats, with page/sheet citations and a failure reason for every file that cannot be indexed. DF.0 after Modernization Stage 1; DF.11-DF.12 after SC.1-SC.3. Required before the initial full load.
+14. **Follow-up** � Web-served file ingestion from SQL paths, including access control and base URL configuration. Reuses the DF extraction pipeline.
+15. **Phase 9** � Pluggable LLM provider (optional, do last).
 
 ---
 

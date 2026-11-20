@@ -60,7 +60,15 @@
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Documents.Parsing
-- PdfPig (PDF), DocumentFormat.OpenXml (Word), token-aware chunker.
+- PdfPig (PDF), DocumentFormat.OpenXml (Word), HtmlAgilityPack (HTML), token-aware chunker.
+- **Planned (development-plan DF, `solution-design.md` section 5.1):** content-based format detection; extractors for scanned/mixed PDF (OCR), full Word, Excel, CSV/TSV, text and images; a typed HTTP client for the Apache Tika sidecar (OCR and legacy formats).
+- Conventions (apply from DF onward):
+  - Detect the format from the content (magic bytes, ZIP/OLE2 parts); `ContentKind`, file name and MIME type are hints only.
+  - Extractors return a structured `ExtractedDocument` (sections with page, sheet, row and heading locators; method; warnings). Never return an empty or near-empty result as success; throw `DocumentExtractionException` with an `ExtractionFailureReason` marked permanent or transient.
+  - Enforce the `Extraction:*` limits (size, pages, rows, cells, timeouts, zip-bomb guard) **before** parsing. Read-only parsing: never evaluate formulas, run macros or follow external links.
+  - No native libraries in the worker process; OCR and legacy formats go to Tika over HTTP.
+  - Never log extracted document text; log the format, method, counts and failure reason.
+  - Test fixtures are self-made; never commit customer documents.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.SyncState
@@ -102,6 +110,7 @@ graph LR
     DataVectorStore --> Shared
     DocumentsParsing --> Shared
     SyncState --> Shared
+    DocumentsParsing -.->|HTTP, planned DF| Tika["Apache Tika sidecar<br/>(container, not a project)"]
 ```
 
 ---
@@ -112,7 +121,7 @@ graph LR
 |---|---|
 | `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (against Ollama `/v1`), `Microsoft.Extensions.Http`. `Microsoft.SemanticKernel.Connectors.Ollama` is removed in Platform Modernization Stage 2. |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
-| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml` |
+| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`. After DF: `ExcelDataReader` (3.9.0, MIT), `CsvHelper` (34.1.0, MS-PL / Apache-2.0) and `Microsoft.Extensions.Http` for the Tika client. `CodePagesEncodingProvider` (needed by `.xls`) is in-box; no package. Tika is a container (`apache/tika:<3.x>-full`, pinned in `docker-compose.yml`), not a NuGet package. |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
 | `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`. After Stage SS: `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.Design` (migrations) and `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`. |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
