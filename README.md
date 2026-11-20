@@ -27,7 +27,7 @@ Remove-Variable rng, bytes, key
 
 Keep `.env` private and never commit or share it. Compose requires this key and supplies the same value to Qdrant, the web app and the ingestion worker; it fails configuration if the value is missing. For production, use the deployment platform's secret store rather than a file.
 
-The base Compose file keeps Qdrant and Ollama ports private to the Compose network. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
+The base Compose file keeps Qdrant and Ollama ports private to the Compose network and binds the unauthenticated web UI to `127.0.0.1` by default. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d qdrant ollama
@@ -65,7 +65,7 @@ docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.overrid
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml down
 ```
 
-`down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only. The web app is unauthenticated and is suitable only for a trusted development environment.
+`down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only, and the web UI is also loopback-only by default. To serve users over a VPN, set `LOCALRAG_WEB_BIND_ADDRESS` in `.env` to the specific trusted VPN interface address, never `0.0.0.0`; also enforce VPN/firewall restrictions. The web app has no authentication and must not be exposed to an untrusted network.
 
 ## Build and tests
 

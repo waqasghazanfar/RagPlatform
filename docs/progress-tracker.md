@@ -6,11 +6,11 @@
 
 **Last updated:** 2026-11-20
 
-**Current position:** Security Stage H is in progress; H.1 and H.2 are complete. Qdrant and Ollama are not published by the base Compose deployment; Qdrant requires an API key shared by its server and both application clients.
+**Current position:** Security Stage H is in progress; H.1-H.3 are complete. Qdrant/Ollama are internal-only; the web UI binds to loopback by default and requires an explicit trusted interface address for VPN access.
 
-**Recommended next work:** Security H.3 - ensure the unauthenticated web app is reachable only from a trusted admin network or VPN.
+**Recommended next work:** Security H.4 - add TLS termination with a trusted certificate and correctly handle forwarded headers. Certificate-dependent deployment validation needs an organizational/internal-CA certificate or an explicitly approved POC certificate.
 
-**Latest commits:** Security H.2 `c410b4e`; Security H.1 `74ac0e0`; tracker visibility `67392b7`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** Security H.3 is the current uncommitted checkpoint; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
@@ -52,7 +52,7 @@ These are the remaining planned workstreams in the order and dependency context 
 
 | Status | Workstream and steps | Current state / dependency |
 |---|---|---|
-| [ ] | Security - platform hardening (H.1-H.4) | In progress: H.1 and H.2 complete (base Compose keeps Qdrant/Ollama internal; Qdrant API key is required and shared by server/clients). H.3-H.4 pending; H.3 is next. |
+| [ ] | Security - platform hardening (H.1-H.4) | In progress: H.1-H.3 complete. Base Compose keeps Qdrant/Ollama internal and binds web to loopback; a specific trusted VPN interface can be selected explicitly. H.4 pending. |
 | [ ] **BLOCKED** | Security - authentication, roles and audit (AU.1-AU.9) | Depends on the identity-provider/groups decision and shared-state PostgreSQL/migrations work (SS.1-SS.3). |
 | [ ] **BLOCKED** | Security - document ACLs and retrieval trimming (AC.1-AC.9) | Depends on authentication and the legacy permission model. Default-deny behavior is required before protected content is indexed. |
 | [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
@@ -87,7 +87,7 @@ These are the remaining planned workstreams in the order and dependency context 
 
 | Date | Stopped after | Completed in checkpoint | Next |
 |---|---|---|---|
-| 2026-11-20 | Security H.2 (`c410b4e`) | Required Qdrant API key configuration in Compose, ignored local `.env` files, and documented safe key generation. | Continue Security H.3: restrict the unauthenticated web app to trusted network access. |
+| 2026-11-20 | Security H.3 | Bound the web UI to loopback by default; documented explicit VPN-interface binding and firewall requirements. Compose configuration verified for loopback default and explicit interface address. | Continue Security H.4: provide TLS termination and forwarded-header handling; obtain a trusted/approved certificate for deployment validation. |
 
 ## How to maintain this tracker
 

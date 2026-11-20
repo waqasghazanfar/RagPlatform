@@ -67,7 +67,7 @@ services:
       dockerfile: docker/Dockerfile.web
     container_name: localrag-web
     ports:
-      - "8080:8080"
+      - "${LOCALRAG_WEB_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
