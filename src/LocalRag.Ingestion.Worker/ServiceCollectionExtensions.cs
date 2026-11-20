@@ -89,6 +89,7 @@ public static class ServiceCollectionExtensions
             options.Sources));
 
         services.AddSingleton<IIngestionRunner, IngestionRunner>();
+        services.AddSingleton<InitializationCommand>();
 
         return services;
     }

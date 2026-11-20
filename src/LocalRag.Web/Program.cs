@@ -89,9 +89,6 @@ if (string.IsNullOrWhiteSpace(builder.Configuration["Sql:ConnectionString"]))
     app.Logger.LogWarning("SQL plugin functions are disabled because Sql:ConnectionString is empty.");
 }
 
-// Ensure the vector-store collection exists before serving traffic.
-await app.Services.GetRequiredService<IVectorStore>().EnsureCollectionAsync(app.Lifetime.ApplicationStopping);
-
 app.UseForwardedHeaders();
 
 if (app.Environment.IsDevelopment())

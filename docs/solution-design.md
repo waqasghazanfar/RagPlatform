@@ -318,7 +318,7 @@ LocalRag.sln
 ?   ??? LocalRag.Documents.Parsing.Tests
 ?   ??? LocalRag.Ingestion.Worker.Tests
 ??? docker/
-    ??? docker-compose.yml            (Ollama, Qdrant, rag-web, rag-ingestion; Tika after DF)
+    ??? docker-compose.yml            (Ollama, Qdrant, rag-init, rag-web, rag-ingestion; Tika after DF)
     ??? Dockerfile.web
     ??? Dockerfile.ingestion
 ```
@@ -707,7 +707,7 @@ graph TB
   - Qdrant latency.
 - **Health checks:** `/health/live` and `/health/ready` (database, Qdrant, gateway, SQL replica) on every host.
 - **Resilience:** `Microsoft.Extensions.Http.Resilience` on the gateway and legacy-web HTTP clients. LLM calls get a long attempt timeout and no automatic retry of non-idempotent streaming calls.
-- **Deployment:** phase 1 uses Docker Compose; phase 2 uses Kubernetes (section 9.7). The same images and configuration keys are used in both phases, and an init command runs migrations and collection creation.
+- **Deployment:** phase 1 uses Docker Compose; phase 2 uses Kubernetes (section 9.7). The same images and configuration keys are used in both phases, and a one-shot init command owns collection creation and, after SS, database migrations.
 
 **Implementation checkpoint:** Both current hosts register OpenTelemetry traces and metrics with optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`. HTTP path/query attributes are redacted; SQL query parameter values and exception events are not exported. The current chat API is non-streaming, so `localrag.chat.duration` measures response completion, not time-to-first-token. True TTFT, collector-backed end-to-end trace validation, and verification of Semantic Kernel token-usage measurements remain pending. The web app exposes aggregate-only `/health/live` and `/health/ready` probes for the sync-state database, Qdrant, LLM models endpoint, and SQL when configured. The worker exposes an internal `/health/live` endpoint; its container uses the ASP.NET Core runtime and exposes port 8081 only to the Compose network.
 

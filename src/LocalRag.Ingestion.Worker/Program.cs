@@ -8,11 +8,21 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddIngestion(builder.Configuration);
-builder.Services.AddHostedService<IngestionBackgroundService>();
-builder.Services.AddHealthChecks()
-    .AddCheck("self", static () => HealthCheckResult.Healthy(), tags: ["live"]);
+var initMode = args.Length == 1 && string.Equals(args[0], "--init", StringComparison.Ordinal);
+if (!initMode)
+{
+    builder.Services.AddHostedService<IngestionBackgroundService>();
+    builder.Services.AddHealthChecks()
+        .AddCheck("self", static () => HealthCheckResult.Healthy(), tags: ["live"]);
+}
 
-var app = builder.Build();
+await using var app = builder.Build();
+if (initMode)
+{
+    await app.Services.GetRequiredService<InitializationCommand>().RunAsync();
+    return;
+}
+
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("live"),

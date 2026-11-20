@@ -61,6 +61,24 @@ services:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
 
+  rag-init:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ingestion
+    container_name: localrag-init
+    command: ["--init"]
+    environment:
+      - VectorStore__Host=qdrant
+      - VectorStore__Port=6334
+      - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
+      - VectorStore__CollectionName=localrag
+      - VectorStore__VectorSize=768
+      - VectorStore__Distance=Cosine
+    depends_on:
+      qdrant:
+        condition: service_started
+    restart: "no"
+
   rag-web:
     build:
       context: ..
@@ -98,8 +116,12 @@ services:
     volumes:
       - sync_data:/data
     depends_on:
-      - qdrant
-      - ollama
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_started
+      rag-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   rag-ingestion:
@@ -135,8 +157,12 @@ services:
     expose:
       - "8081"
     depends_on:
-      - qdrant
-      - ollama
+      qdrant:
+        condition: service_started
+      ollama:
+        condition: service_started
+      rag-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:

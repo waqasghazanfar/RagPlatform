@@ -51,7 +51,7 @@ $env:LOCALRAG_SQL_CONNECTION_WEB = 'Server=<host>;Database=<db>;User Id=<web-rea
 
 The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. `LOCALRAG_INGESTION_CHANGE_PAGE_SIZE` defaults to 500 (range 1-500), and `LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE` defaults to 32 (range 1-256); the latter bounds each embedding request. URL checks default to one day apart and at most 100 per cycle (`LOCALRAG_INGESTION_URL_RECHECK_INTERVAL`, `LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE`, range 1-1000); each response is limited to 20 MiB by default, configurable up to 100 MiB with `LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES`. `LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS` defaults to 15. The worker makes at most three attempts (two retries) for SqlClient-classified transient errors; web SQL calls do not retry. Set `LOCALRAG_OTLP_ENDPOINT` to an OpenTelemetry collector to export traces and metrics; export is disabled when it is unset. HTTP telemetry redacts URL paths and queries; SQL query parameter values and exception details are excluded. The web app exposes `/health/live` and `/health/ready`; the worker exposes an internal-only `/health/live` endpoint on port 8081. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
 
-Build and start the web app and ingestion worker (keep both Compose files in the command so the model provisioning endpoint remains available only on loopback):
+Build and start the stack (keep both Compose files in the command so the model provisioning endpoint remains available only on loopback). Compose runs the one-shot `rag-init` service first to create/verify the Qdrant collection and indexes; the web and ingestion services start only after it succeeds. If initialization fails, inspect its logs before retrying:
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d --build
@@ -61,6 +61,7 @@ Open <http://localhost:8080>. Useful commands:
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml ps
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml logs rag-init
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml logs -f rag-web
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml down
 ```
