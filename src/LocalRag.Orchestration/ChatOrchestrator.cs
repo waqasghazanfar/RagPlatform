@@ -4,6 +4,8 @@ using LocalRag.Shared;
 using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
+using Microsoft.SemanticKernel.Connectors.OpenAI;
+using ChatReasoningEffortLevel = OpenAI.Chat.ChatReasoningEffortLevel;
 
 namespace LocalRag.Orchestration;
 
@@ -18,7 +20,7 @@ public sealed class ChatOrchestrator : IChatOrchestrator
     private readonly ISystemInstructionProvider _systemInstructionProvider;
     private readonly RagPlugin _ragPlugin;
     private readonly SqlCitationCollector _sqlCitations;
-    private readonly bool _enableFunctionCalling;
+    private readonly LlmProviderOptions _llmOptions;
 
     public ChatOrchestrator(
         Kernel kernel,
@@ -31,7 +33,7 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         _systemInstructionProvider = systemInstructionProvider;
         _ragPlugin = ragPlugin;
         _sqlCitations = sqlCitations;
-        _enableFunctionCalling = llmOptions.Value.EnableFunctionCalling;
+        _llmOptions = llmOptions.Value;
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -55,15 +57,11 @@ public sealed class ChatOrchestrator : IChatOrchestrator
             chatHistory.AddMessage(ToAuthorRole(message.Role), message.Content);
         }
 
-        if (_enableFunctionCalling)
+        var executionSettings = BuildExecutionSettings(_llmOptions);
+        if (_llmOptions.EnableFunctionCalling)
         {
-            // SK function calling (auto-invoke) routes structured lookups to the
-            // SQL plugin (Phase 5). Requires a provider that supports native tool
-            // calling (the Ollama connector does not yet - see Phase 9).
-            var executionSettings = new PromptExecutionSettings
-            {
-                FunctionChoiceBehavior = FunctionChoiceBehavior.Auto(),
-            };
+            executionSettings.FunctionChoiceBehavior = FunctionChoiceBehavior.Auto(
+                functions: GetSqlFunctions(_kernel));
 
             var sqlCitations = _sqlCitations.Begin();
             try
@@ -82,11 +80,33 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         }
 
         var plainResponse = await chatService
-            .GetChatMessageContentAsync(chatHistory, cancellationToken: cancellationToken)
+            .GetChatMessageContentAsync(chatHistory, executionSettings, _kernel, cancellationToken)
             .ConfigureAwait(false);
 
         return new ChatResponse(plainResponse.Content ?? string.Empty, search.Citations);
     }
+
+    internal static OpenAIPromptExecutionSettings BuildExecutionSettings(LlmProviderOptions options)
+    {
+        var settings = new OpenAIPromptExecutionSettings
+        {
+            Temperature = options.Temperature,
+            MaxTokens = options.MaxOutputTokens,
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.ReasoningEffort))
+        {
+            // SK 1.82 requires the typed value; passing the string is rejected.
+#pragma warning disable OPENAI001
+            settings.ReasoningEffort = new ChatReasoningEffortLevel(options.ReasoningEffort);
+#pragma warning restore OPENAI001
+        }
+
+        return settings;
+    }
+
+    internal static IReadOnlyList<KernelFunction> GetSqlFunctions(Kernel kernel) =>
+        kernel.Plugins[SqlPlugin.PluginName].ToList();
 
     private static string BuildSystemPrompt(string instruction, string context)
     {

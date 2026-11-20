@@ -274,6 +274,16 @@
         "resolved": "10.0.15",
         "contentHash": "087ome/PndkacsUGmB6OoTyhQ3UwoSRqv9odKbvdD4h3o6TqSIVIK/v1WaNKZ/oiMUVuMcV0l2yXdt55RHRxGw=="
       },
+      "Microsoft.Extensions.Diagnostics": {
+        "type": "Transitive",
+        "resolved": "10.0.15",
+        "contentHash": "+FK6gPJDZ+8abQ7WAXUSxK7jgwhATzHlt3TCiO/paVwx9I8VsdHHoapugUUZNHr0Re2UFDoxpPpCp5kp6TX5iQ==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration": "10.0.15",
+          "Microsoft.Extensions.Diagnostics.Abstractions": "10.0.15",
+          "Microsoft.Extensions.Options.ConfigurationExtensions": "10.0.15"
+        }
+      },
       "Microsoft.Extensions.Diagnostics.Abstractions": {
         "type": "Transitive",
         "resolved": "10.0.15",
@@ -380,11 +390,6 @@
           "Microsoft.IdentityModel.Logging": "6.35.0"
         }
       },
-      "Microsoft.Net.Compilers.Toolset": {
-        "type": "Transitive",
-        "resolved": "4.14.0",
-        "contentHash": "/F7wcMX7Al+nXbNII/6F4b33F3WCPL1I5VbY0+9QPiKdzlYPM0+R+nyYPBsxVZ4cwGXeU0yxrL0ITJWejsvN/Q=="
-      },
       "Microsoft.SemanticKernel.Abstractions": {
         "type": "Transitive",
         "resolved": "1.82.0",
@@ -403,16 +408,6 @@
           "Azure.AI.OpenAI": "2.9.0-beta.1",
           "Microsoft.SemanticKernel.Connectors.OpenAI": "1.82.0",
           "Microsoft.SemanticKernel.Core": "1.82.0"
-        }
-      },
-      "Microsoft.SemanticKernel.Connectors.OpenAI": {
-        "type": "Transitive",
-        "resolved": "1.82.0",
-        "contentHash": "v0bmNNCCYyL7UcSk+WNnH3PC1tRZpFq5Zcr61QnevqUtxwFMiH4JbaQmuHC9PV5I+4qD1m+zKZJan0EFuO5/2Q==",
-        "dependencies": {
-          "Microsoft.Extensions.AI.OpenAI": "10.5.0",
-          "Microsoft.SemanticKernel.Core": "1.82.0",
-          "OpenAI": "2.10.0"
         }
       },
       "Microsoft.SemanticKernel.Core": {
@@ -441,14 +436,6 @@
         "contentHash": "WTT912JUqmFa2BkCeXPkMCUpbYOqsbeRfRJdhaIQROx49iokgnGPAlKvXmHWKC9nJwWrHwSQfR+k+Qn7NCxfzw==",
         "dependencies": {
           "Microsoft.TestPlatform.ObjectModel": "18.12.0"
-        }
-      },
-      "OllamaSharp": {
-        "type": "Transitive",
-        "resolved": "5.4.25",
-        "contentHash": "EqkPM1gbkE+RbHgKUMzp4lYjpFymWUIgJntx3u4uDXAfAIFUXJ0MGklNFCi/PdCaxNAPRpcf205yx+g6jLLhZg==",
-        "dependencies": {
-          "Microsoft.Extensions.AI.Abstractions": "10.4.1"
         }
       },
       "OpenAI": {
@@ -627,9 +614,10 @@
           "LocalRag.Plugins.Sql": "[1.0.0, )",
           "LocalRag.Shared": "[1.0.0, )",
           "LocalRag.SyncState": "[1.0.0, )",
+          "Microsoft.Extensions.Http": "[10.0.15, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[10.0.15, )",
           "Microsoft.SemanticKernel": "[1.82.0, )",
-          "Microsoft.SemanticKernel.Connectors.Ollama": "[1.79.0-alpha, )"
+          "Microsoft.SemanticKernel.Connectors.OpenAI": "[1.82.0, )"
         }
       },
       "localrag.plugins.rag": {
@@ -720,6 +708,20 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15"
         }
       },
+      "Microsoft.Extensions.Http": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.15, )",
+        "resolved": "10.0.15",
+        "contentHash": "ha8VdL1mvHkRUbRyXBfhMwCfbl02YQvCzZe72jQRFrvrRCbW2riFha52Vb84j8YpAcn/ld/B/2oQAsDj9gvbyg==",
+        "dependencies": {
+          "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
+          "Microsoft.Extensions.Diagnostics": "10.0.15",
+          "Microsoft.Extensions.Logging": "10.0.15",
+          "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+          "Microsoft.Extensions.Options": "10.0.15"
+        }
+      },
       "Microsoft.Extensions.Logging.Abstractions": {
         "type": "CentralTransitive",
         "requested": "[10.0.15, )",
@@ -762,16 +764,15 @@
           "Microsoft.SemanticKernel.Core": "1.82.0"
         }
       },
-      "Microsoft.SemanticKernel.Connectors.Ollama": {
+      "Microsoft.SemanticKernel.Connectors.OpenAI": {
         "type": "CentralTransitive",
-        "requested": "[1.79.0-alpha, )",
-        "resolved": "1.79.0-alpha",
-        "contentHash": "1eY9yBGi7kuMw4cH2oFK8Ljkb7DlBFUjNRQGddZBRKBHZCRiuzPlbPDNJuqUyXVPGYP6/96A5rMwYiJalCRsfw==",
+        "requested": "[1.82.0, )",
+        "resolved": "1.82.0",
+        "contentHash": "v0bmNNCCYyL7UcSk+WNnH3PC1tRZpFq5Zcr61QnevqUtxwFMiH4JbaQmuHC9PV5I+4qD1m+zKZJan0EFuO5/2Q==",
         "dependencies": {
-          "Microsoft.Net.Compilers.Toolset": "4.14.0",
-          "Microsoft.SemanticKernel.Abstractions": "1.79.0",
-          "Microsoft.SemanticKernel.Core": "1.79.0",
-          "OllamaSharp": "5.4.25"
+          "Microsoft.Extensions.AI.OpenAI": "10.5.0",
+          "Microsoft.SemanticKernel.Core": "1.82.0",
+          "OpenAI": "2.10.0"
         }
       },
       "Qdrant.Client": {

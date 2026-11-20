@@ -122,7 +122,7 @@ graph LR
 
 | Project | Packages |
 |---|---|
-| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (against Ollama `/v1`), `Microsoft.Extensions.Http`. `Microsoft.SemanticKernel.Connectors.Ollama` is removed in Platform Modernization Stage 2. |
+| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (against Ollama `/v1`), `Microsoft.Extensions.Http`. |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`. After DF: `ExcelDataReader` (3.9.0, MIT), `CsvHelper` (34.1.0, MS-PL / Apache-2.0) and `Microsoft.Extensions.Http` for the Tika client. `CodePagesEncodingProvider` (needed by `.xls`) is in-box; no package. Tika is a container (`apache/tika:<3.x>-full`, pinned in `docker-compose.yml`), not a NuGet package. |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
@@ -138,7 +138,7 @@ graph LR
   - Use the `IHttpClientFactory` client `Llm`, whose timeout comes from `Llm:RequestTimeout`.
   - Offer only `Sql.*` functions as tools; RAG retrieval is injected into the prompt, not exposed as a tool.
   - Limit auto-invocation to 3 rounds.
-- **Current state until Stage 1/2 land**: `Microsoft.SemanticKernel.Connectors.Ollama` is pinned to `1.79.0-alpha` (alpha-only package). `LocalRag.Orchestration` uses `10.*` for explicit `Microsoft.Extensions` references because Semantic Kernel pulls 10.x, while other projects use `8.*`; NuGet unifies upward. Both notes are removed when Stage 1/2 are delivered.
+- **Current platform state:** Modernization Stages 0-2 are complete. No prerelease connector package remains; the app uses the GA OpenAI connector against Ollama `/v1`. Stage 3 will switch the chat model and enable SQL function calling.
 
 ---
 

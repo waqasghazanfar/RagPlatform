@@ -344,7 +344,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 
 | Project | Packages |
 |---|---|
-| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (used against Ollama `/v1`; the alpha Ollama connector is removed in Platform Modernization Stage 2) |
+| `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (used against Ollama `/v1`; replaces the removed alpha Ollama connector) |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`; after DF: `ExcelDataReader` 3.9.0 (MIT), `CsvHelper` 34.1.0 (MS-PL / Apache-2.0). OCR and legacy formats use the Apache Tika server over HTTP (a container, not a NuGet package). |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |

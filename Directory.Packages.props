@@ -1,21 +1,21 @@
 <Project>
 
-  <PropertyGroup>
+	<PropertyGroup>
 	<ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-  </PropertyGroup>
+	</PropertyGroup>
 
-  <!-- Exact versions only. Microsoft.Extensions.*, EF Core and Data Protection follow the 10.0.x patch train (not 11.x).
-	   Update monthly and regenerate packages.lock.json in the same change. See docs/development-plan.md, Stage 1. -->
-  <ItemGroup Label="Semantic Kernel">
+	<!-- Exact versions only. Microsoft.Extensions.*, EF Core and Data Protection follow the 10.0.x patch train (not 11.x).
+		 Update monthly and regenerate packages.lock.json in the same change. See docs/development-plan.md, Stage 1. -->
+	<ItemGroup Label="Semantic Kernel">
 	<PackageVersion Include="Microsoft.SemanticKernel" Version="1.82.0" />
-	<!-- Alpha-only package; removed in Platform Modernization Stage 2. -->
-	<PackageVersion Include="Microsoft.SemanticKernel.Connectors.Ollama" Version="1.79.0-alpha" />
-  </ItemGroup>
+	<PackageVersion Include="Microsoft.SemanticKernel.Connectors.OpenAI" Version="1.82.0" />
+	</ItemGroup>
 
-  <ItemGroup Label="Microsoft.Extensions / ASP.NET Core / EF Core (10.0.x)">
+	<ItemGroup Label="Microsoft.Extensions / ASP.NET Core / EF Core (10.0.x)">
 	<PackageVersion Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
 	<PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
 	<PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+	<PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.15" />
 	<PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.15" />
 	<PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
 	<PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.15" />

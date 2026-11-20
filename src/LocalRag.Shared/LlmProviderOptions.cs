@@ -1,43 +1,60 @@
 namespace LocalRag.Shared;
 
-/// <summary>
-/// Identifies which backend Semantic Kernel should use for chat completion.
-/// Ollama is the default, on-premises, cost-free option (see solution-design.md);
-/// other kinds are reserved for the optional Phase 9 pluggable-provider work.
-/// </summary>
+/// <summary>Identifies the OpenAI-compatible backend used by Semantic Kernel.</summary>
 public enum LlmProviderKind
 {
+    /// <summary>Deprecated configuration alias; uses the OpenAI-compatible /v1 API.</summary>
     Ollama,
     OpenAiCompatible,
     Anthropic
 }
 
-/// <summary>
-/// Configuration for the chat/embedding model provider. Ollama-only usage is
-/// expected through Phase 8; <see cref="ProviderKind"/> exists so Phase 9 can
-/// add hosted providers without changing this contract.
-/// </summary>
+/// <summary>Configuration for the chat and embedding model provider.</summary>
 public sealed class LlmProviderOptions
 {
     public const string SectionName = "Llm";
 
-    public LlmProviderKind ProviderKind { get; init; } = LlmProviderKind.Ollama;
+    public LlmProviderKind ProviderKind { get; init; } = LlmProviderKind.OpenAiCompatible;
 
     public required string Endpoint { get; init; }
 
-    /// <summary>Chat completion model id (e.g. "llama3.2:3b").</summary>
+    /// <summary>Chat completion model id (e.g. "qwen3:8b").</summary>
     public required string ModelId { get; init; }
 
-    /// <summary>Embedding model id (e.g. "nomic-embed-text"). Used from Phase 3 (RAG).</summary>
+    /// <summary>Embedding model id (e.g. "nomic-embed-text").</summary>
     public string EmbeddingModelId { get; init; } = "nomic-embed-text";
 
-    /// <summary>Required only for hosted providers (Phase 9); left null for Ollama.</summary>
+    /// <summary>Optional API key; OpenAI-compatible local servers use a placeholder when omitted.</summary>
     public string? ApiKey { get; init; }
 
-    /// <summary>
-    /// Enables SK function calling (auto-invoke) so the model can route structured
-    /// lookups to the SQL plugin. Requires a provider that supports native tool
-    /// calling (the Ollama connector does not yet). Default false.
-    /// </summary>
+    /// <summary>Maximum time allowed for an LLM HTTP request.</summary>
+    public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Optional reasoning effort: none, low, medium, or high.</summary>
+    public string? ReasoningEffort { get; init; }
+
+    /// <summary>Optional sampling temperature.</summary>
+    public double? Temperature { get; init; } = 0.2;
+
+    /// <summary>Optional maximum number of generated tokens.</summary>
+    public int? MaxOutputTokens { get; init; } = 1024;
+
+    /// <summary>Enables automatic calls to the bounded SQL plugin.</summary>
     public bool EnableFunctionCalling { get; init; }
+
+    public static string NormalizeEndpoint(LlmProviderKind providerKind, string endpoint)
+    {
+        var uri = new Uri(endpoint, UriKind.Absolute);
+        if (providerKind != LlmProviderKind.Ollama ||
+            uri.AbsolutePath.TrimEnd('/').EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return endpoint.TrimEnd('/');
+        }
+
+        var builder = new UriBuilder(uri)
+        {
+            Path = $"{uri.AbsolutePath.TrimEnd('/')}/v1",
+        };
+        return builder.Uri.ToString().TrimEnd('/');
+    }
 }

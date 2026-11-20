@@ -68,10 +68,15 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:8080
-      - Llm__ProviderKind=Ollama
-      - Llm__Endpoint=http://ollama:11434
+      - Llm__ProviderKind=OpenAiCompatible
+      - Llm__Endpoint=http://ollama:11434/v1
       - Llm__ModelId=mistral
       - Llm__EmbeddingModelId=nomic-embed-text
+      - Llm__RequestTimeout=00:05:00
+      - Llm__ReasoningEffort=
+      - Llm__Temperature=0.2
+      - Llm__MaxOutputTokens=1024
+      - Ingestion__EmbeddingModel=nomic-embed-text
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
       - VectorStore__CollectionName=localrag

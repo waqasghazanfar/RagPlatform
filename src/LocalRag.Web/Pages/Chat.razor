@@ -2,6 +2,8 @@
 @using LocalRag.Shared
 @using LocalRag.Orchestration
 @inject IChatOrchestrator Orchestrator
+@inject ILogger<Chat> Logger
+@implements IDisposable
 
 <div class="chat">
     <div class="chat-messages">
@@ -57,6 +59,7 @@
 @code {
     private readonly List<ChatEntry> _entries = new();
     private readonly List<ChatMessage> _history = new();
+    private readonly CancellationTokenSource _lifetimeCts = new();
     private string _draft = "";
     private bool _isBusy;
 
@@ -75,13 +78,27 @@
 
         try
         {
-            var response = await Orchestrator.GetResponseAsync(_history);
+            var response = await Orchestrator.GetResponseAsync(_history, _lifetimeCts.Token);
             _entries.Add(new ChatEntry { IsUser = false, Text = response.Text, Citations = response.Citations });
             _history.Add(new ChatMessage { Role = ChatRole.Assistant, Content = response.Text });
         }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+        {
+        }
+        catch (OperationCanceledException ex)
+        {
+            Logger.LogWarning(ex, "The chat request timed out.");
+            _entries.Add(new ChatEntry { IsUser = false, Text = "The request took too long. Please try again." });
+        }
+        catch (HttpRequestException ex)
+        {
+            Logger.LogError(ex, "The chat provider could not be reached.");
+            _entries.Add(new ChatEntry { IsUser = false, Text = "The chat service is temporarily unavailable. Please try again." });
+        }
         catch (Exception ex)
         {
-            _entries.Add(new ChatEntry { IsUser = false, Text = $"Sorry, something went wrong: {ex.Message}" });
+            Logger.LogError(ex, "The chat request failed.");
+            _entries.Add(new ChatEntry { IsUser = false, Text = "Sorry, something went wrong while processing your request." });
         }
         finally
         {
@@ -95,6 +112,12 @@
         {
             await SendAsync();
         }
+    }
+
+    public void Dispose()
+    {
+        _lifetimeCts.Cancel();
+        _lifetimeCts.Dispose();
     }
 
     private sealed class ChatEntry

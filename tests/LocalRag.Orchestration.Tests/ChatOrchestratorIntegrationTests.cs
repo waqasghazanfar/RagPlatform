@@ -30,9 +30,12 @@ public class ChatOrchestratorIntegrationTests
     {
         var model = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? DefaultModel;
 
+        var ollamaAvailable = await IsOllamaAvailableAsync();
+        var qdrantAvailable = await IsQdrantAvailableAsync();
+        var modelAvailable = await IsModelAvailableAsync(model);
         IntegrationGuard.Require(
-            await IsOllamaAvailableAsync() && await IsQdrantAvailableAsync() && await IsModelAvailableAsync(model),
-            $"Ollama/Qdrant not reachable, or model '{model}' is not pulled.");
+            ollamaAvailable && qdrantAvailable && modelAvailable,
+            $"Ollama available: {ollamaAvailable}; Qdrant available: {qdrantAvailable}; model '{model}' available: {modelAvailable}.");
 
         using var provider = BuildServiceProvider(model);
         var vectorStore = provider.GetRequiredService<IVectorStore>();
@@ -59,8 +62,8 @@ public class ChatOrchestratorIntegrationTests
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"chat_test_{Guid.NewGuid():N}",
                 ["VectorStore:VectorSize"] = "768",
-                ["Llm:ProviderKind"] = "Ollama",
-                ["Llm:Endpoint"] = OllamaEndpoint,
+                ["Llm:ProviderKind"] = "OpenAiCompatible",
+                ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = model,
                 ["Llm:EmbeddingModelId"] = "nomic-embed-text",
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant.",
@@ -80,7 +83,7 @@ public class ChatOrchestratorIntegrationTests
         {
             using var client = new TcpClient();
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-            await client.ConnectAsync("localhost", OllamaPort, cts.Token);
+            await client.ConnectAsync("127.0.0.1", OllamaPort, cts.Token);
             return true;
         }
         catch
@@ -95,7 +98,7 @@ public class ChatOrchestratorIntegrationTests
         {
             using var client = new TcpClient();
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-            await client.ConnectAsync("localhost", 6334, cts.Token);
+            await client.ConnectAsync("127.0.0.1", 6334, cts.Token);
             return true;
         }
         catch

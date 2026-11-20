@@ -30,12 +30,13 @@ public class RagEndToEndIntegrationTests
     {
         var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "mistral:7b-instruct-v0.3-q5_K_M";
 
+        var qdrantAvailable = await IsTcpAvailableAsync(6334);
+        var ollamaAvailable = await IsTcpAvailableAsync(11434);
+        var chatModelAvailable = await IsOllamaModelAvailableAsync(chatModel);
+        var embeddingModelAvailable = await IsOllamaModelAvailableAsync(EmbeddingModel);
         IntegrationGuard.Require(
-            await IsTcpAvailableAsync(6334) &&
-            await IsTcpAvailableAsync(11434) &&
-            await IsOllamaModelAvailableAsync(chatModel) &&
-            await IsOllamaModelAvailableAsync(EmbeddingModel),
-            $"Qdrant, Ollama, or models ('{chatModel}', '{EmbeddingModel}') not available.");
+            qdrantAvailable && ollamaAvailable && chatModelAvailable && embeddingModelAvailable,
+            $"Qdrant available: {qdrantAvailable}; Ollama available: {ollamaAvailable}; chat model '{chatModel}' available: {chatModelAvailable}; embedding model '{EmbeddingModel}' available: {embeddingModelAvailable}.");
 
         using var provider = BuildProvider(chatModel);
 
@@ -95,8 +96,8 @@ public class RagEndToEndIntegrationTests
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"rag_test_{Guid.NewGuid():N}",
                 ["VectorStore:VectorSize"] = "768",
-                ["Llm:ProviderKind"] = "Ollama",
-                ["Llm:Endpoint"] = OllamaEndpoint,
+                ["Llm:ProviderKind"] = "OpenAiCompatible",
+                ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,
                 ["Llm:EmbeddingModelId"] = EmbeddingModel,
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant that answers using only the retrieved information and cites its sources.",
@@ -117,7 +118,7 @@ public class RagEndToEndIntegrationTests
         {
             using var client = new TcpClient();
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-            await client.ConnectAsync("localhost", port, cts.Token);
+            await client.ConnectAsync("127.0.0.1", port, cts.Token);
             return true;
         }
         catch

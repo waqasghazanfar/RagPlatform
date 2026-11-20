@@ -14,9 +14,8 @@ namespace LocalRag.Orchestration.Tests;
 /// End-to-end test of the SQL retrieval path: a structured question should be
 /// routed by SK function-calling to the SQL plugin and answered with a
 /// <see cref="CitationSourceType.SqlRow"/> citation. Uses a fake
-/// <see cref="ISqlRepository"/> (no real SQL Server) but a real Ollama model for
-/// function calling. Skipped (or failed with <c>LOCALRAG_REQUIRE_INTEGRATION=1</c>)
-/// when Ollama/Qdrant/models are unavailable.
+/// <see cref="ISqlRepository"/> (no real SQL Server) and an OpenAI-compatible Ollama endpoint.
+/// Requires Stage 3's tool-capable model and function-calling configuration.
 /// </summary>
 public class SqlEndToEndIntegrationTests
 {
@@ -27,7 +26,7 @@ public class SqlEndToEndIntegrationTests
 
     public SqlEndToEndIntegrationTests(ITestOutputHelper output) => _output = output;
 
-    [SkippableFact(Skip = "SK function-calling requires a provider that supports native tool calling. The Ollama connector (1.79.0-alpha) does not support it yet (verified: the model describes the function but emits no tool call). Enable once a function-calling-capable provider is wired (Phase 9).")]
+    [SkippableFact(Skip = "Requires Stage 3's qwen3:8b model and EnableFunctionCalling=true.")]
     [Trait("Category", IntegrationGuard.Category)]
     public async Task Chat_RoutesToSqlFunction_AndReturnsSqlRowCitation()
     {
@@ -70,8 +69,8 @@ public class SqlEndToEndIntegrationTests
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"sql_test_{Guid.NewGuid():N}",
                 ["VectorStore:VectorSize"] = "768",
-                ["Llm:ProviderKind"] = "Ollama",
-                ["Llm:Endpoint"] = OllamaEndpoint,
+                ["Llm:ProviderKind"] = "OpenAiCompatible",
+                ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,
                 ["Llm:EmbeddingModelId"] = EmbeddingModel,
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant that answers using available tools and cites structured data sources.",
