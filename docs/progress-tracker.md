@@ -10,7 +10,7 @@
 
 **Recommended next work:** Security H.2 - configure Qdrant API-key protection for the service and both application clients.
 
-**Latest commits:** Stage 3 `c0e81ba`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** Security H.1 `74ac0e0`; tracker visibility `67392b7`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
