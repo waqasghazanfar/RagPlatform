@@ -6,11 +6,11 @@
 
 **Last updated:** 2026-11-20
 
-**Current position:** Security H.1-H.3 configuration is complete. H.4's optional Caddy TLS proxy and trusted forwarded-header handling are implemented and validated with a disposable self-signed certificate. Actual deployment still needs an approved certificate. The Qdrant container currently running in this workspace predates H.1-H.2 and still publishes ports 6333/6334 on all host interfaces; the Compose changes do not update an existing container.
+**Current position:** Security H.1-H.3 configuration is complete. H.4's optional Caddy TLS proxy and trusted forwarded-header handling are implemented and validated with a disposable self-signed certificate; actual deployment still needs an approved certificate. Scalability SC.1 is implemented and tested. The Qdrant container currently running in this workspace predates H.1-H.2 and still publishes ports 6333/6334 on all host interfaces; the Compose changes do not update an existing container.
 
-**Recommended next work:** Start the ready Scalability SC tasks with SC.1 (bounded, cancellable SQL change reads). Separately, plan a controlled Qdrant recreation with a configured API key after confirming the existing data and intended downtime; do not treat the current running instance as hardened.
+**Recommended next work:** Continue Scalability SC with SC.2 (change-tracking validity and snapshot recovery). SQL Server integration validation remains pending a fixture. Separately, plan a controlled Qdrant recreation with a configured API key after confirming the existing data and intended downtime; do not treat the current running instance as hardened.
 
-**Latest commits:** Security H.4 is the current uncommitted checkpoint; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
@@ -58,7 +58,7 @@ These are the remaining planned workstreams in the order and dependency context 
 | [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
 | [x] | Scalability - baseline (ST.1) | Complete. |
 | [ ] **BLOCKED** | Scalability - serving capacity and document/OCR measurements (ST.2-ST.3) | Requires GPU serving hardware and a representative sample of about 1,000 documents. |
-| [ ] | Scalability - scale-blocking defects (SC) | Ready after Modernization Stage 1; SQL Server integration fixtures are needed. SC.4 depends on PostgreSQL work; SC.9 needs a replica and read-only login. Prioritize before full-scale ingestion. |
+| [ ] | Scalability - scale-blocking defects (SC) | SC.1 complete: ordered change pages, operation values, configurable 1-500 page size, BLOB batches capped at 500, and configurable SQL timeouts; unit tests cover pagination/cancellation. SQL Server integration fixture still needed. SC.2 is next; SC.4 depends on PostgreSQL work and SC.9 needs a replica/read-only login. |
 | [ ] | Scalability - observability, health and resilience (SO) | Ready after Modernization Stage 1. |
 | [ ] | Scalability - PostgreSQL shared state (SS) | Ready after Modernization Stage 1; prerequisite for authentication and scale-out. |
 | [ ] | Scalability - web scale-out (SW) | Depends on SS; SW.2 also depends on the inference gateway. |
@@ -88,6 +88,7 @@ These are the remaining planned workstreams in the order and dependency context 
 | Date | Stopped after | Completed in checkpoint | Next |
 |---|---|---|---|
 | 2026-11-20 | Security H.4 configuration | Added optional digest-pinned Caddy TLS deployment and ASP.NET forwarded-header trust limited to the configured proxy IP. Compose and Caddy configuration validated with a disposable test certificate; actual deployment needs an approved certificate. | Start SC.1 bounded SQL change reads; separately plan safe recreation of the existing Qdrant container with the required key and internal-only ports. |
+| 2026-11-20 | Scalability SC.1 | Paged CHANGETABLE reads by version/key cursor and captured high-water mark; included operation, bounded BLOB batches, configurable command timeout, and tested cancellation and 501-row paging. Full suite: 62 passed, 1 manual evaluation skipped. No SQL Server integration fixture is available yet. | Implement SC.2 change-tracking validity checks and initial snapshot recovery. |
 
 ## How to maintain this tracker
 
