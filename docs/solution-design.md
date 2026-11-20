@@ -42,8 +42,8 @@ graph TB
     end
 
     subgraph IngestionSvc["Ingestion Worker (rag-ingestion container)"]
-        CTReader["SQL text/HTML, BLOB and file-path reader"]
-        FileFetcher["Base URL + SQL path<br/>authenticated file fetch and change check"]
+        CTReader["Source-record reader<br/>(any table or view: text/HTML, file links, record fields)"]
+        FileFetcher["Base URL + record file link<br/>authenticated download and change check"]
         Parse["Content detection + extraction<br/>PdfPig / OpenXml / ExcelDataReader / CsvHelper"]
         Chunk["Chunker + Embedder"]
         StateDb["SQLite Sync State<br/>(volume-mounted)"]
@@ -56,7 +56,7 @@ graph TB
     end
 
     SQLServer["SQL Server 2012<br/>(existing, external, read-only login)"]
-    FileWebApp["Legacy web application<br/>(serves protected files)"]
+    FileWebApp["Legacy web application / file servers<br/>(serve files over HTTP/S; files may sit on network drives)"]
 
     UI --> SK
     SK --> RAGPlugin
@@ -92,6 +92,7 @@ graph TB
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
 | **Content-based format detection; managed .NET extractors for born-digital files; Apache Tika sidecar for OCR and legacy formats; vision-language model for handwriting** (PROPOSED, section 5.1) | Any file reached through a path column (text or scanned PDF, Word, Excel, CSV, images, handwriting) must end indexed or failed with a reason. Managed libraries keep page/sheet structure and avoid native code in the worker; Tika (Apache-2.0, Tesseract included) isolates OCR and native crashes in a stateless, horizontally scalable sidecar. Tesseract cannot read handwriting, so only handwritten or low-quality pages go to a vision-language model on the inference tier. |
 | **One multilingual embedding model; normalization; right-to-left UI** (PROPOSED, section 5.2) | Content and questions are in English, Urdu and Arabic, including cross-language questions. A single multilingual model in one collection avoids a translation step. |
+| **The SQL record is the unit of indexing; any table or column; files by URL** (PROPOSED, section 5.3) | Content can be in any table or column, and each file must stay linked to its record. Mappings are picked from the live catalog (no typed SQL), and every chunk carries the record's identity and selected fields, which are also embedded as a short header, so record details find file content. |
 | **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. Scale-out needs sticky sessions plus persisted conversations (section 9.4). |
 | **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
 
@@ -127,9 +128,9 @@ sequenceDiagram
 
 ## 5. Ingestion Flow
 
-**Sources (confirmed 2026-11-20):** SQL Server columns hold only text (HTML or plain text), which is ingested directly from the column (planned, DF.19). All files (PDF, scans, Word, Excel, CSV, images) come from the legacy web application through file paths stored in SQL, so the web-served route below is the only file route. Content is in English, Urdu and Arabic (section 5.2).
+**Sources (confirmed 2026-11-20):** content can be in any table, view or column (section 5.3). SQL Server columns hold only text (HTML or plain text), which is cleaned and ingested directly from the column (planned, DF.19). All files (PDF, scans, Word, Excel, CSV, images) are downloaded by URL: the SQL record holds the details and a file link, and the application prepends a configured base URL. Files may physically sit on network drives or other servers, but the application never mounts shares. Content is in English, Urdu and Arabic (section 5.2).
 
-For web-served files, configure a base URL for each source and map the SQL table, key and file-path column. For example, base `https://legacy.example/files/` plus SQL path `reports/report.pdf` resolves to `https://legacy.example/files/reports/report.pdf`. The path is not a full external URL or a local filesystem path. The worker retrieves the actual file bytes from the legacy web application, rather than indexing the URL or an HTML login page, and extracts the downloaded file through the content-detecting extraction pipeline (section 5.1) before chunking and embedding it. Store the source row identity and a usable source reference in vector metadata for citations.
+For web-served files, configure a base URL for each file source and map the SQL table, key and file-path column. For example, base `https://legacy.example/files/` plus SQL path `reports/report.pdf` resolves to `https://legacy.example/files/reports/report.pdf`. The path is not a full external URL or a local filesystem path. The worker retrieves the actual file bytes from the legacy web application, rather than indexing the URL or an HTML login page, and extracts the downloaded file through the content-detecting extraction pipeline (section 5.1) before chunking and embedding it. Store the source row identity and a usable source reference in vector metadata for citations.
 
 The worker runs independently of an interactive browser session. Protected files therefore require an explicitly configured, least-privilege service identity and an authentication mechanism supported by the legacy application; a user's browser login is not automatically available to the worker. Store credentials as secrets, never in URLs or citations. If access fails, the response is a login page, or the file type is unsupported, report the failure and do not mark the file successfully ingested.
 
@@ -137,7 +138,7 @@ Treat database paths as untrusted: validate and resolve them within the configur
 
 SQL Change Tracking can detect row/path changes, but a file can change without its SQL row changing. Recheck web-served content on a schedule using server validators such as ETag or Last-Modified when available, or a content hash after download; reconcile removed or changed paths and stale vectors. Advance sync state only after successful processing and vector updates.
 
-**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, authenticated PDF/Word retrieval, and the authorization and synchronization requirements above remain to be implemented. See the follow-up in [`development-plan.md`](./development-plan.md).
+**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, authenticated PDF/Word retrieval, and the authorization and synchronization requirements above remain to be implemented. See [Source Records and Web Files (RF)](development-plan.md#source-records-and-web-files-rf---proposed) in `development-plan.md`.
 
 ```mermaid
 sequenceDiagram
@@ -243,7 +244,7 @@ flowchart TD
 | CSV / TSV / text | CsvHelper / direct (in-process) | Rows |
 | Images (JPEG, PNG, TIFF, BMP) | Tika/Tesseract OCR | Page (TIFF frame) |
 | HTML | HtmlAgilityPack (existing) | None |
-| SQL text / HTML column (`nvarchar`, `varchar`, `ntext`, `text`) | Read as text; HtmlAgilityPack when markup is detected | Row |
+| SQL text / HTML column, any table or view | Read as text; HTML (including entity-encoded HTML) stripped with HtmlAgilityPack; RTF via Tika | Record + column |
 
 **Scale:** OCR is the only expensive step (roughly 1-3 s per page per core). Tika is stateless and scales with replicas; in the scale-out design the processors route OCR work through a separate lane with its own concurrency limit (section 9.4), and section 9.6 holds the capacity estimate. Handwriting OCR runs on a vision model pool in the inference tier at lower priority than chat (section 9.3).
 
@@ -258,6 +259,41 @@ flowchart TD
 - **Answers:** the model answers in the question's language and quotes sources in their own language.
 - **UI:** right-to-left rendering with `dir="auto"` per message, and locally bundled Noto Nastaliq Urdu and Noto Naskh Arabic fonts (no CDN).
 - **OCR:** Tesseract `eng+urd+ara`; Urdu Nastaliq scans are a known weak spot and escalate to the vision model (section 5.1).
+
+### 5.3 Source records: any table, text columns and linked files (PROPOSED)
+
+**Requirement (2026-11-20):**
+- Content can be in any table and column, and the names are not known in advance.
+- Text and HTML columns are indexed with the HTML stripped.
+- Files are downloaded by URL: a configured base URL plus the file link in the SQL record. The files may sit on network drives or any server.
+- Each file stays linked to its SQL record in the vector store.
+
+Plan: [development-plan.md - Source Records and Web Files (RF)](development-plan.md#source-records-and-web-files-rf---proposed).
+
+```mermaid
+flowchart LR
+    subgraph SQL["SQL Server (any table or view, chosen from the catalog)"]
+        Row["Row<br/>key, metadata columns,<br/>text/HTML columns, file link"]
+    end
+    Row -->|text/HTML column| Clean["Sniff + strip HTML<br/>normalize"]
+    Row -->|file link| Res["Resolve link<br/>strip prefix, fix slashes, encode,<br/>base URL + allowed host check"]
+    Res --> Dl["Authenticated download<br/>(None / Windows / Basic / Header)"]
+    Dl -->|login page, 401/403, 404| Fail["Part failed with reason<br/>(record still indexed)"]
+    Dl --> Cache["Extracted-text cache<br/>(by content hash)"]
+    Cache --> Ext["DF extraction<br/>(PDF, OCR, Word, Excel, CSV, handwriting)"]
+    Clean --> Chunk
+    Ext --> Chunk["Chunks per part"]
+    Row -->|metadata columns| Hdr["Record header + record payload<br/>(label, selected fields, record URL)"]
+    Hdr --> Chunk
+    Chunk --> Q[("Qdrant points<br/>source_key = mapping + row key<br/>part_key = text:col / file:col<br/>record fields, file name, page, ACL")]
+```
+
+- **Any table or column, safely.** The admin picks tables, views and columns from the live SQL catalog. Names are validated against the catalog and quoted, and no free-form SQL or `WHERE` clause can be entered; a filtered or joined source is a view created by the DBA. Tables without change tracking and views use a modified-date column or a scheduled full scan with row hashes.
+- **One record, several parts.** A row becomes one source record whose parts are its text/HTML columns and its linked files. Every chunk carries `source_key` (mapping plus row key) and `part_key`, so a change to one column, a new file link or a deleted row updates exactly the affected points.
+- **Linking file and record.** Selected record columns are stored in each chunk's payload and rendered into a short header that is embedded with the chunk (not stored in the chunk text). A question about a case number or title therefore finds content inside the record's files. Citations show the record label, the file name and the page, and link to the file and the record in the legacy application, where the user's own login applies.
+- **Files by URL only.** Links are normalized (configured prefixes such as `\\fileserver\docs\` removed, backslashes turned into slashes, each segment URL-encoded once, so Urdu and Arabic file names work), joined to the file source's base URL, and must stay under that base URL and an allowed host. Redirects are checked, and a login page is detected and reported, never indexed. Several file sources (servers) can be configured.
+- **Shared files.** A file linked from several records is downloaded and extracted once (content-hash cache) but indexed for each record, so each keeps its own context and access rules.
+- **Authentication** is configured per file source: none, Windows (Negotiate/NTLM service account), Basic, an API-key/token header, or forms login as a last resort. The mechanism is still to be confirmed (development-plan PA18; RF.0 probes it).
 
 ---
 
@@ -849,7 +885,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 
 > Update this section as decisions are made or requirements change.
 >
-> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA17 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
+> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA20 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
 
 - [x] **Embedding model - POC assumption (PA6, revised 2026-11-20 for English, Urdu and Arabic):** a multilingual model, default `qwen3-embedding:0.6b` (1024 dimensions), chosen by the ML.0 evaluation against `bge-m3` and `nomic-embed-text` before real content is indexed (section 5.2). Later changes go through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
@@ -869,14 +905,14 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [x] **Runtime - DECIDED (2026-11-20): .NET 10 LTS** (Stage 1 of the same plan).
 - [ ] Embedding model choice for production (POC: `qwen3-embedding:0.6b` subject to ML.0, PA6).
 - [x] **Content languages - DECIDED (2026-11-20):** English, Urdu and Arabic, including cross-language questions (section 5.2).
-- [ ] Urdu script style in scanned documents: mostly Nastaliq (calligraphic, harder for OCR) or Naskh? Recorded in ST.3; affects OCR accuracy and how many pages escalate to the vision model.
-- [ ] Exact list of SQL tables/columns holding text/HTML content (DF.19, with their collations) and web-served file paths (PA16; no files are stored in the database) � **needed for `LocalRag.Data.Sql` schema mapping**.
+- [ ] Urdu script style in scanned documents: mostly Nastaliq (calligraphic, harder for OCR) or Naskh? **POC assumption PA19:** a mix, sized for the worst case (Nastaliq). DF.0 measures both, and ST.3 records the actual share.
+- [x] **Tables and columns - ANSWERED (2026-11-20):** content can be in any table, view or column, so nothing is hard-coded. The admin selects them from the live catalog, and HTML is stripped (section 5.3, PA20). Still needed for RF.0: DBA access to the catalog and a few sample rows, and change tracking enabled on the largest tables where possible.
 - [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables � confirm DBA access to enable this.
 - [ ] Authentication and authorization - **design proposed (section 8)**, implementation pending. Decisions needed:
   - (1) the identity provider: AD FS, Entra ID or Keycloak with OIDC (recommended), or Windows Integrated Authentication;
   - (2) the directory groups to map to `LocalRag.User` / `LocalRag.Admin` / `LocalRag.Auditor`;
   - (3) whether admins also need data access beyond their own groups (default: no).
-- [ ] Confirm the legacy web application's base URL, SQL path format, supported document types, and authentication mechanism for a non-interactive worker service identity.
+- [ ] The legacy web application's (or file servers') base URL(s) and the authentication mechanism for a non-interactive worker service account. **POC assumption PA18:** None, Windows, Basic or a header token are supported; RF.0 identifies the mechanism by requesting one file URL without credentials. The supported document types are covered by DF.
 - [ ] Define how legacy document permissions map to chat users and citation access before exposing protected document content - **needed for section 8.4**: the legacy application's permission tables and columns per source, and how users and groups are identified there (AD group names, legacy role ids or departments), so they can be matched to identity-provider claims.
 - [ ] SQL plugin data scoping: which user attributes restrict structured rows (for example region, department or customer assignment), and where those assignments are stored.
 - [x] **Scalability targets - DECIDED (2026-11-20):** 1,000 peak concurrent users; 3 s response time; about 200,000 documents; 1% daily change. Capacity model in section 9.6.
@@ -887,7 +923,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [ ] Confirm the peak usage assumption of one question per user per minute (it sizes the inference tier). **POC assumption PA2.**
 - [ ] Which replica exactly: an AlwaysOn readable secondary or a reporting copy (restore, log shipping or replication)? What is its typical lag, and is a dedicated read-only login available on it? What maximum ingestion read load is allowed on the primary and the legacy web app, especially for the initial 200,000-document load? **POC assumption PA3.**
 - [ ] Average document length (pages or words) and the share of documents that are scanned images. **Updated 2026-11-20:** OCR is now in scope (section 5.1); scanned pages are OCR'd instead of failed. **POC assumption PA13** (30% scanned, about 10 pages each) sizes the OCR pool until ST.3 measures it.
-- [x] **Where files live - ANSWERED (2026-11-20):** SQL Server columns hold only text (HTML or plain text); files are reached through SQL file paths on the legacy web application, so file names and types come from the path and the HTTP `Content-Type` (PA16). Still to confirm: no files are kept on a file share instead, and which file formats the web application actually serves (for the `Extraction:Tika:AllowedTypes` list).
+- [x] **Where files live - ANSWERED (2026-11-20):** files may sit on network drives or any server, but the application always downloads them by URL. The SQL record holds the details and a file link, the application prepends a configured base URL, and each file is linked to its record in the vector store (section 5.3, PA16). The file name and type come from the link and the HTTP response. Still to confirm in RF.0: the link formats in use and which file formats are served (for the `Extraction:Tika:AllowedTypes` list).
 - [x] **OCR languages - DECIDED (2026-11-20):** English, Urdu and Arabic (`eng+urd+ara`, PA12), using a derived Tika image with the extra Tesseract models.
 - [x] **Handwriting - DECIDED (2026-11-20):** must be searchable. Handwritten and low-quality pages go to a vision-language model (PA13, PA17; development-plan DF.18). Accuracy is measured, not guaranteed.
 - [ ] Real samples for DF.0, ML.0 and the handwriting accuracy gate: scanned PDFs, Excel and CSV files, Urdu and Arabic documents, and at least 20 handwritten pages per language. None supplied yet; self-made fixtures are used until then.

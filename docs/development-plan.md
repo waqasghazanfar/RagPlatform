@@ -19,12 +19,13 @@
 - **Single-node architecture**: chat history lives in the Blazor component, state is SQLite on a shared volume, and ingestion is one sequential loop that loads every changed BLOB at once (it fails above 2,100 changed rows and leaves stale chunks after deletes or shorter documents). The scale-out design is proposed in `solution-design.md` section 9; the plan is [Scalability](#scalability---proposed). Targets were decided on 2026-11-20: 1,000 concurrent users, 3 s, 200,000 documents, 1% daily change; Docker first, then Kubernetes; PostgreSQL. Its Stage SC fixes the defects that already affect today's data size.
 - **Document format coverage is incomplete:** ingestion handles only text-layer PDFs (PdfPig), `.docx` body paragraphs (OpenXml) and HTML. Scanned/image-only PDF pages produce empty text silently; Word tables, headers, footers, footnotes and text boxes are dropped; `.doc`, Excel (`.xlsx`/`.xls`), CSV/TSV, plain text and image files are not supported; and the parser is chosen from the mapping's fixed `ContentKind`, not from the file content. Citations carry no page or sheet. The plan is [Document Format Coverage (DF)](#document-format-coverage-df---proposed); the design is `solution-design.md` section 5.1.
 - **Sources, languages and handwriting (answers of 2026-11-20):**
-  - SQL Server columns hold only text (HTML or plain text), never files. All PDFs, scans, Word, Excel and CSV files come from the legacy web application through SQL file paths (PA16).
+  - SQL Server columns hold only text (HTML or plain text), never files. All PDFs, scans, Word, Excel and CSV files are downloaded by URL: a SQL record holds the details and a file link, and the application prepends a configured base URL (PA16). Files may physically sit on network drives or other servers, but the application only uses the URL.
+  - **Any table and column** can hold content, so mappings are chosen by the admin from the live schema, and each file stays linked to its record in the vector store; see [Source Records and Web Files (RF)](#source-records-and-web-files-rf---proposed).
   - Today the worker reads only `VARBINARY` BLOB columns and full URLs, so **text and HTML stored in database columns are not ingested** (DF.19).
   - Content is in **English, Urdu and Arabic**. The current embedding model `nomic-embed-text` is English-centric, the chunker counts words (Urdu and Arabic need more tokens per word), and the UI has no right-to-left support; see [Multilingual (ML)](#multilingual-ml---english-urdu-arabic---proposed).
   - **Handwriting must be searchable**, which Tesseract cannot do reliably; a vision-language OCR engine is planned (DF.18).
 - **Dev Ollama app fixed (2026-11-20):** it was listening on `0.0.0.0` (exposed to the network) with a 256K context, which overrode the `OLLAMA_CONTEXT_LENGTH=8192` environment variable. The app settings (`%LOCALAPPDATA%\Ollama\db.sqlite`, backup in `backup-20261120`) now set **127.0.0.1 only, 8K context** and selected model `qwen3:8b` (it still pointed at the deleted `qwen27b`). Verified in the server log and `GET /api/tags`. The Compose `ollama` service is unaffected.
-- **File-path ingestion is not implemented:** the existing URL pipeline expects full URLs and uses the HTML parser. The required base URL + SQL file path workflow for authenticated PDF/Word downloads is a pending follow-up; see the section after Phase 8.
+- **File-path ingestion is not implemented:** the existing URL pipeline expects full URLs and uses the HTML parser, a mapping has a single source column, and no record fields reach the vector store. The plan is [Source Records and Web Files (RF)](#source-records-and-web-files-rf---proposed).
 - Solution `RagPlatform.sln` exists with 10 projects scaffolded:
   `LocalRag.Shared`, `LocalRag.Web` (default Blazor Server template, not yet customized), `LocalRag.Orchestration`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`, `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.Ingestion.Worker`, `LocalRag.SyncState`.
 - **Phase 0 is complete** � see [Phase 0 status](#phase-0--foundations--shared-contracts) below. `LocalRag.Shared` now contains the full set of shared contracts; template `Class1.cs` placeholders removed from `LocalRag.Shared` and `LocalRag.Orchestration`.
@@ -59,8 +60,11 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | PA13 | For OCR sizing until ST.3 measures it: 30% of documents are scanned, and scanned documents average 10 pages. **Handwriting must be searchable (confirmed 2026-11-20):** handwritten pages go to the vision-language OCR engine (DF.18); assume 5% of OCR pages are handwritten. | DF capacity, DF.18, SI.4, SX.3 | The initial full load. |
 | PA14 | Spreadsheets and CSV files are indexed as text for lookup questions ("what is the value of X for Y"). Sheets larger than `Extraction:MaxRowsPerSheet` (default 100,000) index the first rows and record a `Truncated` warning. Totals, averages and other aggregations are answered by SQL functions, not by RAG. **No password-protected files are expected (confirmed 2026-11-20).** If one appears anyway, it fails with reason `Encrypted`; there is no password store. | DF.3, DF.6, DF.7 | The initial full load. |
 | PA15 | The OCR and legacy-format engine is an Apache Tika server sidecar from the 3.x maintenance line, using the `-full` image that includes Tesseract (DF-D2). **Confirmed 2026-11-20:** a Java sidecar is acceptable on-premises. Tika 4.x is evaluated after the POC. | DF.0, DF.10, DF.13 | - |
-| PA16 | **Confirmed 2026-11-20:** SQL Server columns hold only text (HTML or plain text), never files. Files are reached only through SQL file paths on the legacy web application (the web-served files follow-up), so the file name and extension come from the path and the type hint from the HTTP `Content-Type`; no file-name or MIME column is needed. `PdfBlob`/`WordBlob` stay for compatibility but are not expected to be used. | DF.12, DF.19, Follow-up | Confirm that no files are kept on a file share instead. |
+| PA16 | **Confirmed 2026-11-20:** SQL Server columns hold only text (HTML or plain text), never files. Files may physically sit on network drives or other servers, but **the application always downloads them by URL**: the SQL record holds the details and a file link, and the application prepends a configured base URL (RF.4). The file name and extension come from the link (or `Content-Disposition`) and the type hint from the HTTP `Content-Type`; no file-name or MIME column is needed. Each file is linked to its SQL record in the vector store (RF-D1, RF.7). `PdfBlob`/`WordBlob` stay for compatibility but are not expected to be used. | DF.12, DF.19, RF | - |
 | PA17 | Handwriting OCR uses a vision-language model served like the chat model (OpenAI-compatible; `qwen3-vl:8b` on Ollama for development). On the CPU dev machine it handles only small test sets; volume needs the GPU tier (PA7). Accuracy on Urdu and Arabic handwriting is unknown until measured on real samples (DF.18) and is not guaranteed. | DF.18, SL.3 | The initial full load. |
+| PA18 | The web application's base URL and login mechanism are not yet known. The worker supports `None`, `Windows` (Negotiate/NTLM), `Basic` and `Header` (API key or token) authentication per file source, with `FormsLogin` as a last resort (RF.6). RF.0 identifies the mechanism by probing one file URL. Development and tests use an in-process file server. | RF.4-RF.6 | Production file ingestion. |
+| PA19 | The Urdu script style in scans is not yet known. Plan for a mix and size for the worst case (Nastaliq): DF.0 measures Tesseract on both styles, and Nastaliq pages with low quality escalate to the vision engine (DF.18). ST.3 records the actual share. | DF.0, DF.18, DF capacity | The initial full load. |
+| PA20 | **Confirmed 2026-11-20:** content can be in any table, view or column; names are not known in advance. Mappings are created in the admin UI from the live catalog (RF.2). Tables without change tracking and views use a modified-date column or a scheduled full scan (RF.3). | RF.1-RF.3, DF.19 | - |
 
 ### Stage readiness
 
@@ -96,15 +100,19 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | SV | **Blocked** | SX | GPU serving (PA7). |
 | SD | Phase 2 | SV phase 1 | An on-premises Kubernetes cluster. |
 | DF.0 (Tika spike) | Ready | Stage 1 | None for the spike (self-made fixtures are enough). A few real samples (a scanned PDF, an Excel file, a CSV) improve the findings. |
-| DF.1-DF.10, DF.13-DF.16 | Ready with PA12-PA17 | DF.0 | - |
+| DF.1-DF.10, DF.13-DF.16 | Ready with PA12-PA20 | DF.0 | - |
 | DF.11-DF.12 | Ready | DF.1 and SC.1-SC.3 (both change the chunk payload and the pipeline) | Failure persistence needs SC.4; until then failures are logged and counted in the cycle summary. |
 | DF OCR capacity sizing | **Blocked** | ST.3 | The representative document sample (real scanned share and OCR seconds per page; PA13 until then). |
 | DF.17 (extracted-text cache) | Ready | SS and DF.1 | - |
 | DF.18 (handwriting OCR) | Partly ready | DF.10 | Development runs on CPU with `qwen3-vl`; production volume needs GPU (PA7); the accuracy gate needs real handwritten samples in English, Urdu and Arabic. |
-| DF.19 (SQL text/HTML columns) | Ready | DF.1 | Real table and column names (open item in `solution-design.md` section 10). |
+| DF.19 (SQL text/HTML columns) | Ready | DF.1 and RF.1-RF.2 (mapping model and schema browser) | - (any table or column, PA20) |
 | ML.0 (language evaluation) | Ready | Stage 2 | Self-made English/Urdu/Arabic documents and questions; real samples improve it. |
 | ML.1-ML.8 | Ready | ML.0 (ML.6 also Stage 3) | - |
-| Follow-up: web-served files | **Blocked** | AC | The legacy base URL, path format and service authentication. |
+| RF.0 (discovery) | Ready | - | DBA access to the catalog and a few sample rows; network access from the worker host to one file URL. |
+| RF.1-RF.5, RF.7, RF.8, RF.10, RF.11 | Ready | DF.1 and SC.1-SC.3 (RF.1 also SS for the EF migration) | Developed against a SQL Server test database and an in-process file server. |
+| RF.6 (web application authentication) | Partly ready | RF.0 | `None`, `Basic` and `Header` are ready; `Windows` and `FormsLogin` depend on the RF.0 probe (PA18). |
+| RF.9 (record ACLs) | **Blocked** | AC | The legacy permission model (PA9). |
+| RF production rollout | **Blocked** | RF.0-RF.11 | The real base URL, login mechanism and service account (PA18). |
 | Phase 9 | Optional | Stage 2 | Data-residency approval. |
 
 ### Coding order
@@ -139,6 +147,10 @@ flowchart LR
     S2 --> ML0["ML.0<br/>language evaluation"]
     ML0 --> ML["ML multilingual<br/>(EN, UR, AR)"]
     ML --> SX
+    SC --> RF["RF source records<br/>+ web files"]
+    DF --> RF
+    AC --> RF9["RF.9 record ACLs"]
+    RF --> SX
 ```
 
 1. Modernization Stage 0 -> Stage 1 (Gate 1) -> Stage 2 (Gate 2) -> Stage 3 (Gate 3) -> Stage 4. Security H can be merged at any point.
@@ -149,7 +161,8 @@ flowchart LR
 6. SX on a single host, with Ollama as the model server behind the gateway.
 7. Document format coverage: the DF.0 spike can run any time after Stage 1. DF.1-DF.10 follow, in parallel with item 2. DF.11-DF.12 start after SC.1-SC.3 because both change the chunk payload and the ingestion pipeline. DF must be complete before the initial full load; the SI OCR lane (dashed edge) applies once both exist.
 8. Multilingual: ML.0 after Stage 2. **ML.1 (embedding model and vector size) must land before any real content is indexed**, because changing it later needs a full re-index. ML.6 follows Stage 3.
-9. Blocked items start as their inputs arrive (see the table above).
+9. Source records and web files: RF.0 discovery can run now (no code). RF.1-RF.8 follow DF.1 and SC.1-SC.3, in parallel with the rest of DF; DF.19 uses the RF.1 mapping model. RF.9 follows AC. RF must be complete before the initial full load, because files reach the system only through it.
+10. Blocked items start as their inputs arrive (see the table above).
 
 ---
 
@@ -319,10 +332,10 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 | Step | Project | Task |
 |---|---|---|
-| 8.1 | `LocalRag.SyncState` | Extend schema: `PendingCommands` table (reset, re-ingest), admin settings table (connection string and `IngestionSourceMapping` records). Base URL configuration remains follow-up work. |
+| 8.1 | `LocalRag.SyncState` | Extend schema: `PendingCommands` table (reset, re-ingest), admin settings table (connection string and `IngestionSourceMapping` records). Base URL configuration moves to Stage RF (RF.1, RF.4). |
 | 8.2 | `LocalRag.SyncState` | Add `Microsoft.AspNetCore.DataProtection`-based encryption for stored connection strings/API keys. |
 | 8.3 | `LocalRag.Orchestration` | Make `ISystemInstructionProvider` read from `LocalRag.SyncState` instead of static config; support live reload. |
-| 8.4 | `LocalRag.Web` | Build admin pages: system instructions editor, SQL connection management (masked), table/column mapping CRUD, "reset vector store" and "re-ingest" trigger buttons (write to `PendingCommands`). A base URL editor remains follow-up work. |
+| 8.4 | `LocalRag.Web` | Build admin pages: system instructions editor, SQL connection management (masked), table/column mapping CRUD, "reset vector store" and "re-ingest" trigger buttons (write to `PendingCommands`). A base URL editor and the schema browser move to Stage RF (RF.2, RF.4). |
 | 8.5 | `LocalRag.Ingestion.Worker` | Poll `PendingCommands` each cycle; handle `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear checkpoints for selected mapping(s)). |
 | 8.6 | `LocalRag.Data.Sql` | Add allow-list validation for admin-supplied table/column names (query `INFORMATION_SCHEMA`) before building dynamic queries. |
 
@@ -569,7 +582,7 @@ The model stays `mistral` in this stage, so behaviour changes are limited to the
 - Stage AU needs Platform Modernization Stage 1 (10.0.x packages), Scalability SS.1-SS.3 (PostgreSQL with EF migrations, which delivers AU.7 and gives AU.8 its schema changes) and the identity-provider decision (POC: assumption PA8).
 - Stage AC needs the legacy permission-model answers (Open Questions).
 - Stage SQ needs the real SQL plugin schema (Platform Modernization M.5c) and the SQL data-scoping answer.
-- The web-served files follow-up reuses Stage AC; it must not invent its own permission model.
+- Source records and web files (Stage RF, step RF.9) reuse Stage AC; they must not invent their own permission model.
 
 ```mermaid
 flowchart LR
@@ -581,7 +594,7 @@ flowchart LR
     Perm{{"Input:<br/>legacy permission model"}} --> AC
     AU --> SQ["Stage SQ<br/>User-scoped SQL functions"]
     M5{{"Input: real SQL schema<br/>+ scoping attributes"}} --> SQ
-    AC --> FU["Follow-up<br/>Web-served files"]
+    AC --> FU["Stage RF.9<br/>Record ACLs for<br/>source records and files"]
 ```
 
 ### Stage H - Platform hardening (no dependencies)
@@ -697,7 +710,7 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 | SC.3 | Replace and delete semantics (A9) | Add a `source_version` payload field (the change-tracking version, or the content hash for URLs). After upserting a document's chunks, delete that `source_key`'s points where `source_version` differs. For `D` operations, delete every point for that `source_key`. Add `IVectorStore.DeleteBySourceAsync(sourceKey, exceptVersion?)` and a `source_key` payload index. |
 | SC.4 | Failure isolation (A8) | Add a per-document status table: key, version, status, attempts, last error and timestamps. A failed document is recorded and skipped, the watermark still advances, and failed documents are retried on later cycles up to `Ingestion:MaxDocumentAttempts`. The admin UI lists failures with a retry button. **Requires EF migrations (SS.1 / AU.7).** |
 | SC.5 | Embedding batches (A12) | Add `Ingestion:EmbeddingBatchSize` (default 32) and embed each document's chunks in bounded batches. |
-| SC.6 | URL / file-path checks (A11) | Store `ETag` / `Last-Modified` and send `If-None-Match` / `If-Modified-Since`; a `304` skips the download. Add `LastCheckedUtc` and `Ingestion:UrlRecheckInterval` so each cycle rechecks only the due URLs, capped per cycle. Enforce a maximum response size. Apply the same rules to the web-served files follow-up. |
+| SC.6 | URL / file-path checks (A11) | Store `ETag` / `Last-Modified` and send `If-None-Match` / `If-Modified-Since`; a `304` skips the download. Add `LastCheckedUtc` and `Ingestion:UrlRecheckInterval` so each cycle rechecks only the due URLs, capped per cycle. Enforce a maximum response size. Apply the same rules to web-served files (RF.5). |
 | SC.7 | Prompt budget (A1, partial) | Delivered by Modernization step M.4 (history trimming, `RagPluginOptions` binding); not duplicated here. |
 | SC.8 | Tests | More than 2,100 changed keys in one cycle; a shorter document removes its stale chunks; a deleted row removes its points; a watermark older than the minimum valid version triggers a snapshot; a poison document does not block the table; a `304` skips parsing; embedding batch sizes are respected; cancellation reaches SQL. |
 | SC.9 | Chat SQL on the read replica | Point the web host's `Sql:ConnectionString` at the replica: for an AlwaysOn secondary, use the listener with `ApplicationIntent=ReadOnly` (read-only routing must be configured) or the secondary directly; for a reporting copy, use its server name. Use a dedicated login with `SELECT` only on the tables exposed to the SQL plugin. The worker keeps its primary connection. Add replica reachability (and lag, where it can be queried) to the readiness check. |
@@ -817,20 +830,70 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 
 ---
 
-## Follow-up - Web-served files from SQL paths - NOT IMPLEMENTED
+## Source Records and Web Files (RF) - PROPOSED
 
-**Goal**: Ingest files served by a legacy web application, in every DF format (text and scanned PDF, Word, Excel, CSV, images, handwriting), using a configurable base URL and file paths read from mapped SQL rows. **Per PA16 this is the only route for files** (SQL Server columns hold text or HTML, handled by DF.19), so it is on the critical path for document content once its inputs arrive. Preserve the existing SQL BLOB ingestion path for compatibility.
+**Replaces the earlier "Follow-up - Web-served files from SQL paths".** **Planning only; no code yet.** Design: `solution-design.md` section 5.3.
 
-| Area | Required work |
+**Requirements (confirmed 2026-11-20):**
+- **Any table or column.** Content can be in any table and any column. The admin chooses them; nothing is hard-coded, and the system must not depend on knowing the names in advance.
+- **Text and HTML are cleaned.** Text and HTML columns are indexed, with HTML stripped to readable text.
+- **Files come by URL only.** Files may physically sit on a network drive or any server, but the application always downloads them over HTTP(S). A SQL record holds the details and a file link; the application prepends a configured base URL to the link, downloads the file and indexes it.
+- **Record and file stay linked.** In the vector store, every chunk of a file carries the identity and selected details of its SQL record. A search can therefore find a file through the record's details, and every answer can name both the record and the file.
+
+**Still open:** the web application's base URL and login mechanism (PA18; RF.0 probes it), and real samples.
+
+**What the current code does:**
+- `IngestionSourceMapping` has one table, one key column and one source column (BLOB or full URL).
+- The citation label only supports `{TableName}` and `{KeyValue}`.
+- Change tracking is required, so views and tables without change tracking cannot be used.
+- No other record fields reach the vector store, so a file's chunks are not linked to their record's details.
+- Text and HTML columns are not read (DF.19).
+
+### Decisions
+
+| # | Decision | Rationale |
+|---|---|---|
+| RF-D1 | **The SQL record is the unit of indexing.** A mapping turns each row into one *source record* with *parts*: zero or more text/HTML columns and zero or more file-link columns. Every chunk carries `source_key` (mapping + row key) and `part_key` (which column it came from). | Links each file to its record. Replace and delete operations (SC.3) work per record and per part. |
+| RF-D2 | **Record context goes into both the payload and the embedding.** Selected record columns are stored in the payload, and a short *record header* rendered from a template (for example `Case 2019/44 - Land dispute - 2019-03-02`) is prepended to each chunk's text **for embedding only**. The stored chunk text stays as extracted. | A question that names a case number, title or date finds the file's chunks, not only the row. Citations still quote the source faithfully. |
+| RF-D3 | **Files are always fetched by URL** from a configured *file source* (base URL, allowed hosts, authentication). The worker never mounts network shares. | Matches the confirmed setup, keeps credentials in one place and stays within the HTTP security controls. |
+| RF-D4 | **Identifiers are chosen from the live catalog, never typed as SQL.** Table, view and column names are validated against `sys.objects`/`sys.columns` and quoted. The admin cannot enter `WHERE` clauses or joins; when rows need filtering or joining, the DBA creates a view. | "Any table or column" without SQL injection, and without an LLM or admin writing free-form SQL. |
+| RF-D5 | **The same file linked from several records is indexed once per record**, but downloaded and extracted only once (content-hash cache, DF.17). | Each record keeps its own context and ACL. OCR, the expensive step, is not repeated. |
+| RF-D6 | **Change detection is chosen per mapping:** change tracking (tables), a modified-date or `rowversion` column, or a scheduled full scan with row hashes (views and small tables). | Views and many legacy tables cannot use change tracking. |
+
+### Steps
+
+| Step | Task | Details |
+|---|---|---|
+| RF.0 | Discovery with the DBA and the web application owner (1-2 days, no code) | (a) List candidate tables and views, their keys, row counts and whether change tracking can be enabled. (b) Sample about 20 file links per table and classify them: relative path, backslash path, UNC path (`\\server\share\...`), drive path (`D:\Uploads\...`), full URL, handler URL (`download.aspx?id=123`), encoding of spaces and Urdu/Arabic file names. (c) **Probe the login mechanism** from the worker host with an unauthenticated `GET` of one file URL: `401` with `WWW-Authenticate: Negotiate/NTLM` means Windows authentication; `401 Basic` means Basic; a `302` to a login page means forms login; `200` with the file means no login. (d) Check whether files sit behind more than one server or base URL. **Exit:** the file-source settings (RF.4) and the authentication mode (RF.6) are known; PA18 is updated. |
+| RF.1 | Source-record mapping model (`LocalRag.Shared`, `LocalRag.SyncState`) | Replace the single-column mapping with `SourceRecordMapping`: `Id`; `Schema` and `ObjectName` (table or view); `KeyColumns` (1..n; composite keys are joined into a canonical string); `TextColumns` (0..n, each with a display name); `FileLinkColumns` (0..n, each bound to a file source); `MetadataColumns` (0..n, each with a display name; stored in the payload and usable in templates); optional `TitleColumn`; `CitationLabelTemplate` and `RecordHeaderTemplate` with `{ColumnName}` placeholders for any mapped column; `RecordUrlTemplate` (optional link to the record in the legacy application, for example `https://legacy/case.aspx?id={Key}`); `ChangeDetection` (RF.3); the OCR settings from DF.12; and the ACL settings (RF.9). At least one text or file column is required. **Migration:** an EF migration converts existing mappings (`PdfBlob`/`WordBlob` become a legacy BLOB part, and `Url` becomes a file-link column with a file source that allows absolute URLs), so their meaning does not change silently. |
+| RF.2 | Schema browser and validation (`LocalRag.Data.Sql`, admin UI) | `ISchemaCatalog` lists schemas, tables and views, and their columns with data type, length, collation, nullability, primary key and change-tracking status (`sys.objects`, `sys.columns`, `sys.indexes`, `sys.change_tracking_tables`; SQL Server 2012 compatible). The admin picks objects and columns from lists. The validator checks that every name exists in the catalog (case-insensitive), then quotes it with `SqlIdentifier.Quote` and qualifies it with the schema. It also checks the type per role: text columns must be `char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext` or `xml`; file links a string type; keys an integer, `uniqueidentifier` or string; metadata any non-binary scalar, converted to an invariant string. A **dry run** for a mapping reads 10 rows and shows, without indexing: resolved file URLs, HTTP status, detected format, extracted character counts, the rendered label and header, and HTML-stripping output. Dry run and preview are Admin-only and audited (AU), because they show production data. |
+| RF.3 | Change detection per mapping | `ChangeTracking` (SC.1 and SC.2; tables with a primary key). `ModifiedColumn` (a `datetime` or `rowversion` watermark, paged by key). `FullScan` (a scheduled page-through computing a hash of the mapped columns per row and comparing it with the stored hash; for views and small tables). Deletes: `ChangeTracking` reports them directly; the other modes reconcile the key set on a schedule (`Ingestion:KeyReconcileInterval`) and delete records whose keys disappeared. All modes honor the SQL read caps (SI.3). |
+| RF.4 | File link resolution (`FileLinkResolver`) | Configuration `Ingestion:FileSources:{id}`: `BaseUrl`, `AllowedHosts`, `StripPrefixes` (for example `\\fileserver\docs\` or `D:\Uploads\`, removed case-insensitively), `AllowAbsoluteUrls` (default false; host must be allowed), `AllowQueryString` (for handler links) and `Auth` (RF.6). Several file sources can exist; a file-link column is bound to one, or to a lookup from a server-code column to a file source when files are spread across servers. Resolution: trim; empty or `NULL` means the record has no file part; strip configured prefixes; turn `\` into `/`; collapse duplicate slashes; reject `..` segments, schemes other than `http`/`https`, control characters and UNC/drive paths left after stripping (`InvalidLink`); percent-encode each segment as UTF-8 after decoding it once, so already-encoded links are not double-encoded; join with the base URL using exactly one slash; then check the final URL is under the base URL and on an allowed host. Unit tests cover Urdu and Arabic file names, spaces, `#`, `%`, `+`, mixed slashes, UNC and drive prefixes, absolute URLs, traversal attempts and handler links. |
+| RF.5 | File download (`FileDownloader`) | Typed `HttpClient` with the SO.3 resilience pipeline. Automatic redirects are off; up to 3 redirects are followed manually, only to allowed hosts. The response is streamed to a temporary file (deleted afterwards), capped at `Extraction:MaxFileBytes` (DF.3), with conditional requests (SC.6). Outcome mapping: `404`/`410` gives `FileNotFound`; `401`/`403` gives `AccessDenied`; an HTML response or a redirect to a login path when a file is expected gives `LoginPage` (never parsed as content); `5xx` and timeouts are transient. These reasons join the DF failure reasons. The response `Content-Type` and the file name from the link or `Content-Disposition` are passed to DF.2 as hints. A SHA-256 hash of the content keys the DF.17 extracted-text cache, so a file linked from several records is extracted once (RF-D5). |
+| RF.6 | Web application authentication | Per file source, `Auth:Mode`: `None`; `Windows` (Negotiate/NTLM with a dedicated service account; the Linux worker container needs a Kerberos keytab, or the `gss-ntlmssp` package for NTLM, verified in RF.0); `Basic` (HTTPS only); `Header` (API key or bearer token); `FormsLogin` (last resort: posts the login form and keeps the cookie; fragile, used only if the web application offers nothing else). Secrets come from the secret store or environment, are never written to logs, URLs, payloads or citations, and the service account has read-only access to the files. **POC assumption PA18.** |
+| RF.7 | Record linkage in the vector store | Every chunk's payload: `mapping_id`, `object` (schema and name), `record_key`, `source_key` (`{mapping_id}:{record_key}`, SC.3), `part_key` (`text:{column}` or `file:{column}`), `part_kind`, `file_link` (the original database value) and `file_name`, `content_hash`, `record` (the mapped metadata columns, capped at 2 KB), `record_label`, `record_url`, locators (page, sheet, rows), `lang` (ML.3), `acl` (AC) and `source_version`. Payload indexes on `source_key`, `mapping_id` and `part_kind`. The embedded text is the record header plus the chunk text (RF-D2). Point IDs are deterministic from `source_key`, `part_key` and chunk index. **Update rules:** a metadata-only change re-renders the header and re-embeds from the DF.17 cache, without downloading or OCR; a changed file link deletes the old file part's points and fetches the new file; a changed text column replaces only that part; a deleted row deletes every point of its `source_key`; a file that returns `FileNotFound` on `Ingestion:FileMissingDeleteAfter` consecutive checks (default 2) has its part's points deleted, so content removed from the server stops being searchable. |
+| RF.8 | Retrieval and citations | The RAG plugin gives the model a short context block per chunk (`Record: {record_label}; File: {file_name}; Page 4`) and groups results from the same record. Citations show the record label, the file name and the locator. They link to the file's URL on the legacy application and, when configured, to the record page; the user's own browser session authenticates there, and the worker's credentials never reach the browser. Optional filters by mapping or metadata field come later (SR). |
+| RF.9 | Authorization | Reuse Stage AC: the ACL is resolved per record, from the legacy permission model or from mapped ACL columns on the same row (for example a department ID mapped to directory groups). Default deny. File and text parts inherit the record's ACL, and a privileged worker must never make restricted files visible to every chat user. |
+| RF.10 | Admin and reporting | The extraction report (DF.12) gains fetch outcomes per mapping: `FileNotFound`, `AccessDenied`, `LoginPage` and `InvalidLink` counts, with example links (no secrets). Each mapping shows its record count, parts per record and its last change-detection run. |
+| RF.11 | Tests | Unit tests: identifier validation (unknown names, injection attempts such as `x]; DROP`), type checks, templates with missing or `NULL` columns, composite keys, link resolution (RF.4), redirect and host checks, login-page detection, update rules. Integration tests against a SQL Server test database (tables, a view, a table without change tracking) and an in-process HTTP file server with `None` and `Basic` authentication: a record with two text columns and one file, a shared file linked from two records (extracted once), a link change, a row delete, a file that disappears, and Urdu file names. End-to-end check against the real legacy application once RF.0 and RF.6 are done. |
+
+### Gate RF (exit criteria)
+
+- An admin configures a mapping on any table or view by choosing names from the schema browser. The dry run shows correct URLs, statuses and extracted text.
+- Files are downloaded through the configured base URL and authentication. No login page is ever indexed, and every failure has a reason.
+- A question that names record details (for example a case number) retrieves chunks from that record's file. The answer cites the record and the file, with the page.
+- Metadata changes, link changes, deleted rows and deleted files update the index correctly without repeating OCR for unchanged files.
+- HTML in text columns is stripped to readable text; no markup or script content reaches the index.
+
+### Risks
+
+| Risk | Mitigation |
 |---|---|
-| Configuration and SQL | Add a base URL to the source configuration and admin UI; map the table, row key and file-path column. Define validation and migration/compatibility for existing full-URL mappings rather than silently changing their meaning. |
-| Fetching and security | Resolve paths under the allowed HTTP(S) base and path prefix; reject absolute URLs, traversal and disallowed redirects. Use the legacy application's supported non-interactive service authentication, protect secrets, bound request size and duration, and explicitly report authentication, login-page, download and unsupported-type failures. |
-| Parsing and indexing | Reuse the DF extraction pipeline (DF.2 content detection, then the matching extractor, including OCR), then chunk, embed and update Qdrant with source identity and citation metadata. Do not treat files or login pages as HTML documents: an HTML response for a file path is a login or error page and is reported as such. |
-| Synchronization | Detect SQL path changes and independently recheck file content using validators or hashes. Reconcile deleted/moved sources and stale chunks; only advance state after successful vector updates. |
-| Authorization | Reuse the ACL model from [Security Stage AC](#security---authentication-and-role-based-access---proposed): resolve each file's ACL from the legacy permission model at ingestion, default deny, and keep ACLs in sync. A privileged worker must not make restricted files visible to every chat user. |
-| Verification | Add tests for URL resolution and rejection, authentication and login failures, PDF/Word parsing, unchanged/changed files, path changes/deletions, stale chunks, and permission enforcement. Verify an end-to-end run against a representative authenticated legacy endpoint and SQL mapping. |
-
-**Exit criteria**: An admin can configure a base URL and SQL file-path mapping, and the worker can securely fetch, parse and index a representative protected PDF and Word file. Repeated runs and changes produce correct vectors and authorized, resolvable citations without indexing a login page.
+| Unknown or unsupported login mechanism | Probe it in RF.0; support the common modes (RF.6); `FormsLogin` only as a last resort. |
+| Links in inconsistent formats | RF.0 sampling, `StripPrefixes`, decode-then-encode normalization, and `InvalidLink` reported per row in the dry run and the report. |
+| Large tables without change tracking | `ModifiedColumn` where possible; `FullScan` scheduled off-peak with read caps; ask the DBA to enable change tracking on the largest tables. |
+| Record headers drift from file content (metadata edited later) | Metadata-only changes re-embed from the cache (RF.7) without repeating OCR. |
+| Sensitive record fields copied into the payload | Only explicitly mapped metadata columns are copied (2 KB cap), and the payload has the same ACL as the content. |
 
 ---
 
@@ -839,7 +902,7 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 **Requested 2026-11-20:** the system must ingest any document, whether a text PDF, an image-based (scanned) PDF, a Word document, an Excel file or a CSV file. This section is the plan; the design and the routing diagram are in `solution-design.md` section 5.1. **Planning only; no code yet.**
 
 **Inputs confirmed 2026-11-20:**
-- **Sources (PA16):** files arrive only through the legacy web application's file paths; SQL Server columns hold text or HTML (DF.19).
+- **Sources (PA16, PA20):** files are downloaded by URL (base URL plus the record's file link, Stage RF); SQL Server columns, in any table, hold text or HTML (DF.19).
 - **Languages (PA12):** English, Urdu and Arabic, for OCR and for retrieval (Stage ML).
 - **Handwriting (PA13, PA17):** must be searchable (DF.18).
 - **Password-protected files:** none expected (PA14).
@@ -866,7 +929,7 @@ These cases are failed or flagged with a reason, not hidden.
 | PDF with a text layer | `%PDF-` | PdfPig, page by page | Page | `Encrypted`, `Corrupt`, `TooLarge` |
 | Scanned (image-only) PDF | `%PDF-` plus the per-page text-layer check (DF.4) | Tika with Tesseract OCR (`eng+urd+ara`) | Page, marked "(OCR)" | `OcrFailed`, `Timeout`; `LowQualityOcr` warning |
 | Handwritten pages (in scans or images) | Mapping flag `HandwritingExpected`, or low Tesseract quality (DF.18) | Vision-language model OCR | Page, marked "(handwriting)" | `OcrFailed`, `EngineUnavailable`; `LowQualityOcr` warning |
-| SQL text / HTML column (`nvarchar`, `varchar`, `ntext`, `text`) | Column read as text; markup sniffing decides HTML or plain text (DF.19) | HtmlAgilityPack or direct | None (row) | `NoExtractableText` |
+| SQL text / HTML column, any table or view (`char`, `nchar`, `varchar`, `nvarchar`, `ntext`, `text`, `xml`) | Column read as text; sniffing decides HTML, entity-encoded HTML, RTF or plain text (DF.19) | HtmlAgilityPack, Tika (RTF) or direct | Record label + column | Empty after cleaning: skipped, not failed |
 | Mixed PDF (some pages scanned) | As above | PdfPig for good pages, OCR for weak pages, merged by page number | Page | As above |
 | Word `.docx` / `.docm` | ZIP containing `word/document.xml` | OpenXml: body, tables, headers, footers, footnotes, endnotes, text boxes; OCR of embedded images when the text is sparse | Nearest heading | `Encrypted`, `Corrupt` |
 | Word 97-2003 `.doc` | OLE2 signature, then Tika `/detect` | Tika | None (whole document) | `Encrypted`, `Corrupt` |
@@ -927,7 +990,7 @@ These cases are failed or flagged with a reason, not hidden.
 | DF.16 | Documentation | After implementation: `solution-design.md` sections 5.1, 6.1 and 7 from PROPOSED to implemented; `project-guidelines.md` sections 2 and 4; this section's status; and the runbook (SX.6) with Tika operations and how to add OCR languages. |
 | DF.17 | Extracted-text cache (after SS) | Store each document's `ExtractedDocument` (compressed JSON) keyed by the SHA-256 of the file content and the extractor version, in PostgreSQL or on a volume. Re-chunking, an embedding-model change or a full re-index through the alias (SR.3) then reuses the text instead of running OCR again (about 600,000 pages for the corpus under PA13). Entries are deleted with their source and expire when the extractor version changes. Treat the cache as sensitive as the documents themselves (same access rules and backups). |
 | DF.18 | Handwriting OCR (vision engine) | Add `VisionOcrEngine : IOcrEngine`, calling an OpenAI-compatible chat endpoint with an image input (`Extraction:Vision:Endpoint`, `Model`, default `qwen3-vl:8b` per DF.0, `Timeout`; through the gateway after SL.2). Prompt: transcribe all text exactly as written, in its original language and script, without translating, summarizing or adding anything; write `[illegible]` for unreadable parts; output plain text only. Temperature 0, thinking off. **Routing:** a page goes to the vision engine when (a) its mapping has `HandwritingExpected = true`, or (b) Tesseract returned `LowQualityOcr` for it (low mean word confidence or dictionary-word ratio; thresholds from DF.0). Pages are rendered to images by Tika (or sent as the original image file) at a resolution capped by `Extraction:Vision:MaxImagePixels`. **Safeguards against invented text:** when Tesseract also produced text for the page, compare the two outputs and add a `LowQualityOcr` warning when they diverge strongly; treat an empty or `[illegible]`-only result as `OcrFailed`; store `Method = VisionOcr`, and label citations "(handwriting)" so users verify against the original. **Capacity:** a separate `Vision` lane with `Extraction:Vision:MaxConcurrency` (SI.4), scheduled so it never takes chat capacity at peak (gateway priority, SL.2); on CPU it is for development samples only. **Accuracy gate:** character error rate (CER) measured on at least 20 real handwritten pages per language, supplied by the business and kept outside the repository; targets are agreed after the first measurement and are not guaranteed in advance. |
-| DF.19 | SQL text and HTML columns | Add `IngestionContentKind.TextColumn` ("Text or HTML column") for `nvarchar`, `varchar`, `ntext` and `text` columns. Read the value as a string with `CommandBehavior.SequentialAccess` and `GetTextReader` for large values (SqlClient decodes `varchar` using the column collation's code page, so Arabic and Urdu text in non-Unicode columns decodes correctly as long as the collation is right; record the collations in the schema mapping). Sniff markup to choose the HTML extractor (scripts, styles and navigation removed; headings kept as section headings) or plain text, then apply the ML.2 normalization. Images inside HTML (`<img>` links or `data:` URIs) are ignored by default; `Extraction:Html:OcrInlineImages` can enable OCR of `data:` images later. `GetBlobRowsAsync` stays for `VARBINARY` columns, and a mapping validator rejects a `TextColumn` mapping on a binary column, and the reverse, with a clear message. Change tracking, replace semantics (SC.3) and labels work as for BLOBs. Tests: `nvarchar` Urdu and Arabic text, `varchar` with an Arabic collation, HTML with scripts and tables, very large `nvarchar(max)` values, empty and `NULL` values (`NULL` removes the row's points, empty fails with `NoExtractableText`). |
+| DF.19 | SQL text and HTML columns | Text columns are the `TextColumns` of an RF.1 mapping on **any table, view or column** chosen from the live catalog (PA20); several text columns of one row become sections of the same record, labelled with their display names. Supported types: `char`, `nchar`, `varchar`, `nvarchar`, `ntext`, `text` and `xml`. Read the value as a string with `CommandBehavior.SequentialAccess` and `GetTextReader` for large values (SqlClient decodes `varchar` using the column collation's code page, so Arabic and Urdu text in non-Unicode columns decodes correctly as long as the collation is right; record the collations in the schema mapping). Sniff each value (the column is never assumed to be HTML or plain): HTML tags, HTML that was stored entity-encoded (`&lt;p&gt;`, decoded once and then sniffed again), RTF (`{\rtf`, sent to Tika) or plain text. HTML is stripped with HtmlAgilityPack: scripts, styles, comments, forms and navigation are removed; entities are decoded; block elements (`p`, `div`, `br`, `li`, headings) become line breaks; headings are kept as section headings; tables become `Header: value` lines; link text is kept and URLs dropped; whitespace is collapsed. Then apply the ML.2 normalization. Values shorter than `Extraction:Text:MinChars` (default 20) after cleaning are skipped as having no content, not failed. Images inside HTML (`<img>` links or `data:` URIs) are ignored by default; `Extraction:Html:OcrInlineImages` can enable OCR of `data:` images later. `GetBlobRowsAsync` stays for `VARBINARY` columns, and the RF.2 validator rejects a text column of a binary type, and the reverse, with a clear message. Change detection (RF.3), replace semantics per part (SC.3, RF.7) and labels work as for files. Tests: `nvarchar` Urdu and Arabic text, `varchar` with an Arabic collation, HTML with scripts and tables, entity-encoded HTML, RTF, very large `nvarchar(max)` values, empty and `NULL` values (`NULL` or empty after cleaning removes that part's points). |
 
 ### OCR capacity (estimate; replaced by ST.3 measurements)
 
@@ -1059,7 +1122,7 @@ Tika is stateless, so capacity is added with replicas (`deploy.replicas` in Comp
 12. **Scalability** (targets decided 2026-11-20) - Begin with SC (scale-blocking defects; do before the initial full load) and SO (observability) right after Modernization Stage 1; ST.2 and ST.3 start when a GPU server and a document sample are available. Next, SS (PostgreSQL; the migrations work is shared with AU.7). Then, in parallel, SW (web scale-out), SI (PostgreSQL work-queue ingestion), SR (retrieval) and SL (inference gateway + GPU serving; overlaps Phase 9). Then **phase 1** SX (Docker scale-out) -> SV (1,000-user load test), and **phase 2** SD (Kubernetes) -> SV failure drills.
 13. **Document Format Coverage (DF)** (requested 2026-11-20) - Content-based detection, OCR of scanned PDFs and images (Apache Tika sidecar), full Word extraction, Excel, CSV/TSV and legacy formats, with page/sheet citations and a failure reason for every file that cannot be indexed. DF.0 after Modernization Stage 1; DF.11-DF.12 after SC.1-SC.3. Required before the initial full load.
 14. **Multilingual (ML)** (requested 2026-11-20) - English, Urdu and Arabic: multilingual embedding model (chosen by the ML.0 evaluation), normalization, token-based chunking, hybrid-search tokenization, answer language, and right-to-left UI. ML.1 must land before real content is indexed.
-15. **Follow-up** � Web-served file ingestion from SQL paths, including access control and base URL configuration. Reuses the DF extraction pipeline.
+15. **Source Records and Web Files (RF)** (replaces the earlier follow-up; requested 2026-11-20) - Any table, view or column chosen from the live schema; text/HTML columns cleaned and indexed; files downloaded by URL (base URL plus record link) with configurable authentication; each file linked to its record in the vector store. RF.0 now; RF.1-RF.8 after DF.1 and SC.1-SC.3; RF.9 after AC. Required before the initial full load.
 16. **Phase 9** � Pluggable LLM provider (optional, do last).
 
 ---

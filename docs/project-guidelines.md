@@ -50,10 +50,11 @@
 
 ### LocalRag.Ingestion.Worker
 - Polls SQL BLOBs and mapped file paths; the target design resolves paths against a configured base URL, fetches files from the legacy web app using an authorized worker identity, parses PDF/Word bytes, chunks/embeds, and updates Qdrant and the sync state store (SQLite today; PostgreSQL after Stage SS). See `solution-design.md` for validation, access control, and change-detection requirements; this path-based workflow is not yet implemented.
+- **Planned (development-plan Stage RF, `solution-design.md` section 5.3):** the SQL record is the unit of indexing. Every chunk carries `source_key` (mapping plus row key), `part_key` and the mapped record fields. Files are fetched only by URL, through `FileLinkResolver` (normalize the link, apply the base URL, check the allowed host) and `FileDownloader` (manual redirects, size caps, login-page detection). Never mount network shares, and never put credentials in URLs, logs, payloads or citations.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.SyncState`, `LocalRag.Shared`.
 
 ### LocalRag.Data.Sql
-- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped SQL file-path retrieval. **Planned (DF.19):** text/HTML column reads (`nvarchar`, `varchar`, `ntext`, `text`) with `CommandBehavior.SequentialAccess` and `GetTextReader`; per PA16 the database holds text, and files are reached through paths.
+- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped SQL file-path retrieval. **Planned (DF.19):** text/HTML column reads (`nvarchar`, `varchar`, `ntext`, `text`) with `CommandBehavior.SequentialAccess` and `GetTextReader`; per PA16 the database holds text, and files are reached through paths. **Planned (RF.2, any table or column):** table, view and column names come from the live catalog (`ISchemaCatalog`). They are validated to exist, schema-qualified and quoted with `SqlIdentifier.Quote` before use. Never accept SQL fragments (`WHERE`, joins) from configuration or the admin UI; use a DBA-created view instead. Values are always parameters.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Data.VectorStore
