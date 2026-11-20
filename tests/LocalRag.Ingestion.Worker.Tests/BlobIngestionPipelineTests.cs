@@ -12,9 +12,9 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class BlobIngestionPipelineTests
 {
     [Fact]
-    public async Task RunAsync_PagesChangesAndLimitsBlobRequestsTo500Keys()
+    public async Task RunAsync_PagesMoreThan2100ChangesAndLimitsBlobRequestsTo500Keys()
     {
-        var changes = Enumerable.Range(1, 501)
+        var changes = Enumerable.Range(1, 2101)
             .Select(index => new ChangedRow(index.ToString("D4"), 1, "I"))
             .ToArray();
         var sql = new FakeSqlRepository(changes, currentVersion: 1);
@@ -24,12 +24,15 @@ public sealed class BlobIngestionPipelineTests
 
         await pipeline.RunAsync(CreateMapping(), cancellation.Token);
 
-        Assert.Equal(new[] { 500, 1 }, sql.BlobBatchSizes);
-        Assert.Equal(3, sql.ChangeQueries.Count);
+        Assert.Equal(new[] { 500, 500, 500, 500, 101 }, sql.BlobBatchSizes);
+        Assert.Equal(6, sql.ChangeQueries.Count);
         Assert.Equal(500, sql.ChangeQueries[0].PageSize);
         Assert.Null(sql.ChangeQueries[0].After);
         Assert.Equal(changes[499], sql.ChangeQueries[1].After);
-        Assert.Equal(changes[500], sql.ChangeQueries[2].After);
+        Assert.Equal(changes[999], sql.ChangeQueries[2].After);
+        Assert.Equal(changes[1499], sql.ChangeQueries[3].After);
+        Assert.Equal(changes[1999], sql.ChangeQueries[4].After);
+        Assert.Equal(changes[2100], sql.ChangeQueries[5].After);
         Assert.All(sql.CancellationTokens, token => Assert.Equal(cancellation.Token, token));
         Assert.Equal(1, syncState.StoredVersion);
     }
