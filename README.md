@@ -1,1 +1,80 @@
 # RagPlatform
+
+LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using Qdrant for vector search, Ollama for model inference, and an optional bounded SQL plugin.
+
+> **POC only — not production-ready.** The web app has no authentication or authorization, all chat users can access the same indexed content, and the sample `Orders` SQL queries are placeholders. Do not expose this deployment to an untrusted network or connect it to protected/production data. See the [security plan](docs/development-plan.md#security---authentication-and-role-based-access---proposed) and [SQL schema blocker](docs/development-plan.md#platform-modernization-approved-2026-11-20).
+
+## Prerequisites
+
+- .NET 10 SDK (the verified build used 10.0.404).
+- Docker Engine/Desktop with Docker Compose v2.
+- Ollama CLI on the host for the model provisioning script; Python 3 and `curl` are also required for the POSIX script.
+- Optional: a SQL Server reachable from the containers. The POC SQL plugin is not production-schema ready.
+
+## Quick start (Docker Compose)
+
+Run commands from the repository root. Start the model and vector-store services first:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml up -d qdrant ollama
+```
+
+Provision and verify the chat model, then pull the embedding model. The script contacts the Ollama endpoint in `OLLAMA_HOST` (default `http://127.0.0.1:11434`) and verifies the pinned `qwen3:8b` digest:
+
+```powershell
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
+.\docker\pull-models.ps1
+```
+
+On Linux/macOS, use `export OLLAMA_HOST=http://127.0.0.1:11434` and `sh ./docker/pull-models.sh`. If a host-installed Ollama service already occupies port 11434, stop it before starting the Compose Ollama service.
+
+Optionally configure separate least-privilege SQL logins before starting the application:
+
+```powershell
+$env:LOCALRAG_SQL_CONNECTION = 'Server=<host>;Database=<db>;User Id=<ingestion-read-only-user>;Password=<secret>;'
+$env:LOCALRAG_SQL_CONNECTION_WEB = 'Server=<host>;Database=<db>;User Id=<web-read-only-user>;Password=<secret>;'
+```
+
+The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
+
+Build and start the web app and ingestion worker:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml up -d --build
+```
+
+Open <http://localhost:8080>. Useful commands:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml ps
+docker compose -f .\docker\docker-compose.yml logs -f rag-web
+docker compose -f .\docker\docker-compose.yml down
+```
+
+`down` stops containers but preserves the named data volumes. The Compose file publishes Qdrant (6333/6334) and Ollama (11434) on the host; restrict network access. The web app is unauthenticated and is suitable only for a trusted development environment.
+
+## Build and tests
+
+```powershell
+dotnet build .\RagPlatform.sln
+dotnet test .\RagPlatform.sln
+```
+
+The manual model evaluation is opt-in. Run `tests\run-chat-evaluation.ps1` from PowerShell after Ollama and Qdrant are available; it defaults to `qwen3:8b` and writes its CSV under the system temporary directory.
+
+## Verified POC release
+
+- Release: `v0.1.0` (local tag; not published).
+- SDK: .NET 10.0.404.
+- Compose images: `qdrant/qdrant:v1.20.2`, `ollama/ollama:0.40.16`, and locally built web/worker images using .NET `10.0` SDK/runtime base tags.
+- Chat model: `qwen3:8b`, Q4_K_M, digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`.
+- Embedding model: `nomic-embed-text`, digest `0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`.
+- Gate 3: 18-question CPU evaluation passed; 100% SQL routing, valid citation references, no out-of-scope SQL calls, and 11.1 s median latency with production output/retrieval defaults. The real SQL schema remains a blocker.
+
+The image and model tags above are identifiers, not all immutable artifact pins. The model pull script verifies the Qwen digest; review tag/digest drift before upgrades.
+
+## Documentation
+
+- [Solution design](docs/solution-design.md)
+- [Project guidelines](docs/project-guidelines.md)
+- [Development plan and known blockers](docs/development-plan.md)

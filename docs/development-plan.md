@@ -14,7 +14,7 @@
   - Dev machine: .NET SDKs 9.0.317 and 11.0.100 only (no 10.0 SDK yet). Docker Desktop 28.3.2 is installed but its engine was stopped. Ollama is running with `qwen3:8b` and `nomic-embed-text` only.
   - No CI pipeline exists (`.github/workflows` is empty); added by U.10.
 - **Coding entry point:** [POC Delivery - readiness and coding order](#poc-delivery---readiness-and-coding-order-agreed-2026-11-20).
-- **Platform modernization approved (2026-11-20); Stages 0-3 delivered, Stage 4 pending**: .NET 10 LTS, the GA OpenAI-compatible `/v1` connector, and `qwen3:8b` with reasoning disabled and bounded SQL function calling are implemented and verified. M.5(c) remains blocked until the real SQL schema is supplied; the POC order schema is not production-ready. See [Platform Modernization](#platform-modernization-approved-2026-11-20). Stage 4 documentation/release is next.
+- **Platform modernization approved (2026-11-20); Stages 0-4 complete for the POC**: .NET 10 LTS, the GA OpenAI-compatible `/v1` connector, and `qwen3:8b` with reasoning disabled and bounded SQL function calling are implemented and verified. M.5(c) remains blocked until the real SQL schema is supplied; the POC order schema is not production-ready. Stage 4 documentation and the local POC release record are complete; see [Platform Modernization](#platform-modernization-approved-2026-11-20).
 - **No authentication or authorization yet**: `/admin` is open to anyone who can reach the web app, every chat user can retrieve every indexed chunk, and `docker-compose.yml` publishes the unauthenticated Qdrant (6333/6334) and Ollama (11434) ports on the host. The design is proposed in `solution-design.md` section 8; the plan is [Security - Authentication and Role-Based Access](#security---authentication-and-role-based-access---proposed). Do not load protected production content before stages H, AU and AC of that plan are complete.
 - **Single-node architecture**: chat history lives in the Blazor component, state is SQLite on a shared volume, and ingestion is one sequential loop that loads every changed BLOB at once (it fails above 2,100 changed rows and leaves stale chunks after deletes or shorter documents). The scale-out design is proposed in `solution-design.md` section 9; the plan is [Scalability](#scalability---proposed). Targets were decided on 2026-11-20: 1,000 concurrent users, 3 s, 200,000 documents, 1% daily change; Docker first, then Kubernetes; PostgreSQL. Its Stage SC fixes the defects that already affect today's data size.
 - **Document format coverage is incomplete:** ingestion handles only text-layer PDFs (PdfPig), `.docx` body paragraphs (OpenXml) and HTML. Scanned/image-only PDF pages produce empty text silently; Word tables, headers, footers, footnotes and text boxes are dropped; `.doc`, Excel (`.xlsx`/`.xls`), CSV/TSV, plain text and image files are not supported; and the parser is chosen from the mapping's fixed `ContentKind`, not from the file content. Citations carry no page or sheet. The plan is [Document Format Coverage (DF)](#document-format-coverage-df---proposed); the design is `solution-design.md` section 5.1.
@@ -74,7 +74,7 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | Modernization Stage 1 (U.1-U.11) | **Done** (2026-11-20) | Stage 0 | - |
 | Modernization Stage 2 (C.1-C.10) | **Done** (2026-11-20) | Gate 1 | Gate 2 passed. |
 | Modernization Stage 3 (M.1-M.4, M.5a-b, M.6-M.11) | **Done** (2026-11-20) | Gate 2 | M.5c remains blocked on PA10; Gate 3 used a fake repository. |
-| Modernization Stage 4 (R.1-R.5) | Ready | Gate 3 | Documentation/release work is next. |
+| Modernization Stage 4 (R.1-R.5) | **Done** (2026-11-20) | Gate 3 | Local POC tag `v0.1.0`; not pushed. |
 | Security H | Ready | Any time | H.4 needs a certificate: an internal CA or self-signed certificate for the POC. |
 | Security AU | Ready with PA8 | Stage 1 and SS.1-SS.3 | Production IdP and group names (AU.1) before production. |
 | Security AC | Partly ready (PA9) | AU and SR.1 | The legacy permission model, for the `Column` and `Lookup` modes. |
@@ -541,13 +541,15 @@ The model stays `mistral` in this stage, so behaviour changes are limited to the
 
 ### Stage 4 - Documentation and release
 
-| Step | Task |
-|---|---|
-| R.1 | `project-guidelines.md`: target framework .NET 10, Central Package Management and lock-file rules, the package table, and LLM conventions (`ReasoningEffort` struct, timeout, tool scoping). |
-| R.2 | `solution-design.md`: mark the Open Questions entries for the model and connector as implemented, and update the request-flow diagram labels if they changed during implementation. |
-| R.3 | This plan: mark Stages 0-3 complete, update the Phase 5 status to COMPLETE, and reduce the Phase 9 scope (see below). |
-| R.4 | `README.md` (currently empty): prerequisites (.NET 10 SDK, Docker, Ollama environment variables), model pull script, `docker compose` usage, and links to `/docs`. |
-| R.5 | Tag the release and record the SDK version, container image tags and model digests. |
+| Step | Task | Status |
+|---|---|---|
+| R.1 | `project-guidelines.md`: target framework .NET 10, Central Package Management and lock-file rules, the package table, and LLM conventions (`ReasoningEffort` struct, timeout, tool scoping). | **Complete** |
+| R.2 | `solution-design.md`: mark the Open Questions entries for the model and connector as implemented; no request-flow diagram labels changed. | **Complete** |
+| R.3 | This plan: mark Stages 0-3 complete, Phase 5 complete for the POC, and reduce Phase 9 to the remaining provider work. | **Complete**; M.5(c) remains a production-schema blocker. |
+| R.4 | `README.md`: prerequisites, model provisioning, Docker Compose usage, security limits, and links to the design and plan documents. | **Complete** |
+| R.5 | Tag the release and record the SDK version, container image tags and model digests. | **Complete**; local tag `v0.1.0`, not pushed. |
+
+**Release record:** .NET SDK `10.0.404`; Compose images `qdrant/qdrant:v1.20.2` and `ollama/ollama:0.40.16`; application images built locally from .NET `10.0` base tags. Model digests and Gate 3 acceptance evidence are recorded in the [README](../README.md).
 
 ### Optional - GPU acceleration (not part of the approved decisions)
 

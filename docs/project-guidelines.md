@@ -140,7 +140,7 @@ graph LR
   - Limit automatic invocation to 3 rounds. Log function names and argument names only, never argument values or rows.
   - Keep the system prompt and latest user message, then trim older history to the estimated `8192 - MaxOutputTokens - 512` prompt budget. Bind `Rag:TopK` so retrieved context can be tuned.
   - SQL repository commands use Dapper `CommandDefinition`, a 15-second timeout and caller cancellation; bound user-facing searches to 20 rows.
-- **Current platform state:** Modernization Stages 0-3 are complete for the POC; M.5(c) awaits the real SQL schema. The app uses the GA OpenAI connector against Ollama `/v1` with `qwen3:8b`, reasoning disabled and SQL function calling enabled. No prerelease connector package remains.
+- **Current platform state:** Modernization Stages 0-4 are complete for the POC; M.5(c) awaits the real SQL schema. The app uses the GA OpenAI connector against Ollama `/v1` with `qwen3:8b`, reasoning disabled and bounded SQL function calling enabled. No prerelease connector package remains.
 
 ---
 
