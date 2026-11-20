@@ -28,7 +28,7 @@ public class RagEndToEndIntegrationTests
     [Trait("Category", IntegrationGuard.Category)]
     public async Task Chat_ReturnsAnswerWithCitations_WhenKnowledgeBaseSeeded()
     {
-        var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "mistral:7b-instruct-v0.3-q5_K_M";
+        var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "qwen3:8b";
 
         var qdrantAvailable = await IsTcpAvailableAsync(6334);
         var ollamaAvailable = await IsTcpAvailableAsync(11434);
@@ -100,6 +100,7 @@ public class RagEndToEndIntegrationTests
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,
                 ["Llm:EmbeddingModelId"] = EmbeddingModel,
+                ["Llm:ReasoningEffort"] = "none",
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant that answers using only the retrieved information and cites its sources.",
             })
             .Build();

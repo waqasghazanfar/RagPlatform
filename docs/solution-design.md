@@ -85,7 +85,7 @@ graph TB
 |---|---|
 | **Semantic Kernel** for orchestration | Native .NET; plugin model maps cleanly to RAG + SQL tools. It talks to Ollama through the **GA OpenAI connector** against Ollama's OpenAI-compatible `/v1` endpoint (replacing the alpha-only Ollama connector), and the same connector reaches hosted OpenAI-compatible providers (Phase 9). |
 | **.NET 10 (LTS)** runtime | .NET 8 support ended 2026-11-10. .NET 10 and .NET 11 (STS) both end support on 2028-11-14, so the LTS release is preferred. |
-| **`qwen3:8b`** chat model, thinking disabled | Reliable native tool calling for the bounded SQL plugin. Fits the shared 32 GB host (6.2 GB resident at an 8K context). Thinking must be disabled per request (`reasoning_effort=none`), otherwise answers take over 100 s on CPU. |
+| **`qwen3:8b`** chat model, thinking disabled | Q4_K_M digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`. At an 8K context it used about 6.7 GB resident and passed the CPU-only Gate 3 suite with production output/retrieval defaults (100% SQL routing; 11.1 s median). Thinking must be disabled per request (`reasoning_effort=none`), otherwise answers take over 100 s on CPU. |
 | **Qdrant** over Milvus Lite / ChromaDB | Mature official **.NET client** (`Qdrant.Client`), disk-backed storage (RAM-friendly), Docker-friendly, supports metadata filtering + HNSW. Milvus Lite is Python-first; ChromaDB is RAM-heavy and caps ~1M vectors. |
 | **Bounded/parameterized SQL functions**, not free-form Text-to-SQL | SQL Server 2012 has limited security surface; letting an LLM generate arbitrary SQL against production data is an unacceptable risk. Expose specific, reviewed, parameterized query functions as SK plugin functions instead. |
 | **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure � fits "cheapest possible" constraint. Single-node only; replaced by PostgreSQL in the scale-out design (section 9). |
@@ -427,9 +427,9 @@ Access control is built in four layers:
 
 **Structured data (SQL plugin)**
 
-- SQL Server 2012 has **no Row-Level Security** (introduced in SQL Server 2016), so scoping is enforced in the bounded repository functions.
+- SQL Server 2012 has **no Row-Level Security** (introduced in SQL Server 2016), so scoping must be enforced in bounded repository functions before protected data is exposed. The POC `Orders` functions are placeholders; the real schema and user-scope predicates remain prerequisites before production use.
 - Each function receives the `UserSecurityContext` from a server-side accessor, using the same `AsyncLocal` pattern as `SqlCitationCollector`. The context is **never** a `[KernelFunction]` parameter the model can set. The function applies mandatory scope predicates, for example `WHERE OrderId = @Id AND RegionId IN @AllowedRegions`.
-- Tools are offered per role: `FunctionChoiceBehavior.Auto(functions: ...)` includes only the functions the user's role may call.
+- Only `Sql.*` functions are offered. Recognized order-data requests require a SQL tool call; other requests use automatic selection. The auto-invocation filter stops after three rounds and audits function/argument names only. This POC behavior does not replace the planned per-role function policy.
 
 **Other leakage paths**
 
@@ -890,12 +890,10 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [x] **Embedding model - POC assumption (PA6, revised 2026-11-20 for English, Urdu and Arabic):** a multilingual model, default `qwen3-embedding:0.6b` (1024 dimensions), chosen by the ML.0 evaluation against `bge-m3` and `nomic-embed-text` before real content is indexed (section 5.2). Later changes go through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
 - [x] **POC identity provider - POC assumption (PA8):** a Keycloak development realm over OIDC. The production IdP below remains open.
-- [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f06...`). Benchmarked on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by Ollama):
-  - ~12 s cold load, ~8 tokens/s generation, correct `GetOrderById(123)` tool call.
-  - 6.2 GB resident at an 8K context.
-  - Thinking is **on by default** and must be disabled per request with `reasoning_effort=none`: ~100-120 s without it, 0.8 s with it.
+- [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`). Verified on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by Ollama): 8K context, 100% order-SQL routing on the 18-question Gate 3 set, no SQL calls for RAG-only/out-of-scope questions, and 11.1 s median end-to-end latency with production output/retrieval defaults.
+  - Reasoning is disabled per request with `reasoning_effort=none`; no reasoning markers appeared in the accepted Qwen run.
   - The `/no_think` prompt switch does not work.
-  - Fallback for speed: `qwen3:4b`. `qwen27b` was removed (too large). Mistral-7B is retired (weak tool calling).
+  - Mistral-7B baseline scored 0% SQL routing and produced unsupported SQL claims; its local model was removed after acceptance. `qwen3:4b` remains a speed fallback; `qwen27b` was removed as too large.
   - Implementation: [development-plan.md](development-plan.md#platform-modernization-approved-2026-11-20), Stage 3.
 - [x] **LLM connector - DECIDED (2026-11-20): Semantic Kernel GA OpenAI connector against Ollama `/v1`**; the alpha Ollama connector is removed.
   - Correction of an earlier entry: the Ollama connector *does* support tool calling. The Phase 5 blocker was the model plus `EnableFunctionCalling=false`.

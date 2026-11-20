@@ -1,6 +1,7 @@
 using LocalRag.Data.Sql;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace LocalRag.Plugins.Sql;
 
@@ -15,7 +16,7 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration)
     {
         services.AddSqlRepository(configuration);
-        services.AddSingleton<SqlCitationCollector>();
+        services.TryAddSingleton<SqlCitationCollector>();
         services.AddSingleton<SqlPlugin>();
 
         return services;

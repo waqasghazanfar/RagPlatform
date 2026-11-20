@@ -67,6 +67,8 @@ public sealed class KernelFactory : IKernelFactory
             httpClient: client);
 #pragma warning restore SKEXP0010
         builder.Services.AddSingleton(_embeddingGenerator);
+        builder.Services.AddLogging();
+        builder.Services.AddSingleton<IAutoFunctionInvocationFilter, SqlAutoFunctionInvocationFilter>();
 
         _logger.LogInformation(
             "Built Semantic Kernel with chat model '{ChatModel}' and embedding model '{EmbeddingModel}' at {Endpoint}.",

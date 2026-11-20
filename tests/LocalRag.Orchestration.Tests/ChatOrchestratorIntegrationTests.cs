@@ -18,7 +18,7 @@ public class ChatOrchestratorIntegrationTests
 {
     private const string OllamaEndpoint = "http://localhost:11434";
     private const int OllamaPort = 11434;
-    private const string DefaultModel = "mistral:7b-instruct-v0.3-q5_K_M";
+    private const string DefaultModel = "qwen3:8b";
 
     private readonly ITestOutputHelper _output;
 
@@ -66,6 +66,7 @@ public class ChatOrchestratorIntegrationTests
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = model,
                 ["Llm:EmbeddingModelId"] = "nomic-embed-text",
+                ["Llm:ReasoningEffort"] = "none",
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant.",
             })
             .Build();

@@ -15,7 +15,6 @@ namespace LocalRag.Orchestration.Tests;
 /// routed by SK function-calling to the SQL plugin and answered with a
 /// <see cref="CitationSourceType.SqlRow"/> citation. Uses a fake
 /// <see cref="ISqlRepository"/> (no real SQL Server) and an OpenAI-compatible Ollama endpoint.
-/// Requires Stage 3's tool-capable model and function-calling configuration.
 /// </summary>
 public class SqlEndToEndIntegrationTests
 {
@@ -26,11 +25,11 @@ public class SqlEndToEndIntegrationTests
 
     public SqlEndToEndIntegrationTests(ITestOutputHelper output) => _output = output;
 
-    [SkippableFact(Skip = "Requires Stage 3's qwen3:8b model and EnableFunctionCalling=true.")]
+    [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
     public async Task Chat_RoutesToSqlFunction_AndReturnsSqlRowCitation()
     {
-        var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "mistral:7b-instruct-v0.3-q5_K_M";
+        var chatModel = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? "qwen3:8b";
 
         IntegrationGuard.Require(
             await IsTcpAvailableAsync(6334) &&
@@ -73,6 +72,9 @@ public class SqlEndToEndIntegrationTests
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,
                 ["Llm:EmbeddingModelId"] = EmbeddingModel,
+                ["Llm:ReasoningEffort"] = "none",
+                ["Llm:EnableFunctionCalling"] = "true",
+                ["Sql:ConnectionString"] = "Server=localhost;Database=LocalRagTest",
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant that answers using available tools and cites structured data sources.",
             })
             .Build();
@@ -95,7 +97,7 @@ public class SqlEndToEndIntegrationTests
         {
             using var client = new TcpClient();
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-            await client.ConnectAsync("localhost", port, cts.Token);
+            await client.ConnectAsync("127.0.0.1", port, cts.Token);
             return true;
         }
         catch

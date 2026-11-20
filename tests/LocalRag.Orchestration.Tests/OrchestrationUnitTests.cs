@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -110,6 +111,78 @@ public class OrchestrationUnitTests
         var functions = ChatOrchestrator.GetSqlFunctions(kernel);
 
         Assert.Collection(functions, function => Assert.Equal("GetOrderById", function.Name));
+    }
+
+    [Fact]
+    public void BuildChatHistory_KeepsSystemPromptAndLatestUser_AndTrimsOldMessagesToBudget()
+    {
+        var history = new[]
+        {
+            new ChatMessage { Role = ChatRole.User, Content = new string('a', 200) },
+            new ChatMessage { Role = ChatRole.Assistant, Content = new string('b', 200) },
+            new ChatMessage { Role = ChatRole.User, Content = "latest question" },
+        };
+
+        var chatHistory = ChatOrchestrator.BuildChatHistory(
+            "system instruction and retrieved context",
+            history,
+            maxOutputTokens: 10,
+            out var removedMessageCount,
+            contextWindowTokens: 60,
+            toolSchemaAllowanceTokens: 10);
+
+        Assert.Equal(2, removedMessageCount);
+        Assert.Equal("system instruction and retrieved context", chatHistory[0].Content);
+        Assert.Contains(chatHistory, message => message.Content == "latest question");
+        Assert.DoesNotContain(chatHistory, message => message.Content == new string('a', 200));
+    }
+
+    [Fact]
+    public void ShouldRequireSqlTool_ForOrderQuestionsAndContextualFollowUps()
+    {
+        Assert.True(ChatOrchestrator.ShouldRequireSqlTool(new[]
+        {
+            new ChatMessage { Role = ChatRole.User, Content = "What is the status of order 123?" },
+        }));
+        Assert.True(ChatOrchestrator.ShouldRequireSqlTool(new[]
+        {
+            new ChatMessage { Role = ChatRole.User, Content = "What is the status of order 123?" },
+            new ChatMessage { Role = ChatRole.Assistant, Content = "It is shipped." },
+            new ChatMessage { Role = ChatRole.User, Content = "What was its total?" },
+        }));
+        Assert.False(ChatOrchestrator.ShouldRequireSqlTool(new[]
+        {
+            new ChatMessage { Role = ChatRole.User, Content = "When did WidgetPro 3000 launch?" },
+        }));
+    }
+
+    [Fact]
+    public void SqlAutoFunctionInvocationFilter_StopsAfterThreeRounds()
+    {
+        Assert.False(SqlAutoFunctionInvocationFilter.ShouldTerminate(0));
+        Assert.False(SqlAutoFunctionInvocationFilter.ShouldTerminate(2));
+        Assert.True(SqlAutoFunctionInvocationFilter.ShouldTerminate(3));
+    }
+
+    [Fact]
+    public void AddOrchestration_DoesNotRegisterSqlTools_WhenConnectionStringIsEmpty()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Llm:Endpoint"] = "http://localhost:11434/v1",
+                ["Llm:ModelId"] = "qwen3:8b",
+                ["Llm:EnableFunctionCalling"] = "true",
+                ["Sql:ConnectionString"] = "",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddOrchestration(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Null(provider.GetService<SqlPlugin>());
+        Assert.Empty(ChatOrchestrator.GetSqlFunctions(Kernel.CreateBuilder().Build()));
     }
 
     [Fact]

@@ -133,12 +133,14 @@ graph LR
 **Note on package versions**: When adding a `PackageReference` that is also a transitive dependency of another package (e.g., `Microsoft.Extensions.DependencyInjection.Abstractions` via `Microsoft.SemanticKernel`), avoid pinning a version lower than what the transitive dependency requires � this causes `NU1605` package downgrade errors. Prefer omitting the explicit reference unless a specific version override is required.
 
 - **Target package policy (Platform Modernization Stage 1)**: Central Package Management (`Directory.Packages.props`) with **exact** versions, no floating `x.*` ranges, and committed `packages.lock.json` restored with `--locked-mode`. `Microsoft.Extensions.*`, EF Core and Data Protection follow the **10.0.x** patch train (not 11.x). No prerelease packages. The pinned versions are listed in [`development-plan.md`](./development-plan.md#platform-modernization-approved-2026-11-20).
-- **LLM call conventions (Stage 2/3)**:
+- **LLM call conventions (Stages 2/3)**:
   - Set `ReasoningEffort` with the `OpenAI.Chat.ChatReasoningEffortLevel` struct; the string `"none"` throws in SK 1.82.
   - Use the `IHttpClientFactory` client `Llm`, whose timeout comes from `Llm:RequestTimeout`.
-  - Offer only `Sql.*` functions as tools; RAG retrieval is injected into the prompt, not exposed as a tool.
-  - Limit auto-invocation to 3 rounds.
-- **Current platform state:** Modernization Stages 0-2 are complete. No prerelease connector package remains; the app uses the GA OpenAI connector against Ollama `/v1`. Stage 3 will switch the chat model and enable SQL function calling.
+  - Offer only `Sql.*` functions as tools; RAG retrieval is injected into the prompt, not exposed as a tool. Require a SQL function for recognized order-data questions; other requests use automatic tool selection.
+  - Limit automatic invocation to 3 rounds. Log function names and argument names only, never argument values or rows.
+  - Keep the system prompt and latest user message, then trim older history to the estimated `8192 - MaxOutputTokens - 512` prompt budget. Bind `Rag:TopK` so retrieved context can be tuned.
+  - SQL repository commands use Dapper `CommandDefinition`, a 15-second timeout and caller cancellation; bound user-facing searches to 20 rows.
+- **Current platform state:** Modernization Stages 0-3 are complete for the POC; M.5(c) awaits the real SQL schema. The app uses the GA OpenAI connector against Ollama `/v1` with `qwen3:8b`, reasoning disabled and SQL function calling enabled. No prerelease connector package remains.
 
 ---
 

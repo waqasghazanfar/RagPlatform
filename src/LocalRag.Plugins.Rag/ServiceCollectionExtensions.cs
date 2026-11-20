@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LocalRag.Plugins.Rag;
@@ -8,9 +9,12 @@ namespace LocalRag.Plugins.Rag;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
-    public static IServiceCollection AddRagPlugin(this IServiceCollection services)
+    public static IServiceCollection AddRagPlugin(this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddOptions<RagPluginOptions>();
+        services.AddOptions<RagPluginOptions>()
+            .Bind(configuration.GetSection(RagPluginOptions.SectionName))
+            .Validate(options => options.TopK is > 0 and <= 20, "Rag:TopK must be between 1 and 20.")
+            .ValidateOnStart();
         services.AddSingleton<RagPlugin>();
 
         return services;

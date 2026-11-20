@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using LocalRag.Data.Sql;
 using LocalRag.Plugins.Rag;
 using LocalRag.Plugins.Sql;
 using LocalRag.Shared;
@@ -51,6 +52,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IAdminSettingsStore, NullAdminSettingsStore>();
 
         services.AddSingleton<ISystemInstructionProvider, SyncStateSystemInstructionProvider>();
+        services.AddSingleton<SqlCitationCollector>();
         services.AddSingleton<IKernelFactory, KernelFactory>();
         services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(sp =>
         {
@@ -77,14 +79,21 @@ public static class ServiceCollectionExtensions
             return embeddingBuilder.Build()
                 .GetRequiredService<IEmbeddingGenerator<string, Embedding<float>>>();
         });
-        services.AddRagPlugin();
-        services.AddSqlPlugin(configuration);
+        services.AddRagPlugin(configuration);
+        if (!string.IsNullOrWhiteSpace(configuration[$"{SqlRepositoryOptions.SectionName}:{nameof(SqlRepositoryOptions.ConnectionString)}"]))
+        {
+            services.AddSqlPlugin(configuration);
+        }
 
         services.AddSingleton(sp =>
         {
             var kernel = sp.GetRequiredService<IKernelFactory>().Build();
             kernel.Plugins.AddFromObject(sp.GetRequiredService<RagPlugin>(), "Rag");
-            kernel.Plugins.AddFromObject(sp.GetRequiredService<SqlPlugin>(), SqlPlugin.PluginName);
+            if (sp.GetService<SqlPlugin>() is { } sqlPlugin)
+            {
+                kernel.Plugins.AddFromObject(sqlPlugin, SqlPlugin.PluginName);
+            }
+
             return kernel;
         });
         services.AddSingleton<IChatOrchestrator, ChatOrchestrator>();

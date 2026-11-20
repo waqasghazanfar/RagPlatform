@@ -8,9 +8,9 @@
 #   docker compose logs -f rag-ingestion    # tail the ingestion worker
 #   docker compose down                     # stop (keeps volumes)
 #
-# After first start, pull the models into Ollama once:
-#   docker compose exec ollama ollama pull mistral
-#   docker compose exec ollama ollama pull nomic-embed-text
+# After first start, provision and verify the models with:
+#   .\docker\pull-models.ps1          (PowerShell)
+#   sh ./docker/pull-models.sh          (Linux/macOS)
 #
 # Notes:
 # - Qdrant exposes 6333 (REST) and 6334 (gRPC). The .NET client uses gRPC:6334.
@@ -53,6 +53,10 @@ services:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_CONTEXT_LENGTH=8192
+      - OLLAMA_KEEP_ALIVE=30m
+      - OLLAMA_NUM_PARALLEL=1
     # Intel Arc GPU passthrough (Linux hosts):
     # devices:
     #   - /dev/dri:/dev/dri
@@ -70,12 +74,15 @@ services:
       - ASPNETCORE_URLS=http://+:8080
       - Llm__ProviderKind=OpenAiCompatible
       - Llm__Endpoint=http://ollama:11434/v1
-      - Llm__ModelId=mistral
+      - Llm__ModelId=qwen3:8b
       - Llm__EmbeddingModelId=nomic-embed-text
       - Llm__RequestTimeout=00:05:00
-      - Llm__ReasoningEffort=
+      - Llm__ReasoningEffort=none
       - Llm__Temperature=0.2
       - Llm__MaxOutputTokens=1024
+      - Llm__EnableFunctionCalling=true
+      - Rag__TopK=3
+      - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION_WEB:-}
       - Ingestion__EmbeddingModel=nomic-embed-text
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
@@ -105,7 +112,7 @@ services:
       - VectorStore__Port=6334
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
-      # External SQL Server 2012 (read-only login):
+      # External SQL Server 2012 (read-only ingestion login):
       - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION:-}
     volumes:
       - sync_data:/data
