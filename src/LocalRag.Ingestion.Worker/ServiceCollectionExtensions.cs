@@ -34,7 +34,11 @@ public static class ServiceCollectionExtensions
                 options.OllamaEndpoint,
                 options.EmbeddingModel));
 
-        services.AddSingleton<ChunkEmbedder>();
+        services.AddSingleton<ChunkEmbedder>(sp => new ChunkEmbedder(
+            sp.GetRequiredService<TextChunker>(),
+            sp.GetRequiredService<ITextEmbedder>(),
+            sp.GetRequiredService<IVectorStore>(),
+            options.EmbeddingBatchSize));
         services.AddSingleton<BlobIngestionPipeline>();
         services.AddSingleton<UrlIngestionPipeline>();
         services.AddSingleton<PendingCommandProcessor>();

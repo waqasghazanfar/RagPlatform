@@ -112,6 +112,7 @@ services:
       - Ingestion__DataProtectionKeysPath=/data/dp-keys
       - Ingestion__PollInterval=00:05:00
       - Ingestion__ChangePageSize=${LOCALRAG_INGESTION_CHANGE_PAGE_SIZE:-500}
+      - Ingestion__EmbeddingBatchSize=${LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE:-32}
       - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334

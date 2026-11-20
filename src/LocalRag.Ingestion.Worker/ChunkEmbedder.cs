@@ -13,12 +13,25 @@ public sealed class ChunkEmbedder
     private readonly TextChunker _chunker;
     private readonly ITextEmbedder _embedder;
     private readonly IVectorStore _vectorStore;
+    private readonly int _embeddingBatchSize;
 
-    public ChunkEmbedder(TextChunker chunker, ITextEmbedder embedder, IVectorStore vectorStore)
+    public ChunkEmbedder(
+        TextChunker chunker,
+        ITextEmbedder embedder,
+        IVectorStore vectorStore,
+        int embeddingBatchSize = IngestionOptions.DefaultEmbeddingBatchSize)
     {
+        if (embeddingBatchSize is < 1 or > IngestionOptions.MaximumEmbeddingBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(embeddingBatchSize),
+                $"Ingestion:EmbeddingBatchSize must be between 1 and {IngestionOptions.MaximumEmbeddingBatchSize}.");
+        }
+
         _chunker = chunker;
         _embedder = embedder;
         _vectorStore = vectorStore;
+        _embeddingBatchSize = embeddingBatchSize;
     }
 
     public async Task IngestAsync(
@@ -37,20 +50,24 @@ public sealed class ChunkEmbedder
             return;
         }
 
-        var embeddings = await _embedder.EmbedAsync(chunks, cancellationToken).ConfigureAwait(false);
-
-        var metadata = chunks.Select((chunk, index) => new ChunkMetadata
+        for (var batchStart = 0; batchStart < chunks.Count; batchStart += _embeddingBatchSize)
         {
-            ChunkId = $"{chunkIdPrefix}-{index}",
-            SourceType = sourceType,
-            SourceKey = sourceKey,
-            SourceVersion = sourceVersion,
-            Position = index,
-            Text = chunk,
-            Label = label,
-        }).ToList();
+            var batch = chunks.Skip(batchStart).Take(_embeddingBatchSize).ToArray();
+            var embeddings = await _embedder.EmbedAsync(batch, cancellationToken).ConfigureAwait(false);
+            var metadata = batch.Select((chunk, index) => new ChunkMetadata
+            {
+                ChunkId = $"{chunkIdPrefix}-{batchStart + index}",
+                SourceType = sourceType,
+                SourceKey = sourceKey,
+                SourceVersion = sourceVersion,
+                Position = batchStart + index,
+                Text = chunk,
+                Label = label,
+            }).ToList();
 
-        await _vectorStore.UpsertAsync(metadata, embeddings, cancellationToken).ConfigureAwait(false);
+            await _vectorStore.UpsertAsync(metadata, embeddings, cancellationToken).ConfigureAwait(false);
+        }
+
         await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken).ConfigureAwait(false);
     }
 

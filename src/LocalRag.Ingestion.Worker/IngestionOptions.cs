@@ -9,6 +9,8 @@ namespace LocalRag.Ingestion.Worker;
 public sealed class IngestionOptions
 {
     public const string SectionName = "Ingestion";
+    public const int DefaultEmbeddingBatchSize = 32;
+    public const int MaximumEmbeddingBatchSize = 256;
 
     public string OllamaEndpoint { get; init; } = "http://localhost:11434";
 
@@ -30,6 +32,9 @@ public sealed class IngestionOptions
 
     /// <summary>Maximum change-tracking rows fetched per SQL page.</summary>
     public int ChangePageSize { get; init; } = 500;
+
+    /// <summary>Maximum chunks sent to the embedding model in one request.</summary>
+    public int EmbeddingBatchSize { get; init; } = DefaultEmbeddingBatchSize;
 
     public IReadOnlyList<IngestionSourceMapping> Sources { get; init; } = Array.Empty<IngestionSourceMapping>();
 }

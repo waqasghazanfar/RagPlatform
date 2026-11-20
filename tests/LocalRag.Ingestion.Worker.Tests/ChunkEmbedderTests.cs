@@ -21,9 +21,32 @@ public sealed class ChunkEmbedderTests
             "version-2",
             "one two three");
 
-        Assert.Equal(new[] { "one two", "three" }, vectorStore.UpsertedChunks!.Select(chunk => chunk.Text));
+        Assert.Equal(new[] { "one two", "three" }, vectorStore.UpsertedChunks.Select(chunk => chunk.Text));
         Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal("version-2", chunk.SourceVersion));
-        Assert.Equal(new[] { ("document-1", "version-2") }, vectorStore.Deletions);
+        var deletion = Assert.Single(vectorStore.Deletions);
+        Assert.Equal("document-1", deletion.SourceKey);
+        Assert.Equal("version-2", deletion.ExceptVersion);
+    }
+
+    [Fact]
+    public async Task IngestAsync_EmbedsAndUpsertsChunksInConfiguredBatches()
+    {
+        var textEmbedder = new FakeTextEmbedder();
+        var vectorStore = new RecordingVectorStore();
+        var embedder = new ChunkEmbedder(new TextChunker(1, 0), textEmbedder, vectorStore, embeddingBatchSize: 2);
+
+        await embedder.IngestAsync(
+            "document-1",
+            "document-1",
+            CitationSourceType.Document,
+            "Document 1",
+            "version-2",
+            "one two three four five");
+
+        Assert.Equal(new[] { 2, 2, 1 }, textEmbedder.BatchSizes);
+        Assert.Equal(new[] { 2, 2, 1 }, vectorStore.UpsertBatches.Select(batch => batch.Count));
+        Assert.Equal(Enumerable.Range(0, 5).Select(index => (int?)index), vectorStore.UpsertedChunks.Select(chunk => chunk.Position));
+        Assert.Equal(new[] { "upsert", "upsert", "upsert", "delete" }, vectorStore.Operations);
     }
 
     [Fact]
@@ -40,21 +63,45 @@ public sealed class ChunkEmbedderTests
             "version-2",
             "   ");
 
-        Assert.Null(vectorStore.UpsertedChunks);
-        Assert.Equal(new[] { ("document-1", "version-2") }, vectorStore.Deletions);
+        Assert.Empty(vectorStore.UpsertedChunks);
+        var deletion = Assert.Single(vectorStore.Deletions);
+        Assert.Equal("document-1", deletion.SourceKey);
+        Assert.Equal("version-2", deletion.ExceptVersion);
+    }
+
+    [Fact]
+    public void Constructor_RejectsEmbeddingBatchSizeOutsideConfiguredBounds()
+    {
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), new RecordingVectorStore(), embeddingBatchSize: 0));
+
+        Assert.Contains("Ingestion:EmbeddingBatchSize", exception.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new ChunkEmbedder(
+                new TextChunker(),
+                new FakeTextEmbedder(),
+                new RecordingVectorStore(),
+                embeddingBatchSize: IngestionOptions.MaximumEmbeddingBatchSize + 1));
     }
 
     private sealed class FakeTextEmbedder : ITextEmbedder
     {
+        public List<int> BatchSizes { get; } = [];
+
         public Task<IReadOnlyList<float[]>> EmbedAsync(
             IReadOnlyList<string> texts,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 0.1f, 0.2f }).ToArray());
+            CancellationToken cancellationToken = default)
+        {
+            BatchSizes.Add(texts.Count);
+            return Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 0.1f, 0.2f }).ToArray());
+        }
     }
 
     private sealed class RecordingVectorStore : IVectorStore
     {
-        public IReadOnlyList<ChunkMetadata>? UpsertedChunks { get; private set; }
+        public List<IReadOnlyList<ChunkMetadata>> UpsertBatches { get; } = [];
+        public IReadOnlyList<ChunkMetadata> UpsertedChunks => UpsertBatches.SelectMany(batch => batch).ToArray();
+        public List<string> Operations { get; } = [];
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
 
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -64,7 +111,8 @@ public sealed class ChunkEmbedderTests
             IReadOnlyList<float[]> vectors,
             CancellationToken cancellationToken = default)
         {
-            UpsertedChunks = chunks;
+            UpsertBatches.Add(chunks);
+            Operations.Add("upsert");
             return Task.CompletedTask;
         }
 
@@ -73,6 +121,7 @@ public sealed class ChunkEmbedderTests
             string? exceptVersion = null,
             CancellationToken cancellationToken = default)
         {
+            Operations.Add("delete");
             Deletions.Add((sourceKey, exceptVersion));
             return Task.CompletedTask;
         }

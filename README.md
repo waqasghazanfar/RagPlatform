@@ -49,7 +49,7 @@ $env:LOCALRAG_SQL_CONNECTION = 'Server=<host>;Database=<db>;User Id=<ingestion-r
 $env:LOCALRAG_SQL_CONNECTION_WEB = 'Server=<host>;Database=<db>;User Id=<web-read-only-user>;Password=<secret>;'
 ```
 
-The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. The optional `LOCALRAG_INGESTION_CHANGE_PAGE_SIZE` setting defaults to 500 and accepts values from 1 to 500; `LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS` defaults to 15. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
+The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. `LOCALRAG_INGESTION_CHANGE_PAGE_SIZE` defaults to 500 (range 1-500), and `LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE` defaults to 32 (range 1-256); the latter bounds each embedding request. `LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS` defaults to 15. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
 
 Build and start the web app and ingestion worker (keep both Compose files in the command so the model provisioning endpoint remains available only on loopback):
 
