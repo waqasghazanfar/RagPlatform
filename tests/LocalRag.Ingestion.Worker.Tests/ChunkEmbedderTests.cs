@@ -104,6 +104,8 @@ public sealed class ChunkEmbedderTests
         public List<string> Operations { get; } = [];
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
 
+        public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task UpsertAsync(

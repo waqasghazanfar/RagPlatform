@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Net;
+using LocalRag.Data.Sql;
 using LocalRag.Data.VectorStore;
 using LocalRag.Orchestration;
+using LocalRag.Web;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
@@ -43,6 +47,17 @@ var dataProtectionKeysPath = builder.Configuration["SyncState:DataProtectionKeys
 builder.Services.AddSyncState(syncStateConnectionString, dataProtectionKeysPath);
 builder.Services.AddVectorStore(builder.Configuration);
 builder.Services.AddOrchestration(builder.Configuration);
+builder.Services.AddHttpClient("LlmHealth", client => client.Timeout = TimeSpan.FromSeconds(5));
+
+var healthChecks = builder.Services.AddHealthChecks()
+    .AddCheck("self", static () => HealthCheckResult.Healthy(), tags: ["live"])
+    .AddCheck<SyncStateHealthCheck>("sync-state", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
+    .AddCheck<QdrantHealthCheck>("qdrant", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
+    .AddCheck<LlmEndpointHealthCheck>("llm", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
+if (!string.IsNullOrWhiteSpace(builder.Configuration["Sql:ConnectionString"]))
+{
+    healthChecks.AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
+}
 
 var openTelemetry = builder.Services.AddOpenTelemetry()
     .ConfigureResource(resource => resource.AddService(builder.Configuration["OTEL_SERVICE_NAME"] ?? "localrag-web"))
@@ -98,6 +113,16 @@ app.UseStaticFiles();
 
 app.UseRouting();
 
+app.MapHealthChecks("/health/live", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("live"),
+    ResponseWriter = static (context, report) => context.Response.WriteAsync(report.Status.ToString()),
+});
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready"),
+    ResponseWriter = static (context, report) => context.Response.WriteAsync(report.Status.ToString()),
+});
 app.MapBlazorHub();
 app.MapFallbackToPage("/_Host");
 

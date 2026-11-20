@@ -61,6 +61,8 @@ public class PendingCommandProcessorTests
         public int DeleteCount { get; private set; }
         public int EnsureCount { get; private set; }
 
+        public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default)
         {
             EnsureCount++;

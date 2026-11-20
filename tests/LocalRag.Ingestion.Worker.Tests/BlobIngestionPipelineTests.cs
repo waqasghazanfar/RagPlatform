@@ -272,6 +272,8 @@ public sealed class BlobIngestionPipelineTests
     {
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
 
+        public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task UpsertAsync(

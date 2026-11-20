@@ -9,6 +9,9 @@ namespace LocalRag.Data.VectorStore;
 /// </summary>
 public interface IVectorStore
 {
+    /// <summary>Returns whether the configured collection can be reached.</summary>
+    Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Creates the underlying collection if it does not already exist. Safe to
     /// call multiple times (idempotent).

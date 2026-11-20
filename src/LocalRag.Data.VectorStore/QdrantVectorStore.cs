@@ -82,6 +82,9 @@ public sealed class QdrantVectorStore : IVectorStore
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
+    public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) =>
+        _client.CollectionExistsAsync(_options.CollectionName, cancellationToken);
+
     public async Task UpsertAsync(
         IReadOnlyList<ChunkMetadata> chunks,
         IReadOnlyList<float[]> vectors,

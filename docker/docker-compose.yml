@@ -108,6 +108,7 @@ services:
       dockerfile: docker/Dockerfile.ingestion
     container_name: localrag-ingestion
     environment:
+      - ASPNETCORE_URLS=http://+:8081
       - OTEL_SERVICE_NAME=localrag-ingestion
       - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
       - Ingestion__OllamaEndpoint=http://ollama:11434
@@ -130,6 +131,8 @@ services:
       - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION:-}
     volumes:
       - sync_data:/data
+    expose:
+      - "8081"
     depends_on:
       - qdrant
       - ollama

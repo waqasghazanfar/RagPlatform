@@ -91,6 +91,8 @@ public class RagPluginTests
 
         public FakeVectorStore(params VectorSearchResult[] results) => _results = results;
 
+        public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task UpsertAsync(

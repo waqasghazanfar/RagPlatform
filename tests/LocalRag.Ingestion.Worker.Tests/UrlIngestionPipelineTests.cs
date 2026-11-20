@@ -195,6 +195,8 @@ public sealed class UrlIngestionPipelineTests
     {
         public List<ChunkMetadata> UpsertedChunks { get; } = [];
 
+        public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task UpsertAsync(
