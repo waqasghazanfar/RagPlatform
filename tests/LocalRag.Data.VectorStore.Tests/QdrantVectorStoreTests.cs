@@ -93,6 +93,79 @@ public class QdrantVectorStoreTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
+    public async Task DeleteBySourceAsync_RemovesOlderAndLegacyPoints_WhenQdrantAvailable()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
+        float[] vector = [1f, 0f, 0f, 0f];
+
+        try
+        {
+            await store.EnsureCollectionAsync();
+
+            var chunks = new[]
+            {
+                new ChunkMetadata
+                {
+                    ChunkId = "legacy-chunk",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "source-1",
+                    Text = "legacy content",
+                    Label = "source-1",
+                },
+                new ChunkMetadata
+                {
+                    ChunkId = "old-version-chunk",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "source-1",
+                    SourceVersion = "version-1",
+                    Text = "old content",
+                    Label = "source-1",
+                },
+                new ChunkMetadata
+                {
+                    ChunkId = "current-version-chunk",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "source-1",
+                    SourceVersion = "version-2",
+                    Text = "current content",
+                    Label = "source-1",
+                },
+                new ChunkMetadata
+                {
+                    ChunkId = "other-source-chunk",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "source-2",
+                    SourceVersion = "version-1",
+                    Text = "other source content",
+                    Label = "source-2",
+                },
+            };
+
+            await store.UpsertAsync(chunks, Enumerable.Repeat(vector, chunks.Length).ToArray());
+            await store.DeleteBySourceAsync("source-1", exceptVersion: "version-2");
+
+            var retained = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "source-1" });
+            var retainedHit = Assert.Single(retained);
+            Assert.Equal("current-version-chunk", retainedHit.Chunk.ChunkId);
+            Assert.Equal("version-2", retainedHit.Chunk.SourceVersion);
+
+            await store.DeleteBySourceAsync("source-1");
+
+            var deleted = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "source-1" });
+            Assert.Empty(deleted);
+            var unrelated = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "source-2" });
+            Assert.Equal("other-source-chunk", Assert.Single(unrelated).Chunk.ChunkId);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task SearchAsync_AppliesSourceTypeFilter_WhenQdrantAvailable()
     {
         IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");

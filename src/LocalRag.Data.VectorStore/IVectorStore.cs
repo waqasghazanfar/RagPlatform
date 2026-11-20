@@ -27,6 +27,12 @@ public interface IVectorStore
         IReadOnlyList<float[]> vectors,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Deletes a source's points, optionally retaining only the specified version.</summary>
+    Task DeleteBySourceAsync(
+        string sourceKey,
+        string? exceptVersion = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Returns the <paramref name="topK"/> most similar chunks to
     /// <paramref name="queryVector"/>, optionally restricted by metadata

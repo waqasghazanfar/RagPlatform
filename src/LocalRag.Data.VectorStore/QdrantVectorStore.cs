@@ -26,6 +26,7 @@ public sealed class QdrantVectorStore : IVectorStore
     private const string ChunkIdField = "chunk_id";
     private const string SourceTypeField = "source_type";
     private const string SourceKeyField = "source_key";
+    private const string SourceVersionField = "source_version";
     private const string PositionField = "position";
     private const string TextField = "text";
     private const string LabelField = "label";
@@ -54,17 +55,31 @@ public sealed class QdrantVectorStore : IVectorStore
         if (await _client.CollectionExistsAsync(_options.CollectionName, cancellationToken).ConfigureAwait(false))
         {
             _logger.LogDebug("Qdrant collection '{Collection}' already exists.", _options.CollectionName);
-            return;
+        }
+        else
+        {
+            await _client.CreateCollectionAsync(
+                _options.CollectionName,
+                new VectorParams { Size = _options.VectorSize, Distance = _options.Distance },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            _logger.LogInformation(
+                "Created Qdrant collection '{Collection}' (size {Size}, distance {Distance}).",
+                _options.CollectionName, _options.VectorSize, _options.Distance);
         }
 
-        await _client.CreateCollectionAsync(
+        await _client.CreatePayloadIndexAsync(
             _options.CollectionName,
-            new VectorParams { Size = _options.VectorSize, Distance = _options.Distance },
+            SourceKeyField,
+            PayloadSchemaType.Keyword,
+            wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        _logger.LogInformation(
-            "Created Qdrant collection '{Collection}' (size {Size}, distance {Distance}).",
-            _options.CollectionName, _options.VectorSize, _options.Distance);
+        await _client.CreatePayloadIndexAsync(
+            _options.CollectionName,
+            SourceVersionField,
+            PayloadSchemaType.Keyword,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     public async Task UpsertAsync(
@@ -145,6 +160,25 @@ public sealed class QdrantVectorStore : IVectorStore
         }
     }
 
+    public async Task DeleteBySourceAsync(
+        string sourceKey,
+        string? exceptVersion = null,
+        CancellationToken cancellationToken = default)
+    {
+        var filter = new Filter();
+        filter.Must.Add(Conditions.MatchKeyword(SourceKeyField, sourceKey));
+        if (exceptVersion is not null)
+        {
+            filter.MustNot.Add(Conditions.MatchKeyword(SourceVersionField, exceptVersion));
+        }
+
+        await _client.DeleteAsync(
+            _options.CollectionName,
+            filter,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
     private static PointStruct BuildPoint(ChunkMetadata chunk, float[] vector)
     {
         var point = new PointStruct
@@ -156,6 +190,11 @@ public sealed class QdrantVectorStore : IVectorStore
         point.Payload.Add(ChunkIdField, chunk.ChunkId);
         point.Payload.Add(SourceTypeField, chunk.SourceType.ToString());
         point.Payload.Add(SourceKeyField, chunk.SourceKey);
+        if (chunk.SourceVersion is not null)
+        {
+            point.Payload.Add(SourceVersionField, chunk.SourceVersion);
+        }
+
         point.Payload.Add(TextField, chunk.Text);
         point.Payload.Add(LabelField, chunk.Label);
 
@@ -175,6 +214,9 @@ public sealed class QdrantVectorStore : IVectorStore
             ChunkId = GetString(point.Payload, ChunkIdField),
             SourceType = Enum.Parse<CitationSourceType>(GetString(point.Payload, SourceTypeField)),
             SourceKey = GetString(point.Payload, SourceKeyField),
+            SourceVersion = point.Payload.TryGetValue(SourceVersionField, out var sourceVersion)
+                ? sourceVersion.StringValue
+                : null,
             Position = point.Payload.TryGetValue(PositionField, out var position)
                 ? (int)position.IntegerValue
                 : null,

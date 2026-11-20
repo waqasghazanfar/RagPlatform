@@ -1,3 +1,4 @@
+using System.Globalization;
 using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
@@ -78,7 +79,11 @@ public sealed class BlobIngestionPipeline
                     break;
                 }
 
-                await IngestBlobBatchAsync(mapping, keys, parser, cancellationToken).ConfigureAwait(false);
+                var sourceVersions = keys.ToDictionary(
+                    key => key,
+                    _ => currentVersion.ToString(CultureInfo.InvariantCulture),
+                    StringComparer.Ordinal);
+                await IngestBlobBatchAsync(mapping, keys, sourceVersions, parser, cancellationToken).ConfigureAwait(false);
                 afterKey = keys[^1];
             }
 
@@ -106,11 +111,33 @@ public sealed class BlobIngestionPipeline
         {
             foreach (var batch in page.Chunk(SqlRepositoryOptions.MaximumBlobBatchSize))
             {
-                await IngestBlobBatchAsync(
-                    mapping,
-                    batch.Select(change => change.Key).ToArray(),
-                    parser,
-                    cancellationToken).ConfigureAwait(false);
+                var upserts = new List<ChangedRow>(batch.Length);
+                foreach (var change in batch)
+                {
+                    switch (change.Operation)
+                    {
+                        case "D":
+                            await _chunkEmbedder.DeleteBySourceAsync(change.Key, cancellationToken).ConfigureAwait(false);
+                            break;
+                        case "I":
+                        case "U":
+                            upserts.Add(change);
+                            break;
+                        default:
+                            throw new InvalidOperationException(
+                                $"SQL Server returned unsupported change operation '{change.Operation}' for table '{mapping.TableName}'.");
+                    }
+                }
+
+                if (upserts.Count > 0)
+                {
+                    var keys = upserts.Select(change => change.Key).ToArray();
+                    var sourceVersions = upserts.ToDictionary(
+                        change => change.Key,
+                        change => change.Version.ToString(CultureInfo.InvariantCulture),
+                        StringComparer.Ordinal);
+                    await IngestBlobBatchAsync(mapping, keys, sourceVersions, parser, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             maxVersion = Math.Max(maxVersion, page[^1].Version);
@@ -131,6 +158,7 @@ public sealed class BlobIngestionPipeline
     private async Task IngestBlobBatchAsync(
         IngestionSourceMapping mapping,
         IReadOnlyList<string> keys,
+        IReadOnlyDictionary<string, string> sourceVersions,
         IDocumentParser parser,
         CancellationToken cancellationToken)
     {
@@ -149,6 +177,7 @@ public sealed class BlobIngestionPipeline
                 blob.Key,
                 CitationSourceType.Document,
                 IngestionLabeling.BuildLabel(mapping, blob.Key),
+                sourceVersions[blob.Key],
                 text,
                 cancellationToken).ConfigureAwait(false);
         }

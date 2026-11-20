@@ -65,6 +65,7 @@ public sealed class UrlIngestionPipeline
             urlRow.Url,
             CitationSourceType.Url,
             IngestionLabeling.BuildLabel(mapping, urlRow.Key),
+            hash,
             text,
             cancellationToken).ConfigureAwait(false);
 

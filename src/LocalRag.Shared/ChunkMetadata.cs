@@ -15,6 +15,9 @@ public sealed class ChunkMetadata
     /// <summary>Natural key identifying the origin: SQL row id, document id, or URL.</summary>
     public required string SourceKey { get; init; }
 
+    /// <summary>Version of the source content used to produce this chunk.</summary>
+    public string? SourceVersion { get; init; }
+
     /// <summary>Page number (documents) or byte/char offset within the source, if applicable.</summary>
     public int? Position { get; init; }
 

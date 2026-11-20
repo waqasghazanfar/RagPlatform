@@ -26,12 +26,14 @@ public sealed class ChunkEmbedder
         string sourceKey,
         CitationSourceType sourceType,
         string label,
+        string sourceVersion,
         string text,
         CancellationToken cancellationToken = default)
     {
         var chunks = _chunker.Chunk(text);
         if (chunks.Count == 0)
         {
+            await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -42,11 +44,16 @@ public sealed class ChunkEmbedder
             ChunkId = $"{chunkIdPrefix}-{index}",
             SourceType = sourceType,
             SourceKey = sourceKey,
+            SourceVersion = sourceVersion,
             Position = index,
             Text = chunk,
             Label = label,
         }).ToList();
 
         await _vectorStore.UpsertAsync(metadata, embeddings, cancellationToken).ConfigureAwait(false);
+        await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken).ConfigureAwait(false);
     }
+
+    public Task DeleteBySourceAsync(string sourceKey, CancellationToken cancellationToken = default) =>
+        _vectorStore.DeleteBySourceAsync(sourceKey, cancellationToken: cancellationToken);
 }

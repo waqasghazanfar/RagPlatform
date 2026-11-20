@@ -66,6 +66,21 @@ public sealed class BlobIngestionPipelineTests
     }
 
     [Fact]
+    public async Task RunAsync_DeleteChangeDeletesSourceWithoutFetchingContent()
+    {
+        var sql = new FakeSqlRepository([new ChangedRow("doc-1", 1, "D")], currentVersion: 1);
+        var syncState = new FakeSyncStateStore();
+        var vectorStore = new FakeVectorStore();
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), vectorStore);
+
+        await pipeline.RunAsync(CreateMapping());
+
+        Assert.Empty(sql.BlobBatchSizes);
+        Assert.Equal(new[] { ("doc-1", (string?)null) }, vectorStore.Deletions);
+        Assert.Equal(1L, syncState.StoredVersion);
+    }
+
+    [Fact]
     public void Constructor_RejectsChangePageSizeAboveBlobBatchLimit()
     {
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -89,10 +104,11 @@ public sealed class BlobIngestionPipelineTests
     private static BlobIngestionPipeline CreatePipeline(
         ISqlRepository sql,
         ISyncStateStore syncState,
-        IngestionOptions options) => new(
+        IngestionOptions options,
+        FakeVectorStore? vectorStore = null) => new(
             sql,
             new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
-            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), new FakeVectorStore()),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectorStore ?? new FakeVectorStore()),
             syncState,
             Options.Create(options),
             NullLogger<BlobIngestionPipeline>.Instance);
@@ -251,12 +267,23 @@ public sealed class BlobIngestionPipelineTests
 
     private sealed class FakeVectorStore : IVectorStore
     {
+        public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
+
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task UpsertAsync(
             IReadOnlyList<ChunkMetadata> chunks,
             IReadOnlyList<float[]> vectors,
             CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task DeleteBySourceAsync(
+            string sourceKey,
+            string? exceptVersion = null,
+            CancellationToken cancellationToken = default)
+        {
+            Deletions.Add((sourceKey, exceptVersion));
+            return Task.CompletedTask;
+        }
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,

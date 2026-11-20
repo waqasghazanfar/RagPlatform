@@ -98,6 +98,11 @@ public class RagPluginTests
             IReadOnlyList<float[]> vectors,
             CancellationToken cancellationToken = default) => Task.CompletedTask;
 
+        public Task DeleteBySourceAsync(
+            string sourceKey,
+            string? exceptVersion = null,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
+
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,
             int topK,
