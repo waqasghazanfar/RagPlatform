@@ -6,6 +6,7 @@ MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{02EA681E-C7D8-13C7-8484-4AC65E1B71E8}"
 	ProjectSection(SolutionItems) = preProject
 		docs\development-plan.md = docs\development-plan.md
+		docs\progress-tracker.md = docs\progress-tracker.md
 		localRag.md = localRag.md
 		localRag.pdf = localRag.pdf
 		docs\project-guidelines.md = docs\project-guidelines.md
