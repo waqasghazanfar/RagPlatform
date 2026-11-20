@@ -398,6 +398,12 @@ sequenceDiagram
 | P.4 | Ollama (dev) | Pull `qwen3:8b` and `nomic-embed-text` (both present on the current dev machine). Also pull **`mistral:7b-instruct-v0.3-q5_K_M` temporarily**: it is the default `LOCALRAG_TEST_CHAT_MODEL` for the integration tests in Gates 1 and 2, and the baseline for M.9. It is removed in M.11. Set user environment variables `OLLAMA_CONTEXT_LENGTH=8192` and `OLLAMA_KEEP_ALIVE=30m`, then restart Ollama. | `GET /api/tags` lists all three models; `GET /api/ps` after a request shows `context_length: 8192`. |
 | P.5 | Branch hygiene | Commit the documentation updates on `main` first, so every stage branch starts from the agreed plan. | `git status` is clean before `upgrade/net10` is created. |
 
+**Stage 0 status: COMPLETE (2026-11-20).**
+- P.1: .NET SDK 10.0.404 installed; Docker engine 28.3.2 running.
+- P.2: build has 1 warning (CS8602, `WordDocumentParser.cs` line 14). Tests: 47 passed, 1 skipped, both without services and with Qdrant 1.20.2 and Ollama running. With services, `LocalRag.Orchestration.Tests` took 26 s, which confirms the integration paths ran against `mistral`.
+- P.4: `mistral:7b-instruct-v0.3-q5_K_M` pulled; `OLLAMA_KEEP_ALIVE=30m` is effective. **`OLLAMA_CONTEXT_LENGTH` is overridden by the Ollama desktop app** (0.40.x), which passes its own Settings > Context length value (here 262,144) to the server. Set that slider to 8K in the app. The same app setting "Expose Ollama to the network" is on (the server listens on `0.0.0.0:11434`); turn it off on developer machines (Security H.1). Neither affects Gate 1. Servers and Docker use the environment variables (M.1).
+- P.3 and P.5: documentation committed on `main`; Stage 1 is developed on branch `upgrade/net10`.
+
 ### Stage 1 - .NET 10 upgrade (no functional change)
 
 | Step | Area | Task |
