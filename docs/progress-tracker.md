@@ -10,7 +10,7 @@
 
 **Recommended next work:** Implement SO.3 resilience policies. Return to SO.1 TTFT after streaming (SW.2), and validate OTLP trace correlation/token-usage metrics when a collector is available. SC.4 and the poison-document portion of SC.8 remain blocked on PostgreSQL/EF migrations (SS.1/AU.7); SQL Server integration validation and a controlled, approved Qdrant recreation remain separate operational follow-ups.
 
-**Latest commits:** SC.8 test `4bffb8e`; Scalability SC.6 `e7c128f`; Scalability SC.5 `1971453`; Scalability SC.3 `7df161e`; Scalability SC.2 `42aa319`; Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+**Latest commits:** SO.2 health `4e9ea1a`; SO.1 telemetry `7cd5c93`; SC.8 test `4bffb8e`; Scalability SC.6 `e7c128f`; Scalability SC.5 `1971453`; Scalability SC.3 `7df161e`; Scalability SC.2 `42aa319`; Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
 
 ## Status key
 
