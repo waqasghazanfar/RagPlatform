@@ -18,6 +18,17 @@ public interface ISqlRepository
     /// <summary>Returns the current change-tracking version of the database.</summary>
     Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Returns the minimum valid change-tracking version for a table, or null if tracking is unavailable.</summary>
+    Task<long?> GetMinimumValidChangeVersionAsync(string tableName, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns one ordered page of current table keys for a full snapshot.</summary>
+    Task<IReadOnlyList<string>> GetSnapshotKeysAsync(
+        string tableName,
+        string keyColumn,
+        int pageSize,
+        string? afterKey,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Returns one ordered page of changes between the stored and captured versions.</summary>
     Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
         string tableName,

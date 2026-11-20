@@ -3,6 +3,7 @@ using LocalRag.Data.VectorStore;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -34,6 +35,37 @@ public sealed class BlobIngestionPipelineTests
     }
 
     [Fact]
+    public async Task RunAsync_FirstRunSnapshotsKeysBeforeSavingCapturedVersion()
+    {
+        var snapshotKeys = Enumerable.Range(1, 501).Select(index => index.ToString("D4")).ToArray();
+        var sql = new FakeSqlRepository(Array.Empty<ChangedRow>(), currentVersion: 12, minimumValidVersion: 5, snapshotKeys: snapshotKeys);
+        var syncState = new FakeSyncStateStore(storedVersion: null);
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions());
+
+        await pipeline.RunAsync(CreateMapping());
+
+        Assert.Equal(new[] { 500, 1 }, sql.BlobBatchSizes);
+        Assert.Equal(new[] { (500, (string?)null), (500, "0500"), (500, "0501") }, sql.SnapshotQueries);
+        Assert.Empty(sql.ChangeQueries);
+        Assert.Equal(12L, syncState.StoredVersion);
+        Assert.True(sql.CallOrder.IndexOf("current-version") < sql.CallOrder.IndexOf("snapshot-keys"));
+    }
+
+    [Fact]
+    public async Task RunAsync_StaleWatermarkTriggersSnapshot()
+    {
+        var sql = new FakeSqlRepository(Array.Empty<ChangedRow>(), currentVersion: 20, minimumValidVersion: 7);
+        var syncState = new FakeSyncStateStore(storedVersion: 5);
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions());
+
+        await pipeline.RunAsync(CreateMapping());
+
+        Assert.Single(sql.SnapshotQueries);
+        Assert.Empty(sql.ChangeQueries);
+        Assert.Equal(20L, syncState.StoredVersion);
+    }
+
+    [Fact]
     public void Constructor_RejectsChangePageSizeAboveBlobBatchLimit()
     {
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -62,7 +94,8 @@ public sealed class BlobIngestionPipelineTests
             new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
             new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), new FakeVectorStore()),
             syncState,
-            Options.Create(options));
+            Options.Create(options),
+            NullLogger<BlobIngestionPipeline>.Instance);
 
     private static IngestionSourceMapping CreateMapping() => new()
     {
@@ -76,22 +109,58 @@ public sealed class BlobIngestionPipelineTests
     private sealed class FakeSqlRepository : ISqlRepository
     {
         private readonly ChangedRow[] _changes;
+        private readonly string[] _snapshotKeys;
 
-        public FakeSqlRepository(ChangedRow[] changes, long currentVersion)
+        public FakeSqlRepository(
+            ChangedRow[] changes,
+            long currentVersion,
+            long? minimumValidVersion = 0,
+            string[]? snapshotKeys = null)
         {
             _changes = changes;
             CurrentVersion = currentVersion;
+            MinimumValidVersion = minimumValidVersion;
+            _snapshotKeys = snapshotKeys ?? [];
         }
 
         public long CurrentVersion { get; }
+        public long? MinimumValidVersion { get; }
         public List<(int PageSize, ChangedRow? After)> ChangeQueries { get; } = [];
+        public List<(int PageSize, string? AfterKey)> SnapshotQueries { get; } = [];
         public List<int> BlobBatchSizes { get; } = [];
         public List<CancellationToken> CancellationTokens { get; } = [];
+        public List<string> CallOrder { get; } = [];
 
         public Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default)
         {
             CancellationTokens.Add(cancellationToken);
+            CallOrder.Add("current-version");
             return Task.FromResult(CurrentVersion);
+        }
+
+        public Task<long?> GetMinimumValidChangeVersionAsync(string tableName, CancellationToken cancellationToken = default)
+        {
+            CancellationTokens.Add(cancellationToken);
+            CallOrder.Add("minimum-version");
+            return Task.FromResult(MinimumValidVersion);
+        }
+
+        public Task<IReadOnlyList<string>> GetSnapshotKeysAsync(
+            string tableName,
+            string keyColumn,
+            int pageSize,
+            string? afterKey,
+            CancellationToken cancellationToken = default)
+        {
+            CancellationTokens.Add(cancellationToken);
+            CallOrder.Add("snapshot-keys");
+            SnapshotQueries.Add((pageSize, afterKey));
+            var keys = _snapshotKeys
+                .Where(key => afterKey is null || string.CompareOrdinal(key, afterKey) > 0)
+                .OrderBy(key => key, StringComparer.Ordinal)
+                .Take(pageSize)
+                .ToArray();
+            return Task.FromResult<IReadOnlyList<string>>(keys);
         }
 
         public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
@@ -151,11 +220,13 @@ public sealed class BlobIngestionPipelineTests
 
     private sealed class FakeSyncStateStore : ISyncStateStore
     {
-        public long StoredVersion { get; private set; }
+        public FakeSyncStateStore(long? storedVersion = 0) => StoredVersion = storedVersion;
+
+        public long? StoredVersion { get; private set; }
 
         public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<long> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
+        public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult(StoredVersion);
 
         public Task SetLastChangeVersionAsync(string tableName, long version, CancellationToken cancellationToken = default)

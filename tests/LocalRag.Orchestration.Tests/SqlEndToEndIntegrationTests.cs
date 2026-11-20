@@ -144,6 +144,17 @@ public class SqlEndToEndIntegrationTests
         public Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(0L);
 
+        public Task<long?> GetMinimumValidChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
+            Task.FromResult<long?>(0L);
+
+        public Task<IReadOnlyList<string>> GetSnapshotKeysAsync(
+            string tableName,
+            string keyColumn,
+            int pageSize,
+            string? afterKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
         public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
             string tableName,
             string keyColumn,

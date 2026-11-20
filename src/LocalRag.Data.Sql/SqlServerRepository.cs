@@ -61,6 +61,47 @@ public sealed class SqlServerRepository : ISqlRepository
         return await connection.ExecuteScalarAsync<long>(command).ConfigureAwait(false);
     }
 
+    public async Task<long?> GetMinimumValidChangeVersionAsync(
+        string tableName,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var command = new CommandDefinition(
+            "SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(@TableName));",
+            new { TableName = tableName },
+            commandTimeout: CommandTimeoutSeconds,
+            cancellationToken: cancellationToken);
+        return await connection.ExecuteScalarAsync<long?>(command).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> GetSnapshotKeysAsync(
+        string tableName,
+        string keyColumn,
+        int pageSize,
+        string? afterKey,
+        CancellationToken cancellationToken = default)
+    {
+        if (pageSize is <= 0 or > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize),
+                $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
+        }
+
+        await using var connection = CreateConnection();
+        var quotedKey = SqlIdentifier.Quote(keyColumn);
+        var sql =
+            $"SELECT TOP (@PageSize) {quotedKey} FROM {SqlIdentifier.Quote(tableName)} " +
+            $"WHERE (@AfterKey IS NULL OR {quotedKey} > @AfterKey) ORDER BY {quotedKey}";
+        var command = new CommandDefinition(
+            sql,
+            new { PageSize = pageSize, AfterKey = afterKey },
+            commandTimeout: CommandTimeoutSeconds,
+            cancellationToken: cancellationToken);
+        var rows = await connection.QueryAsync<string>(command).ConfigureAwait(false);
+        return rows.ToList();
+    }
+
     public async Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(
         string tableName,
         string keyColumn,

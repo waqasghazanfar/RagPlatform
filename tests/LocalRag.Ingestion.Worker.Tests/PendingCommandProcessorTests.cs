@@ -92,8 +92,8 @@ public class PendingCommandProcessorTests
 
         public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
-        public Task<long> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
-            Task.FromResult(0L);
+        public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
+            Task.FromResult<long?>(0L);
 
         public Task SetLastChangeVersionAsync(string tableName, long version, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;

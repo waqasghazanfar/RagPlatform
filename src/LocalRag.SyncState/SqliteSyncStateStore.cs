@@ -15,11 +15,11 @@ public sealed class SqliteSyncStateStore : ISyncStateStore
         await db.Database.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task<long> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default)
+    public async Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default)
     {
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var state = await db.TableSyncStates.FindAsync(new object[] { tableName }, cancellationToken).ConfigureAwait(false);
-        return state?.LastChangeVersion ?? 0L;
+        return state?.LastChangeVersion;
     }
 
     public async Task SetLastChangeVersionAsync(string tableName, long version, CancellationToken cancellationToken = default)

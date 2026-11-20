@@ -2,6 +2,7 @@ using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace LocalRag.Ingestion.Worker;
@@ -18,18 +19,21 @@ public sealed class BlobIngestionPipeline
     private readonly ChunkEmbedder _chunkEmbedder;
     private readonly ISyncStateStore _syncState;
     private readonly int _changePageSize;
+    private readonly ILogger<BlobIngestionPipeline> _logger;
 
     public BlobIngestionPipeline(
         ISqlRepository sql,
         DocumentParserResolver parsers,
         ChunkEmbedder chunkEmbedder,
         ISyncStateStore syncState,
-        IOptions<IngestionOptions> options)
+        IOptions<IngestionOptions> options,
+        ILogger<BlobIngestionPipeline> logger)
     {
         _sql = sql;
         _parsers = parsers;
         _chunkEmbedder = chunkEmbedder;
         _syncState = syncState;
+        _logger = logger;
         _changePageSize = options.Value.ChangePageSize;
         if (_changePageSize is <= 0 or > SqlRepositoryOptions.MaximumBlobBatchSize)
         {
@@ -41,8 +45,48 @@ public sealed class BlobIngestionPipeline
 
     public async Task RunAsync(IngestionSourceMapping mapping, CancellationToken cancellationToken = default)
     {
-        var lastVersion = await _syncState.GetLastChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
+        var storedVersion = await _syncState.GetLastChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
+        var minimumValidVersion = await _sql.GetMinimumValidChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
+        if (minimumValidVersion is null)
+        {
+            throw new InvalidOperationException(
+                $"SQL Server change tracking is not available for table '{mapping.TableName}'.");
+        }
+
         var currentVersion = await _sql.GetCurrentChangeVersionAsync(cancellationToken).ConfigureAwait(false);
+        var parser = _parsers.GetParser(mapping.ContentKind);
+        if (storedVersion is null || storedVersion < minimumValidVersion)
+        {
+            _logger.LogWarning(
+                "Taking a full change-tracking snapshot for {TableName}; stored version {StoredVersion} is missing or older than minimum valid version {MinimumValidVersion}. Snapshot watermark will be {CurrentVersion}.",
+                mapping.TableName,
+                storedVersion,
+                minimumValidVersion,
+                currentVersion);
+
+            string? afterKey = null;
+            while (true)
+            {
+                var keys = await _sql.GetSnapshotKeysAsync(
+                    mapping.TableName,
+                    mapping.KeyColumn,
+                    _changePageSize,
+                    afterKey,
+                    cancellationToken).ConfigureAwait(false);
+                if (keys.Count == 0)
+                {
+                    break;
+                }
+
+                await IngestBlobBatchAsync(mapping, keys, parser, cancellationToken).ConfigureAwait(false);
+                afterKey = keys[^1];
+            }
+
+            await _syncState.SetLastChangeVersionAsync(mapping.TableName, currentVersion, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var lastVersion = storedVersion.Value;
         var cursor = (ChangedRow?)null;
         var page = await _sql.GetChangedRowsAsync(
             mapping.TableName,
@@ -52,36 +96,21 @@ public sealed class BlobIngestionPipeline
             _changePageSize,
             cursor,
             cancellationToken).ConfigureAwait(false);
-
         if (page.Count == 0)
         {
             return;
         }
 
-        var parser = _parsers.GetParser(mapping.ContentKind);
         var maxVersion = lastVersion;
         while (page.Count > 0)
         {
             foreach (var batch in page.Chunk(SqlRepositoryOptions.MaximumBlobBatchSize))
             {
-                var blobs = await _sql.GetBlobRowsAsync(
-                    mapping.TableName,
-                    mapping.KeyColumn,
-                    mapping.SourceColumn,
+                await IngestBlobBatchAsync(
+                    mapping,
                     batch.Select(change => change.Key).ToArray(),
+                    parser,
                     cancellationToken).ConfigureAwait(false);
-
-                foreach (var blob in blobs)
-                {
-                    var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
-                    await _chunkEmbedder.IngestAsync(
-                        $"{mapping.TableName}-{blob.Key}",
-                        blob.Key,
-                        CitationSourceType.Document,
-                        IngestionLabeling.BuildLabel(mapping, blob.Key),
-                        text,
-                        cancellationToken).ConfigureAwait(false);
-                }
             }
 
             maxVersion = Math.Max(maxVersion, page[^1].Version);
@@ -97,5 +126,31 @@ public sealed class BlobIngestionPipeline
         }
 
         await _syncState.SetLastChangeVersionAsync(mapping.TableName, maxVersion, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task IngestBlobBatchAsync(
+        IngestionSourceMapping mapping,
+        IReadOnlyList<string> keys,
+        IDocumentParser parser,
+        CancellationToken cancellationToken)
+    {
+        var blobs = await _sql.GetBlobRowsAsync(
+            mapping.TableName,
+            mapping.KeyColumn,
+            mapping.SourceColumn,
+            keys,
+            cancellationToken).ConfigureAwait(false);
+
+        foreach (var blob in blobs)
+        {
+            var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
+            await _chunkEmbedder.IngestAsync(
+                $"{mapping.TableName}-{blob.Key}",
+                blob.Key,
+                CitationSourceType.Document,
+                IngestionLabeling.BuildLabel(mapping, blob.Key),
+                text,
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 }
