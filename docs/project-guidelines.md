@@ -33,6 +33,7 @@
 
 ### LocalRag.Web
 - Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
+- **Planned (development-plan ML.7):** right-to-left support for Urdu and Arabic. Use `dir="auto"` plus a `lang` attribute on every element showing user or document text (messages, input, citations); use CSS logical properties (`margin-inline-start`, `text-align: start`) instead of left/right; bundle the Noto Nastaliq Urdu and Noto Naskh Arabic fonts under `wwwroot` (no CDN).
 - Depends on: `LocalRag.Orchestration`, `LocalRag.Shared`.
 
 ### LocalRag.Orchestration
@@ -52,7 +53,7 @@
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.SyncState`, `LocalRag.Shared`.
 
 ### LocalRag.Data.Sql
-- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped SQL file-path retrieval.
+- Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped SQL file-path retrieval. **Planned (DF.19):** text/HTML column reads (`nvarchar`, `varchar`, `ntext`, `text`) with `CommandBehavior.SequentialAccess` and `GetTextReader`; per PA16 the database holds text, and files are reached through paths.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Data.VectorStore
@@ -66,7 +67,8 @@
   - Detect the format from the content (magic bytes, ZIP/OLE2 parts); `ContentKind`, file name and MIME type are hints only.
   - Extractors return a structured `ExtractedDocument` (sections with page, sheet, row and heading locators; method; warnings). Never return an empty or near-empty result as success; throw `DocumentExtractionException` with an `ExtractionFailureReason` marked permanent or transient.
   - Enforce the `Extraction:*` limits (size, pages, rows, cells, timeouts, zip-bomb guard) **before** parsing. Read-only parsing: never evaluate formulas, run macros or follow external links.
-  - No native libraries in the worker process; OCR and legacy formats go to Tika over HTTP.
+  - No native libraries in the worker process; OCR and legacy formats go to Tika over HTTP, and handwriting OCR goes to the vision model through the OpenAI-compatible endpoint (DF.18). Label vision-OCR output as such in citations.
+  - **Languages (English, Urdu, Arabic; development-plan ML):** normalize text with the shared `TextNormalizer` (NFKC, tatweel and zero-width removal, keep ZWNJ) at ingestion and query time. Never fold letters or digits in stored chunk text; folding is for keyword matching only. Size chunks in estimated tokens, not words. The `lang` payload tag is never an authorization filter.
   - Never log extracted document text; log the format, method, counts and failure reason.
   - Test fixtures are self-made; never commit customer documents.
 - Depends on: `LocalRag.Shared`.
