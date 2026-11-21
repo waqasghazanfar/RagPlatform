@@ -29,8 +29,9 @@
 #     Ingestion__Sources__0__SourceColumn=FileContent
 #     Ingestion__Sources__0__ContentKind=PdfBlob
 #     Ingestion__Sources__0__CitationLabelTemplate=Document #{KeyValue}
-# - On a host with an Intel Arc GPU, add the /dev/dri device mapping (commented
-#   below) and see Ollama's Intel GPU docs.
+# - GPU use is not yet enforced by this Compose configuration. The commented
+#   /dev/dri mapping below is not sufficient proof of Intel GPU passthrough;
+#   see the G.1-G.3 work in docs/development-plan.md before GPU-host use.
 # - The web app and worker share PostgreSQL state, including admin settings,
 #   ingestion checkpoints, pending commands and the Data Protection key ring.
 #   The legacy `sync_data` volume is mounted read-only only by the optional

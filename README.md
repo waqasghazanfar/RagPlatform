@@ -3,6 +3,8 @@
 LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using Qdrant for vector search, Ollama for model inference, and an optional bounded SQL plugin.
 
 > **POC only — not production-ready.** The web app has no authentication or authorization, all chat users can access the same indexed content, and the sample `Orders` SQL queries are placeholders. Do not expose this deployment to an untrusted network or connect it to protected/production data. See the [security plan](docs/development-plan.md#security---authentication-and-role-based-access---proposed) and [SQL schema blocker](docs/development-plan.md#platform-modernization-approved-2026-11-20).
+>
+> **GPU requirement is not yet enforced.** The current Compose and host configurations can silently run inference on CPU even when a GPU exists. Do not treat them as compliant with the required GPU policy until G.1-G.3 in the [development plan](docs/development-plan.md#required---gpu-execution-when-available) are completed. The diagnostic below provides a point-in-time check, not an automatic safeguard.
 
 ## Prerequisites
 
@@ -121,6 +123,16 @@ dotnet test .\RagPlatform.sln
 ```
 
 The manual model evaluation is opt-in. Run `tests\run-chat-evaluation.ps1` from PowerShell after Ollama and Qdrant are available; it defaults to `qwen3:8b` and writes its CSV under the system temporary directory.
+
+### Check Ollama model device
+
+Against a trusted Ollama server with the configured models already installed, run:
+
+```powershell
+.\docker\verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint 'http://127.0.0.1:11434'
+```
+
+The script sends synthetic chat and embedding requests, then checks Ollama's reported `size_vram` for each loaded model. It fails on missing or invalid telemetry and when either model is CPU-only. Pass `-ChatModel` and `-EmbeddingModel` if using different model names. Use `-ExpectedDevice Cpu` only after independently establishing that the model-server host has no GPU. Requests can load or keep models resident for three minutes and affect other server users. This is a point-in-time check of reported GPU memory, not proof of device utilization, host GPU detection, continuous enforcement, vision OCR or container passthrough. Tests use `Invoke-Pester -Script .\tests\verify-ollama-device.Tests.ps1`.
 
 ## Verified POC release
 

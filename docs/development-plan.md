@@ -561,6 +561,8 @@ GPU acceleration is a required runtime behavior, not an optional optimization. E
 | G.2 | Wire host/container GPU access for supported deployment environments, including required device reservations, drivers and runtime libraries. Document platform limitations and fail validation when a GPU is present but not visible to the model server. |
 | G.3 | Add runtime health/readiness evidence and acceptance tests proving GPU use when a GPU is available, CPU-only execution when none is present, and explicit failure (never silent CPU fallback) when a detected GPU cannot be used. This step is required regardless of whether current CPU latency targets pass. |
 
+**Progress, 2026-11-21:** An isolated native Windows Ollama 0.40.16 server with `OLLAMA_VULKAN=1` and `OLLAMA_IGPU_ENABLE=1` discovered the Intel Arc 140T; chat (`qwen3:8b`) and embeddings (`nomic-embed-text`) both returned results with nonzero `size_vram` equal to reported model memory. One warm, 79-token chat sample produced 12.17 generation tokens/s and 27.95 prompt tokens/s; this is not a controlled comparison with the earlier ~7.8 tokens/s CPU baseline. `docker/verify-ollama-device.ps1` checks both models' reported residency on demand; Pester tests and isolated GPU/CPU server checks passed. It does not detect host GPUs, prove utilization, enforce readiness, cover vision OCR, or prevent later fallback. The normal host service and Compose remain unchanged and can still use CPU silently. WSL Ubuntu exposed `/dev/dxg` but not `/dev/dri`; Intel GPU container passthrough remains unverified. G.1-G.3 remain in progress until all stated criteria are met.
+
 ### Risks and mitigations
 
 | Risk | Impact | Mitigation |
