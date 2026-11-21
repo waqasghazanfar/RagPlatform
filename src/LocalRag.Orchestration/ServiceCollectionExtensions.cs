@@ -25,6 +25,15 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services,
         IConfiguration configuration)
     {
+        services.AddOptions<ChatAdmissionOptions>()
+            .Bind(configuration.GetSection(ChatAdmissionOptions.SectionName))
+            .Validate(options => options.TurnsPerMinute is > 0 and <= 1000,
+                "ChatAdmission:TurnsPerMinute must be between 1 and 1000.")
+            .Validate(options => options.MaxConcurrentTurns is > 0 and <= 1024,
+                "ChatAdmission:MaxConcurrentTurns must be between 1 and 1024.")
+            .Validate(options => options.QueueLimit is >= 0 and <= 10000,
+                "ChatAdmission:QueueLimit must be between 0 and 10000.")
+            .ValidateOnStart();
         var llmSection = configuration.GetSection(LlmProviderOptions.SectionName);
 
         services.AddOptions<LlmProviderOptions>()
@@ -115,6 +124,7 @@ public static class ServiceCollectionExtensions
 
             return kernel;
         });
+        services.AddSingleton<IChatAdmission, ChatAdmission>();
         services.AddSingleton<IChatOrchestrator, ChatOrchestrator>();
 
         return services;

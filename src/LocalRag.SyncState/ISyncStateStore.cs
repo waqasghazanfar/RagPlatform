@@ -6,8 +6,6 @@ namespace LocalRag.SyncState;
 /// </summary>
 public interface ISyncStateStore
 {
-    Task EnsureCreatedAsync(CancellationToken cancellationToken = default);
-
     Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default);
 
     Task SetLastChangeVersionAsync(string tableName, long version, CancellationToken cancellationToken = default);

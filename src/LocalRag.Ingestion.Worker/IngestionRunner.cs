@@ -12,26 +12,22 @@ public sealed class IngestionRunner : IIngestionRunner
     private readonly IIngestionSourceProvider _sources;
     private readonly BlobIngestionPipeline _blobPipeline;
     private readonly UrlIngestionPipeline _urlPipeline;
-    private readonly ISyncStateStore _syncState;
     private readonly PendingCommandProcessor _commandProcessor;
 
     public IngestionRunner(
         IIngestionSourceProvider sources,
         BlobIngestionPipeline blobPipeline,
         UrlIngestionPipeline urlPipeline,
-        ISyncStateStore syncState,
         PendingCommandProcessor commandProcessor)
     {
         _sources = sources;
         _blobPipeline = blobPipeline;
         _urlPipeline = urlPipeline;
-        _syncState = syncState;
         _commandProcessor = commandProcessor;
     }
 
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
-        await _syncState.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
         await _commandProcessor.ProcessAsync(cancellationToken).ConfigureAwait(false);
 
         var sources = await _sources.GetSourcesAsync(cancellationToken).ConfigureAwait(false);

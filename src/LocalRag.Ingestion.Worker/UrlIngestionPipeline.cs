@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text;
 using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
@@ -62,6 +64,74 @@ public sealed class UrlIngestionPipeline
         _maxResponseBytes = ingestionOptions.MaxUrlResponseBytes;
     }
 
+    public async Task<IngestionProcessingResult> ProcessQueuedAsync(
+        IngestionSourceMapping mapping,
+        IngestionWorkItem workItem,
+        CancellationToken cancellationToken = default)
+    {
+        if (mapping.ContentKind != IngestionContentKind.Url)
+        {
+            throw new ArgumentException("A non-URL mapping cannot be processed by the URL pipeline.", nameof(mapping));
+        }
+
+        if (workItem.Operation == IngestionWorkOperation.Delete)
+        {
+            return new IngestionProcessingResult(
+                false,
+                true,
+                "URL mapping deletes cannot yet be reconciled to their previously indexed URL source key.");
+        }
+
+        if (workItem.Operation != IngestionWorkOperation.Upsert)
+        {
+            throw new ArgumentOutOfRangeException(nameof(workItem), "The ingestion operation is not supported.");
+        }
+
+        var row = await _sql.GetUrlRowAsync(
+            mapping.TableName,
+            mapping.KeyColumn,
+            mapping.SourceColumn,
+            workItem.SourceKey,
+            cancellationToken).ConfigureAwait(false);
+        if (row is null)
+        {
+            return new IngestionProcessingResult(
+                false,
+                true,
+                "The URL mapping row no longer exists; its previously indexed URL source key cannot yet be reconciled.");
+        }
+
+        var currentUrlVersion = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.Url)));
+        if (!string.Equals(currentUrlVersion, workItem.SourceVersion, StringComparison.Ordinal))
+        {
+            return IngestionProcessingResult.Success;
+        }
+
+        var existing = await _syncState.GetUrlStateAsync(row.Url, cancellationToken).ConfigureAwait(false);
+        if (!IsDue(existing, DateTimeOffset.UtcNow))
+        {
+            return IngestionProcessingResult.Success;
+        }
+
+        using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.url");
+        try
+        {
+            await ProcessAsync(mapping, row, existing, cancellationToken).ConfigureAwait(false);
+            LocalRagTelemetry.RecordDocumentProcessed();
+            return IngestionProcessingResult.Success;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, "URL ingestion failed.");
+            LocalRagTelemetry.RecordDocumentFailed();
+            return new IngestionProcessingResult(false, IsPermanentUrlFailure(exception), $"{exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
     public async Task RunAsync(IngestionSourceMapping mapping, CancellationToken cancellationToken = default)
     {
         var urlRows = await _sql.GetUrlRowsAsync(mapping.TableName, mapping.KeyColumn, mapping.SourceColumn, cancellationToken).ConfigureAwait(false);
@@ -102,6 +172,13 @@ public sealed class UrlIngestionPipeline
 
     private bool IsDue(UrlSyncState? state, DateTimeOffset now) =>
         state?.LastCheckedUtc is null || now - state.LastCheckedUtc.Value >= _recheckInterval;
+
+    private static bool IsPermanentUrlFailure(Exception exception) =>
+        exception is InvalidDataException or UriFormatException or FormatException ||
+        exception is HttpRequestException { StatusCode: { } statusCode } &&
+        statusCode >= HttpStatusCode.BadRequest &&
+        statusCode < HttpStatusCode.InternalServerError &&
+        statusCode is not HttpStatusCode.RequestTimeout and not HttpStatusCode.TooManyRequests;
 
     private async Task ProcessAsync(
         IngestionSourceMapping mapping,

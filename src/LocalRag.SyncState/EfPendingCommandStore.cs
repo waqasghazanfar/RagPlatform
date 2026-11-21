@@ -2,12 +2,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LocalRag.SyncState;
 
-/// <summary>EF Core (SQLite) implementation of <see cref="IPendingCommandStore"/>.</summary>
-public sealed class SqlitePendingCommandStore : IPendingCommandStore
+/// <summary>EF Core implementation of <see cref="IPendingCommandStore"/>.</summary>
+public sealed class EfPendingCommandStore : IPendingCommandStore
 {
     private readonly IDbContextFactory<SyncStateDbContext> _factory;
 
-    public SqlitePendingCommandStore(IDbContextFactory<SyncStateDbContext> factory) => _factory = factory;
+    public EfPendingCommandStore(IDbContextFactory<SyncStateDbContext> factory) => _factory = factory;
 
     public async Task<long> AddAsync(PendingCommandType type, string? payload, CancellationToken cancellationToken = default)
     {

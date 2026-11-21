@@ -1,4 +1,10 @@
 {$LOCALRAG_TLS_DOMAIN} {
 	tls /run/secrets/tls_cert /run/secrets/tls_key
-	reverse_proxy rag-web:8080
+	reverse_proxy {
+		dynamic a rag-web 8080 {
+			refresh 5s
+		}
+		lb_policy cookie localrag_sticky
+		health_uri /health/live
+	}
 }

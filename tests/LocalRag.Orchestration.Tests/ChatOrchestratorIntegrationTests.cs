@@ -53,6 +53,46 @@ public class ChatOrchestratorIntegrationTests
         Assert.False(string.IsNullOrWhiteSpace(response.Text));
     }
 
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task StreamResponseAsync_EmitsTextAndFinalCitations_WhenOllamaAndModelAvailable()
+    {
+        var model = Environment.GetEnvironmentVariable("LOCALRAG_TEST_CHAT_MODEL") ?? DefaultModel;
+
+        var ollamaAvailable = await IsOllamaAvailableAsync();
+        var qdrantAvailable = await IsQdrantAvailableAsync();
+        var modelAvailable = await IsModelAvailableAsync(model);
+        IntegrationGuard.Require(
+            ollamaAvailable && qdrantAvailable && modelAvailable,
+            $"Ollama available: {ollamaAvailable}; Qdrant available: {qdrantAvailable}; model '{model}' available: {modelAvailable}.");
+
+        using var provider = BuildServiceProvider(model);
+        var vectorStore = provider.GetRequiredService<IVectorStore>();
+        await vectorStore.EnsureCollectionAsync();
+        var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
+        var text = new System.Text.StringBuilder();
+        IReadOnlyList<Citation>? citations = null;
+
+        await foreach (var update in orchestrator.StreamResponseAsync(new[]
+        {
+            new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
+        }))
+        {
+            if (update.Text is not null)
+            {
+                text.Append(update.Text);
+            }
+
+            if (update.Citations is not null)
+            {
+                citations = update.Citations;
+            }
+        }
+
+        Assert.False(string.IsNullOrWhiteSpace(text.ToString()));
+        Assert.NotNull(citations);
+    }
+
     private static ServiceProvider BuildServiceProvider(string model)
     {
         var configuration = new ConfigurationBuilder()

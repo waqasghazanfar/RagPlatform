@@ -1,89 +1,275 @@
 @page "/"
+@page "/c/{ConversationId:guid}"
 @using LocalRag.Shared
 @using LocalRag.Orchestration
+@using System.Text
+@using LocalRag.SyncState
 @inject IChatOrchestrator Orchestrator
+@inject IChatAdmission Admission
+@inject IConversationStore Conversations
+@inject NavigationManager Navigation
 @inject ILogger<Chat> Logger
 @implements IDisposable
 
-<div class="chat">
-    <div class="chat-messages">
-        @if (_entries.Count == 0)
-        {
-            <p class="chat-empty">Ask a question about your documents to get started.</p>
-        }
+@if (_loadFailed)
+{
+    <p role="alert">This conversation could not be found or is not available to this user.</p>
+}
+else
+{
+    <div class="chat">
+        <div class="chat-messages">
+            @if (_entries.Count == 0)
+            {
+                <p class="chat-empty">Ask a question about your documents to get started.</p>
+            }
 
-        @foreach (var entry in _entries)
-        {
-            <div class="chat-message @(entry.IsUser ? "user" : "assistant")">
-                <div class="chat-bubble">@entry.Text</div>
+            @foreach (var entry in _entries)
+            {
+                <div class="chat-message @(entry.IsUser ? "user" : "assistant")">
+                    <div class="chat-bubble">@entry.Text</div>
 
-                @if (!entry.IsUser && entry.Citations.Count > 0)
-                {
-                    <div class="chat-citations">
-                        <span class="chat-citations-title">Sources</span>
-                        <ul>
-                            @foreach (var citation in entry.Citations)
-                            {
-                                <li>
-                                    @if (citation.SourceType == CitationSourceType.Url)
-                                    {
-                                        <a href="@citation.Reference" target="_blank" rel="noopener">@citation.Label</a>
-                                    }
-                                    else
-                                    {
-                                        <span title="@citation.Reference">@citation.Label</span>
-                                    }
-                                </li>
-                            }
-                        </ul>
-                    </div>
-                }
-            </div>
-        }
+                    @if (!entry.IsUser && entry.Citations.Count > 0)
+                    {
+                        <div class="chat-citations">
+                            <span class="chat-citations-title">Sources</span>
+                            <ul>
+                                @foreach (var citation in entry.Citations)
+                                {
+                                    <li>
+                                        @if (citation.SourceType == CitationSourceType.Url)
+                                        {
+                                            <a href="@citation.Reference" target="_blank" rel="noopener">@citation.Label</a>
+                                        }
+                                        else
+                                        {
+                                            <span title="@citation.Reference">@citation.Label</span>
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                </div>
+            }
 
-        @if (_isBusy)
-        {
-            <div class="chat-message assistant">
-                <div class="chat-bubble chat-thinking" role="status" aria-live="polite">Thinking...</div>
-            </div>
-        }
+            @if (_isBusy)
+            {
+                <div class="chat-message assistant">
+                    <div class="chat-bubble chat-thinking" role="status" aria-live="polite">@(_waitingForCapacity ? "Waiting for chat capacity..." : "Thinking...")</div>
+                </div>
+            }
+        </div>
+
+        <div class="chat-input">
+            <input @bind="_draft" @bind:event="oninput" @onkeydown="OnKeyDownAsync"
+                   placeholder="Ask a question..." disabled="@_isBusy" />
+            <button class="btn btn-primary" @onclick="SendAsync" disabled="@_isBusy">Send</button>
+            @if (_isBusy)
+            {
+                <button class="btn btn-secondary" @onclick="StopCurrentTurn">Stop</button>
+            }
+        </div>
     </div>
-
-    <div class="chat-input">
-        <input @bind="_draft" @bind:event="oninput" @onkeydown="OnKeyDownAsync"
-               placeholder="Ask a question..." disabled="@_isBusy" />
-        <button class="btn btn-primary" @onclick="SendAsync" disabled="@_isBusy">Send</button>
-    </div>
-</div>
+}
 
 @code {
+    private const string PlaceholderUserId = "local-user";
     private readonly List<ChatEntry> _entries = new();
     private readonly List<ChatMessage> _history = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
     private string _draft = "";
+    private Guid? _conversationId;
+    private Guid? _loadedConversationId;
     private bool _isBusy;
+    private bool _loadFailed;
+    private bool _waitingForCapacity;
+    private CancellationTokenSource? _currentTurnCts;
+
+    [Parameter]
+    public Guid? ConversationId { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ConversationId is not Guid requestedId)
+        {
+            if (_loadedConversationId is not null)
+            {
+                _entries.Clear();
+                _history.Clear();
+                _conversationId = null;
+                _loadedConversationId = null;
+                _loadFailed = false;
+            }
+
+            return;
+        }
+
+        if (_loadedConversationId == requestedId)
+        {
+            return;
+        }
+
+        if (_conversationId == requestedId && _loadedConversationId is null)
+        {
+            _loadedConversationId = requestedId;
+            return;
+        }
+
+        _loadFailed = false;
+        var conversation = await Conversations.GetAsync(requestedId, PlaceholderUserId, _lifetimeCts.Token);
+        _loadedConversationId = requestedId;
+        if (conversation is null)
+        {
+            _loadFailed = true;
+            return;
+        }
+
+        _conversationId = conversation.Id;
+        _entries.Clear();
+        _history.Clear();
+        foreach (var message in conversation.Messages)
+        {
+            var isUser = message.Role == ChatRole.User;
+            _entries.Add(new ChatEntry
+            {
+                IsUser = isUser,
+                Text = message.Content,
+                Citations = message.Citations,
+            });
+            _history.Add(new ChatMessage { Role = message.Role, Content = message.Content, Timestamp = message.CreatedUtc });
+        }
+    }
 
     private async Task SendAsync()
     {
         var question = _draft.Trim();
-        if (string.IsNullOrEmpty(question) || _isBusy)
+        if (string.IsNullOrEmpty(question) || _isBusy || _loadFailed)
         {
             return;
         }
 
         _draft = "";
-        _entries.Add(new ChatEntry { IsUser = true, Text = question });
-        _history.Add(new ChatMessage { Role = ChatRole.User, Content = question });
         _isBusy = true;
+        using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _currentTurnCts = turnCts;
+        var userMessagePersisted = false;
 
         try
         {
-            var response = await Orchestrator.GetResponseAsync(_history, _lifetimeCts.Token);
-            _entries.Add(new ChatEntry { IsUser = false, Text = response.Text, Citations = response.Citations });
+            _waitingForCapacity = true;
+            using var admissionLease = await Admission.AcquireAsync(PlaceholderUserId, turnCts.Token);
+            _waitingForCapacity = false;
+            if (admissionLease is null)
+            {
+                _entries.Add(new ChatEntry { Text = "The chat is busy or your turn limit was reached. Please try again shortly." });
+                return;
+            }
+
+            try
+            {
+                _conversationId ??= await Conversations.CreateAsync(
+                    PlaceholderUserId,
+                    question[..Math.Min(question.Length, 200)],
+                    turnCts.Token);
+                await Conversations.AppendMessageAsync(
+                    _conversationId.Value,
+                    PlaceholderUserId,
+                    ChatRole.User,
+                    question,
+                    cancellationToken: turnCts.Token);
+                userMessagePersisted = true;
+            }
+            catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "The user message could not be saved to the conversation.");
+                _entries.Add(new ChatEntry { Text = "Your message could not be saved. Please try again." });
+                return;
+            }
+
+            _entries.Add(new ChatEntry { IsUser = true, Text = question });
+            _history.Add(new ChatMessage { Role = ChatRole.User, Content = question });
+
+            var responseText = new StringBuilder();
+            IReadOnlyList<Citation> responseCitations = Array.Empty<Citation>();
+            var responseEntry = new ChatEntry { IsUser = false };
+            var hasResponseEntry = false;
+            var lastRenderTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            await foreach (var update in Orchestrator
+                .StreamResponseAsync(_history, turnCts.Token)
+                .WithCancellation(turnCts.Token))
+            {
+                if (!string.IsNullOrEmpty(update.Text))
+                {
+                    responseText.Append(update.Text);
+                    if (!hasResponseEntry)
+                    {
+                        _entries.Add(responseEntry);
+                        hasResponseEntry = true;
+                    }
+
+                    responseEntry.Text = responseText.ToString();
+                    if (System.Diagnostics.Stopwatch.GetElapsedTime(lastRenderTimestamp) >= TimeSpan.FromMilliseconds(50))
+                    {
+                        await InvokeAsync(StateHasChanged);
+                        lastRenderTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                }
+
+                if (update.Citations is not null)
+                {
+                    responseCitations = update.Citations;
+                    if (!hasResponseEntry)
+                    {
+                        _entries.Add(responseEntry);
+                        hasResponseEntry = true;
+                    }
+
+                    responseEntry.Citations = responseCitations;
+                }
+            }
+
+            var response = new ChatResponse(responseText.ToString(), responseCitations);
+            try
+            {
+                await Conversations.AppendMessageAsync(
+                    _conversationId.Value,
+                    PlaceholderUserId,
+                    ChatRole.Assistant,
+                    response.Text,
+                    response.Citations,
+                    cancellationToken: turnCts.Token);
+            }
+            catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "The assistant response could not be saved to the conversation.");
+                _entries.Add(new ChatEntry
+                {
+                    Text = "The answer was generated but could not be saved. It will not be available after you leave this page.",
+                });
+                return;
+            }
+
+            responseEntry.Text = response.Text;
+            responseEntry.Citations = response.Citations;
             _history.Add(new ChatMessage { Role = ChatRole.Assistant, Content = response.Text });
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
         {
+        }
+        catch (OperationCanceledException) when (turnCts.IsCancellationRequested)
+        {
+            Logger.LogInformation("The chat turn was stopped by the user.");
+            _entries.Add(new ChatEntry { Text = "Response stopped. You can continue with another question." });
         }
         catch (OperationCanceledException ex)
         {
@@ -102,9 +288,21 @@
         }
         finally
         {
+            _waitingForCapacity = false;
             _isBusy = false;
+            if (ReferenceEquals(_currentTurnCts, turnCts))
+            {
+                _currentTurnCts = null;
+            }
+
+            if (userMessagePersisted && _conversationId is Guid id && ConversationId != id)
+            {
+                Navigation.NavigateTo($"/c/{id}", replace: true);
+            }
         }
     }
+
+    private void StopCurrentTurn() => _currentTurnCts?.Cancel();
 
     private async Task OnKeyDownAsync(KeyboardEventArgs e)
     {
@@ -116,6 +314,7 @@
 
     public void Dispose()
     {
+        _currentTurnCts?.Cancel();
         _lifetimeCts.Cancel();
         _lifetimeCts.Dispose();
     }
@@ -123,7 +322,7 @@
     private sealed class ChatEntry
     {
         public bool IsUser { get; init; }
-        public string Text { get; init; } = "";
-        public IReadOnlyList<Citation> Citations { get; init; } = Array.Empty<Citation>();
+        public string Text { get; set; } = "";
+        public IReadOnlyList<Citation> Citations { get; set; } = Array.Empty<Citation>();
     }
 }

@@ -28,7 +28,9 @@ public static class ServiceCollectionExtensions
         var options = section.Get<IngestionOptions>() ?? new IngestionOptions();
 
         services.AddSqlRepository(configuration);
-        services.AddSyncState(options.SyncStateConnectionString, options.DataProtectionKeysPath);
+        services.AddSyncState(
+            configuration["State:ConnectionString"] ?? "",
+            configuration["State:PasswordFile"]);
         services.AddDocumentParsing();
         services.AddVectorStore(configuration);
 
@@ -82,13 +84,28 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<IVectorStore>(),
             options.EmbeddingBatchSize));
         services.AddSingleton<BlobIngestionPipeline>();
+        services.AddSingleton<UrlIngestionPipeline>();
+        services.AddSingleton<IIngestionWorkItemProcessor, RoutedIngestionWorkItemProcessor>();
+        services.AddSingleton<IngestionQueueProcessor>();
         services.AddSingleton<PendingCommandProcessor>();
 
         services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(
             sp.GetRequiredService<IAdminSettingsStore>(),
             options.Sources));
 
-        services.AddSingleton<IIngestionRunner, IngestionRunner>();
+        switch (options.Role)
+        {
+            case IngestionWorkerRole.All:
+                services.AddSingleton<IIngestionRunner, IngestionRunner>();
+                break;
+            case IngestionWorkerRole.Detector:
+                services.AddSingleton<IIngestionRunner, IngestionDetectorRunner>();
+                break;
+            case IngestionWorkerRole.Processor:
+                services.AddSingleton<IIngestionRunner, IngestionQueueProcessor>();
+                break;
+        }
+
         services.AddSingleton<InitializationCommand>();
 
         return services;

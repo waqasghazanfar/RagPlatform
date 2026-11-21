@@ -1,0 +1,150 @@
+using LocalRag.SyncState;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace LocalRag.SyncState.Tests;
+
+public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
+{
+    [Fact]
+    public async Task EnqueueAsync_CoalescesPendingWorkAndClaimsOnlyOnce()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var mappingId = $"mapping-{Guid.NewGuid():N}";
+        var sourceKey = $"source-{Guid.NewGuid():N}";
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-1", IngestionWorkOperation.Upsert);
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-2", IngestionWorkOperation.Delete);
+
+        var claim = Assert.Single(await queue.ClaimAsync(10, TimeSpan.FromMinutes(1)));
+        Assert.Equal("version-2", claim.SourceVersion);
+        Assert.Equal(IngestionWorkOperation.Delete, claim.Operation);
+        Assert.Equal(1, claim.Attempts);
+        Assert.Empty(await queue.ClaimAsync(10, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.CompleteAsync(claim.Id, claim.ClaimToken!.Value));
+        Assert.False(await queue.CompleteAsync(claim.Id, claim.ClaimToken.Value));
+    }
+
+    [Fact]
+    public async Task ClaimAsync_UsesSkipLockedSoProcessorsDoNotClaimTheSameWork()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"source-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+
+        var claims = await Task.WhenAll(
+            queue.ClaimAsync(1, TimeSpan.FromMinutes(1)),
+            queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        Assert.Equal(1, claims.Sum(batch => batch.Count));
+    }
+
+    [Fact]
+    public async Task ClaimAsync_ReclaimsExpiredLeaseAndRejectsStaleClaimToken()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"source-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+        var original = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMilliseconds(20)));
+        await Task.Delay(TimeSpan.FromMilliseconds(50));
+
+        var reclaimed = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        Assert.NotEqual(original.ClaimToken, reclaimed.ClaimToken);
+        Assert.False(await queue.CompleteAsync(original.Id, original.ClaimToken!.Value));
+        Assert.True(await queue.CompleteAsync(reclaimed.Id, reclaimed.ClaimToken!.Value));
+    }
+
+    [Fact]
+    public async Task EnqueueAsync_CoalescesNewVersionBehindAnActiveClaim()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var mappingId = $"mapping-{Guid.NewGuid():N}";
+        var sourceKey = $"source-{Guid.NewGuid():N}";
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-1", IngestionWorkOperation.Upsert);
+        var active = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-2", IngestionWorkOperation.Delete);
+        Assert.Empty(await queue.ClaimAsync(10, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.CompleteAsync(active.Id, active.ClaimToken!.Value));
+
+        var next = Assert.Single(await queue.ClaimAsync(10, TimeSpan.FromMinutes(1)));
+        Assert.Equal("version-2", next.SourceVersion);
+        Assert.Equal(IngestionWorkOperation.Delete, next.Operation);
+    }
+
+    [Fact]
+    public async Task RetryAsync_DeadLettersAfterMaximumAttempts()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"source-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+        var first = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.RetryAsync(
+            first.Id,
+            first.ClaimToken!.Value,
+            "transient",
+            DateTimeOffset.UtcNow,
+            maxAttempts: 2));
+        var second = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.RetryAsync(
+            second.Id,
+            second.ClaimToken!.Value,
+            "still failing",
+            DateTimeOffset.UtcNow,
+            maxAttempts: 2));
+        Assert.Empty(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        var deadLetter = await db.IngestionWorkItems.SingleAsync(item => item.Id == second.Id);
+        Assert.Equal(IngestionWorkItemStatus.DeadLettered, deadLetter.Status);
+        Assert.Equal("still failing", deadLetter.LastError);
+    }
+
+    [Fact]
+    public async Task DeadLetterAsync_RecordsPermanentFailureWithoutAnotherRetry()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"source-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+        var claim = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        Assert.True(await queue.DeadLetterAsync(claim.Id, claim.ClaimToken!.Value, "unsupported format"));
+        Assert.Empty(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        var deadLetter = await db.IngestionWorkItems.SingleAsync(item => item.Id == claim.Id);
+        Assert.Equal(IngestionWorkItemStatus.DeadLettered, deadLetter.Status);
+        Assert.Equal("unsupported format", deadLetter.LastError);
+    }
+
+    private async Task<ServiceProvider> CreateProviderAsync()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        return provider;
+    }
+}

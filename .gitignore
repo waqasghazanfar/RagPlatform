@@ -45,3 +45,4 @@ appsettings.Development.json
 .env
 .env.*
 !.env.example
+docker/secrets/

@@ -3,13 +3,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LocalRag.SyncState;
 
-/// <summary>EF Core (SQLite) implementation of <see cref="IAdminSettingsStore"/>.</summary>
-public sealed class SqliteAdminSettingsStore : IAdminSettingsStore
+/// <summary>EF Core implementation of <see cref="IAdminSettingsStore"/>.</summary>
+public sealed class EfAdminSettingsStore : IAdminSettingsStore
 {
     private readonly IDbContextFactory<SyncStateDbContext> _factory;
     private readonly ISecretProtector _protector;
 
-    public SqliteAdminSettingsStore(IDbContextFactory<SyncStateDbContext> factory, ISecretProtector protector)
+    public EfAdminSettingsStore(IDbContextFactory<SyncStateDbContext> factory, ISecretProtector protector)
     {
         _factory = factory;
         _protector = protector;

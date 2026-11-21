@@ -1,0 +1,162 @@
+using LocalRag.Shared;
+using LocalRag.SyncState;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace LocalRag.Ingestion.Worker;
+
+public sealed class IngestionQueueProcessor : IIngestionRunner
+{
+    private static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromMinutes(15);
+    private readonly IIngestionSourceProvider _sources;
+    private readonly IIngestionQueue _queue;
+    private readonly IIngestionWorkItemProcessor _workItemProcessor;
+    private readonly IngestionOptions _options;
+    private readonly ILogger<IngestionQueueProcessor> _logger;
+
+    public IngestionQueueProcessor(
+        IIngestionSourceProvider sources,
+        IIngestionQueue queue,
+        IIngestionWorkItemProcessor workItemProcessor,
+        IOptions<IngestionOptions> options,
+        ILogger<IngestionQueueProcessor> logger)
+    {
+        _sources = sources;
+        _queue = queue;
+        _workItemProcessor = workItemProcessor;
+        _options = options.Value;
+        _logger = logger;
+        if (_options.QueueClaimBatchSize is < 1 or > IngestionOptions.MaximumQueueClaimBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                $"Ingestion:QueueClaimBatchSize must be between 1 and {IngestionOptions.MaximumQueueClaimBatchSize}.");
+        }
+
+        if (_options.QueueClaimDuration <= TimeSpan.Zero || _options.QueueClaimDuration > TimeSpan.FromHours(1))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                "Ingestion:QueueClaimDuration must be positive and no longer than one hour.");
+        }
+
+        if (_options.MaxDocumentAttempts is < 1 or > 10)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Ingestion:MaxDocumentAttempts must be between 1 and 10.");
+        }
+    }
+
+    public async Task RunOnceAsync(CancellationToken cancellationToken = default)
+    {
+        var claims = await _queue.ClaimAsync(
+            _options.QueueClaimBatchSize,
+            _options.QueueClaimDuration,
+            cancellationToken).ConfigureAwait(false);
+        if (claims.Count == 0)
+        {
+            return;
+        }
+
+        var sources = await _sources.GetSourcesAsync(cancellationToken).ConfigureAwait(false);
+        var mappings = sources.ToDictionary(mapping => mapping.TableName, StringComparer.OrdinalIgnoreCase);
+        foreach (var item in claims)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ProcessAsync(item, mappings, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ProcessAsync(
+        IngestionWorkItem item,
+        IReadOnlyDictionary<string, IngestionSourceMapping> mappings,
+        CancellationToken cancellationToken)
+    {
+        if (item.ClaimToken is not { } claimToken)
+        {
+            throw new InvalidOperationException($"Claimed work item {item.Id} has no fencing token.");
+        }
+
+        if (!mappings.TryGetValue(item.MappingId, out var mapping))
+        {
+            await DeadLetterAsync(item, claimToken, $"No source mapping named '{item.MappingId}' is currently configured.", cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        IngestionProcessingResult result;
+        try
+        {
+            result = await _workItemProcessor.ProcessQueuedAsync(mapping, item, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "Queue processing failed for work item {WorkItemId}.", item.Id);
+            await RetryAsync(item, claimToken, $"{exception.GetType().Name}: {exception.Message}", cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (result.Succeeded)
+        {
+            if (!await _queue.CompleteAsync(item.Id, claimToken, cancellationToken).ConfigureAwait(false))
+            {
+                _logger.LogWarning("The claim for work item {WorkItemId} expired before completion.", item.Id);
+            }
+
+            return;
+        }
+
+        if (result.PermanentFailure)
+        {
+            await DeadLetterAsync(item, claimToken, result.Error ?? "Permanent document ingestion failure.", cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        await RetryAsync(item, claimToken, result.Error ?? "Document ingestion failed.", cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task RetryAsync(
+        IngestionWorkItem item,
+        Guid claimToken,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        var exponent = Math.Min(Math.Max(item.Attempts - 1, 0), 16);
+        var delaySeconds = Math.Min(
+            MaximumRetryDelay.TotalSeconds,
+            _options.RetryInitialDelay.TotalSeconds * Math.Pow(2, exponent));
+        var retryAt = DateTimeOffset.UtcNow.AddSeconds(delaySeconds);
+        if (!await _queue.RetryAsync(
+                item.Id,
+                claimToken,
+                error,
+                retryAt,
+                _options.MaxDocumentAttempts,
+                cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogWarning("The claim for work item {WorkItemId} expired before retry could be scheduled.", item.Id);
+        }
+    }
+
+    private async Task DeadLetterAsync(
+        IngestionWorkItem item,
+        Guid claimToken,
+        string error,
+        CancellationToken cancellationToken)
+    {
+        if (!await _queue.DeadLetterAsync(item.Id, claimToken, error, cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogWarning("The claim for work item {WorkItemId} expired before dead-lettering.", item.Id);
+        }
+        else
+        {
+            LocalRagTelemetry.RecordDocumentFailed();
+        }
+    }
+}

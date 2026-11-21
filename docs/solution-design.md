@@ -46,12 +46,12 @@ graph TB
         FileFetcher["Base URL + record file link<br/>authenticated download and change check"]
         Parse["Content detection + extraction<br/>PdfPig / OpenXml / ExcelDataReader / CsvHelper"]
         Chunk["Chunker + Embedder"]
-        StateDb["SQLite Sync State<br/>(volume-mounted)"]
     end
 
     subgraph Infra["Docker Compose"]
         Ollama["Ollama container<br/>(chat, embedding and vision OCR models)"]
         Qdrant["Qdrant container<br/>(volume-mounted storage)"]
+        StateDb["PostgreSQL shared state<br/>(migrations and Data Protection keys)"]
         Tika["Apache Tika sidecar (PROPOSED, DF)<br/>OCR via Tesseract + legacy formats<br/>internal network only"]
     end
 
@@ -88,7 +88,7 @@ graph TB
 | **`qwen3:8b`** chat model, thinking disabled | Q4_K_M digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`. At an 8K context it used about 6.7 GB resident and passed the CPU-only Gate 3 suite with production output/retrieval defaults (100% SQL routing; 11.1 s median). Thinking must be disabled per request (`reasoning_effort=none`), otherwise answers take over 100 s on CPU. |
 | **Qdrant** over Milvus Lite / ChromaDB | Mature official **.NET client** (`Qdrant.Client`), disk-backed storage (RAM-friendly), Docker-friendly, supports metadata filtering + HNSW. Milvus Lite is Python-first; ChromaDB is RAM-heavy and caps ~1M vectors. |
 | **Bounded/parameterized SQL functions**, not free-form Text-to-SQL | SQL Server 2012 has limited security surface; letting an LLM generate arbitrary SQL against production data is an unacceptable risk. Expose specific, reviewed, parameterized query functions as SK plugin functions instead. |
-| **SQLite for ingestion sync state** | Lightweight, file-based, zero extra infrastructure � fits "cheapest possible" constraint. Single-node only; replaced by PostgreSQL in the scale-out design (section 9). |
+| **PostgreSQL for shared state** | EF Core migrations run from the one-shot init command; PostgreSQL stores sync state, admin settings, pending commands, per-document ingestion status, conversations and shared Data Protection keys. Conversation history expires after 90 days of inactivity. SQLite is retained only as a read-only legacy import format. |
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
 | **Content-based format detection; managed .NET extractors for born-digital files; Apache Tika sidecar for OCR and legacy formats; vision-language model for handwriting** (PROPOSED, section 5.1) | Any file reached through a path column (text or scanned PDF, Word, Excel, CSV, images, handwriting) must end indexed or failed with a reason. Managed libraries keep page/sheet structure and avoid native code in the worker; Tika (Apache-2.0, Tesseract included) isolates OCR and native crashes in a stateless, horizontally scalable sidecar. Tesseract cannot read handwriting, so only handwritten or low-quality pages go to a vision-language model on the inference tier. |
 | **One multilingual embedding model; normalization; right-to-left UI** (PROPOSED, section 5.2) | Content and questions are in English, Urdu and Arabic, including cross-language questions. A single multilingual model in one collection avoids a translation step. |
@@ -145,7 +145,7 @@ sequenceDiagram
     participant Worker as Ingestion Worker
     participant SQLServer
     participant Legacy as Legacy file-serving web app
-    participant StateDb as SQLite Sync State
+    participant StateDb as PostgreSQL Shared State
     participant Parser as Extraction (detect + extract)
     participant Tika as Tika sidecar (OCR, legacy)
     participant Ollama
@@ -311,7 +311,7 @@ LocalRag.sln
 ?   ??? LocalRag.Data.VectorStore    (Qdrant client abstraction: upsert, search, filtering)
 ?   ??? LocalRag.Documents.Parsing   (format detection, PdfPig / OpenXml / ExcelDataReader / CsvHelper extractors, Tika client, chunking logic)
 ?   ??? LocalRag.Shared              (DTOs, interfaces, options/config classes shared across projects)
-?   ??? LocalRag.SyncState           (SQLite state tracking for ingestion sync � last row version, URL hash, timestamps)
+?   ??? LocalRag.SyncState           (PostgreSQL shared state, EF migrations, Data Protection keys)
 ??? tests/
 ?   ??? LocalRag.Plugins.Rag.Tests
 ?   ??? LocalRag.Plugins.Sql.Tests
@@ -329,11 +329,11 @@ LocalRag.sln
 - **LocalRag.Orchestration** � Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
 - **LocalRag.Plugins.Rag** � `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
 - **LocalRag.Plugins.Sql** � Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) � **never** free-form SQL generation.
-- **LocalRag.Ingestion.Worker** � Polls SQL BLOBs and mapped file paths; the planned file fetcher resolves paths against a configured base URL, then downloads, parses, chunks and embeds files, updates Qdrant, and tracks sync state in SQLite (PostgreSQL after development-plan Stage SS).
+- **LocalRag.Ingestion.Worker** � Polls SQL BLOBs and mapped file paths; the planned file fetcher resolves paths against a configured base URL, then downloads, parses, chunks and embeds files, updates Qdrant, and tracks sync state in PostgreSQL.
 - **LocalRag.Data.Sql** � Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped file-path retrieval.
 - **LocalRag.Data.VectorStore** � Qdrant collection management, upsert, filtered similarity search.
 - **LocalRag.Documents.Parsing** � PdfPig (PDF), DocumentFormat.OpenXml (Word), HtmlAgilityPack (HTML), token-aware chunker today. After DF (section 5.1): content-based format detection, a structured extraction contract with page/sheet/row locators and failure reasons, ExcelDataReader (Excel), CsvHelper (CSV/TSV), and a Tika HTTP client for OCR and legacy formats.
-- **LocalRag.SyncState** � EF Core Sqlite or Dapper + Microsoft.Data.Sqlite for sync bookkeeping. Moves to PostgreSQL (decided 2026-11-20; section 9.4).
+- **LocalRag.SyncState** � PostgreSQL shared state with EF migrations and database-backed Data Protection keys. SQLite is used only by the one-time legacy-state importer.
 - **LocalRag.Shared** � `ChatMessage`, `Citation`, `ChunkMetadata`, `SystemInstructionSettings`, `IOptions<T>` config classes.
 
 Per-project conventions and detailed responsibilities are also tracked in [`project-guidelines.md`](./project-guidelines.md).
@@ -348,7 +348,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`; after DF: `ExcelDataReader` 3.9.0 (MIT), `CsvHelper` 34.1.0 (MS-PL / Apache-2.0). OCR and legacy formats use the Apache Tika server over HTTP (a container, not a NuGet package). |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
-| `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`; after Stage SS `Npgsql.EntityFrameworkCore.PostgreSQL` with EF migrations |
+| `LocalRag.SyncState` | PostgreSQL via `Npgsql.EntityFrameworkCore.PostgreSQL` and EF migrations; SQLite provider remains only for legacy import |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
 | `LocalRag.Web` | Blazor Server built-in (`Microsoft.AspNetCore.Components.Web`) |
 
@@ -374,7 +374,7 @@ Access control is built in four layers:
 | 1. Authentication | Who is the user? | Organizational identity provider; no local passwords. |
 | 2. Functional roles (RBAC) | Which screens and actions can they use? | App roles mapped from directory groups; ASP.NET Core authorization policies. |
 | 3. Data authorization | Which documents and rows can they see? | ACL payload on every vector chunk, enforced as a Qdrant pre-filter. User-scoped predicates in the bounded SQL functions. |
-| 4. Platform hardening | Can anyone bypass layers 1-3? | Qdrant, Ollama and SQLite are not reachable from the network; secrets protected; TLS; audit log. |
+| 4. Platform hardening | Can anyone bypass layers 1-3? | Qdrant and Ollama are not reachable from the network; PostgreSQL is internal-only; secrets protected; TLS; audit log. |
 
 ### 8.2 Authentication
 
@@ -444,7 +444,7 @@ Access control is built in four layers:
   - keep these services on the internal compose network;
   - enable a Qdrant API key (`QDRANT__SERVICE__API_KEY`; `VectorStoreOptions.ApiKey` is already supported).
 - Terminate TLS at a reverse proxy; set forwarded headers and secure, `SameSite` cookies; resolve the current HTTPS-redirect inconsistency.
-- The SQLite database and Data Protection keys in `sync_data` hold encrypted connection strings; only the two app containers mount the volume.
+- PostgreSQL stores encrypted connection strings and the shared Data Protection key ring. The legacy `sync_data` volume is mounted read-only only by the opt-in migration service.
 - Use least-privilege SQL logins: ingestion (read source tables and permission tables) and web (`SELECT` only on the tables exposed to the SQL plugin).
 
 ### 8.6 Audit
@@ -532,12 +532,12 @@ The current design is a correct single-node design. These are the issues that st
 
 | # | Tier | Issue | Evidence | Impact at scale |
 |---|---|---|---|---|
-| 1 | Web | Conversation history lives only in the Blazor component (`_history` list) and the full history is sent on every turn. | `Pages/Chat.razor` | History is lost on reconnect or node failure, and replicas need sticky sessions with no failover. Prompts grow without limit, and Ollama silently truncates the oldest tokens. |
-| 2 | Web | A single blocking LLM call per turn, with no streaming, admission control, rate limiting or configurable timeout. | `ChatOrchestrator.GetResponseAsync` | A traffic spike queues unboundedly on the model server and cascades into timeouts. Users see nothing until the full answer is ready. |
+| 1 | Web | Conversation history is persisted in PostgreSQL and can be loaded by `/c/{id}`; all unauthenticated sessions currently share a placeholder user ID. Prompt budgeting is already bounded in the orchestrator. | `Pages/Chat.razor`, `IConversationStore` | Reconnect and replica recovery work, but the placeholder identity does not provide user isolation; authentication remains a production blocker. |
+| 2 | Web | Streaming and bounded per-replica admission are implemented, but two-replica proxy behavior has not yet been exercised end to end. | `ChatOrchestrator.StreamResponseAsync`, `IChatAdmission`, Caddy | Proxy/Docker DNS and sticky-session behavior still need a controlled multi-replica validation; per-replica limits do not provide a cluster-wide quota. |
 | 3 | Web | `EnsureCollectionAsync().GetAwaiter().GetResult()` runs at startup on every replica. | `Startup.Configure` | Startup races between replicas, startup is blocked when Qdrant is slow, and schema ownership is unclear. |
-| 4 | State | Admin settings, sync state, pending commands and the Data Protection key ring are SQLite and files on a shared Docker volume. | `AddSyncState`, compose `sync_data` | Works on a single host only. SQLite allows one writer and is unsafe on network file systems, so the web and worker cannot run on different nodes. |
+| 4 | State | Shared admin settings, sync state, pending commands and Data Protection keys use PostgreSQL. | `AddSyncState`, EF migrations, Compose PostgreSQL (`SS.1-SS.6`) | Multi-node access is supported; a single PostgreSQL instance remains a phase-1 availability dependency, with backups and standby configuration still pending. |
 | 5 | Inference | One Ollama instance. Embeddings are called in two provider-specific ways: native `/api/embed` and the SK Ollama generator. | `OllamaTextEmbedder`, `AddOrchestration` | Requests can't be pooled, routed or metered across replicas, and Ollama has low concurrency per instance. Two code paths also risk embedding drift. |
-| 6 | Ingestion | A single sequential loop with no leasing: one document at a time, all sources in series. | `IngestionBackgroundService`, `IngestionRunner` | A second worker duplicates all the work, so throughput is capped at one document at a time. |
+| 6 | Ingestion | The PostgreSQL queue schema/API is in place, but the current worker still runs a single sequential pipeline and does not enqueue or claim work. | `IngestionRunner`, `IIngestionQueue` (SI.1) | Until SI.2-SI.4 connect detector and processor roles, adding replicas would still duplicate source polling rather than scale processing. |
 | 7 | Ingestion | **(defect)** All changed BLOBs are fetched in one `IN @Keys` query. | `SqlServerRepository.GetBlobRowsAsync` | Fails above 2,100 keys (SQL Server's parameter limit). Memory equals the total size of every changed BLOB, so the initial 10 GB load will not complete. |
 | 8 | Ingestion | **(defect)** The table watermark is advanced only after every document in the batch succeeds. | `BlobIngestionPipeline.RunAsync` | One unparseable document blocks the whole table forever, and every retry reprocesses the entire batch. |
 | 9 | Ingestion | **(defect)** No delete or replace semantics: deleted rows (`SYS_CHANGE_OPERATION = 'D'`) are ignored, and a shorter new version of a document leaves its old higher-numbered chunks behind. | `BlobIngestionPipeline`, `ChunkEmbedder` | Stale chunks produce wrong answers and, once ACLs exist, permission leaks. |
@@ -616,12 +616,13 @@ graph TB
 ### 9.4 Tier design
 
 **Web tier (`LocalRag.Web`, N replicas)**
-- **Conversations are persisted** in the state database (`Conversation` and `Message` tables keyed by user ID). The Blazor component holds only a view of them, so a reconnect or failover to another replica resumes the conversation. The same tables feed the audit log (section 8.6).
+- **Conversations are persisted** in PostgreSQL (`Conversation` and `ConversationMessage` tables keyed by user ID) and loaded at `/c/{id}`. The web host removes conversations after 90 days of inactivity. Until AU authentication is implemented, all sessions use the same placeholder user ID; this is not user isolation and is not suitable for protected content. Conversation tables are not yet connected to the audit log (section 8.6).
 - **Token-budgeted prompts:** system instruction + retrieved context + the most recent messages that fit the model's context budget. Older turns are dropped or summarized and are never silently truncated by the server.
-- **Streaming:** `GetStreamingChatMessageContentsAsync` renders tokens as they arrive. When the circuit is disposed, the request's `CancellationToken` is cancelled, which frees inference capacity as soon as a user leaves.
+- **Streaming:** `GetStreamingChatMessageContentsAsync` renders tokens at most every 50 ms, then appends citations at completion. A Stop action or circuit disposal cancels the turn's linked `CancellationToken`, freeing inference capacity.
 - **Admission control:**
-  - Per-user rate limits and a per-replica concurrency limiter on chat turns, using `System.Threading.RateLimiting` from the chat service. ASP.NET Core's HTTP rate-limiting middleware does not see Blazor Server circuit events.
-  - When the limit is reached, the user sees "busy, queued" instead of a timeout.
+  - Per-user rate limit (10 turns/minute) and per-replica concurrency limit (2 active turns, 8 queued), using `System.Threading.RateLimiting`. ASP.NET Core's HTTP rate-limiting middleware does not see Blazor Server circuit events.
+  - The UI shows a queued state while waiting and a busy/rate-limit message when admission is rejected.
+- **SignalR scale-out:** Caddy dynamically discovers web replicas and uses a sticky cookie; each replica retains at most 1,000 disconnected circuits for up to 3 minutes.
   - Global quotas are enforced at the LLM gateway.
 - **Blazor Server specifics:**
   - The load balancer must support WebSockets with sticky sessions.
@@ -661,33 +662,32 @@ graph TB
   - a recorded evaluation set to measure each change.
 
 **Ingestion tier**
-- **Change detector (exactly one active instance, leader lease in PostgreSQL or a Kubernetes Lease):**
+- **Current implementation (SI.1-SI.4, partial):** PostgreSQL stores the queue; a PostgreSQL session advisory lock elects one detector. Blob mappings use paged SQL Server Change Tracking and snapshots, transactionally committing queued work and the final captured watermark; full snapshots are throttled. URL mappings enqueue due conditional-HTTP checks, and Processor supports URL upserts with conditional validators, source-version hash checks and response-size limits. URL deletes/missing rows are dead-lettered because prior URL source keys are not yet associated with mapping row keys; changing a row's URL can therefore leave old URL-indexed points. URL detector row scans use bounded keyset pages; source-row URL changes/deletions remain pending. Separate `Detector` and `Processor` roles are available. `All` remains on the legacy inline pipeline until safe combined composition is completed.
+- **Change detector (target: exactly one active instance):**
   - Before each cycle, checks `CHANGE_TRACKING_MIN_VALID_VERSION` and runs a full snapshot when the stored watermark is too old.
   - Reads `CHANGETABLE` in pages (key, version, operation).
-  - Writes the work items and the new watermark in **one PostgreSQL transaction**. A crash can therefore neither lose a change nor advance the watermark past unqueued work. No outbox relay or message broker is needed (section 9.6).
+  - Writes work items and the new watermark in **one PostgreSQL transaction**. A crash can therefore neither lose a change nor advance the watermark past unqueued work. No outbox relay or message broker is needed (section 9.6).
   - Change tracking is read from the **primary**. SQL Server does not support change tracking on AlwaysOn readable secondaries (verify on the installed version), and a reporting copy usually does not carry change-tracking data. Ingestion's load on the primary is small (about 2,000 documents per day) and capped; the initial full load is throttled and scheduled off-hours.
-  - For URL and file-path sources, uses change tracking on the path table plus conditional `GET` (`ETag` / `If-Modified-Since`). Content rechecks are spread over a configurable window instead of re-downloading everything every cycle.
-- **Processors (N replicas, scaled on the number and age of pending work items):**
-  - Each work item is one source item. Processors claim items with `SELECT ... FOR UPDATE SKIP LOCKED` and a visibility timeout, so a crashed processor's item becomes claimable again.
-  - BLOBs are read from the primary by key, so the version read always matches the change-tracking version.
-  - Inserts and updates: stream the single BLOB (`CommandBehavior.SequentialAccess`), detect the format and extract (section 5.1; OCR through the Tika pool when needed), chunk per section, embed in batches, then upsert points tagged with `source_version`. Finally, delete that `source_key`'s points from older versions (replace semantics).
+  - URL mappings scan configured `(key, URL)` rows in bounded keyset pages, queue only those due for revalidation, and cap queued checks per cycle. Source-row URL changes/deletions are not yet reconciled through Change Tracking. The target path detector uses change tracking on the path table plus conditional `GET` (`ETag` / `If-Modified-Since`), spreading content rechecks over a configurable window.
+- **Processors (target: N replicas, scaled on the number and age of pending work items):**
+  - The current processor claims bounded batches with fenced leases and `SKIP LOCKED` semantics, processes blob upserts/deletes and URL upserts through conditional HTTP requests, completes successful claims, retries transient failures with bounded exponential backoff, and dead-letters exhausted or classified permanent failures. URL deletes/missing rows are dead-lettered until prior URL source identity is persisted against its mapping row key. Blob upsert/delete and URL upsert paths have direct tests; crash recovery and cross-replica behavior remain for SI.8.
+  - BLOBs are read from the primary by key; inserts and updates use replace-by-source semantics. The current parser failure taxonomy is incomplete until DF.1 introduces typed extraction failures; do not assume all permanent/transient extraction cases are classified correctly.
   - **OCR lane:** a work item that needs OCR moves to an `Ocr` lane with its own concurrency limit, so text documents are never queued behind slow OCR work. Permanent extraction failures (`Encrypted`, `Unsupported`, `Corrupt`, `TooLarge`) are recorded once and not retried.
-  - Deletes: remove all points for the `source_key`.
-  - Every step is idempotent.
-- **Failure isolation:**
+  - Deletes remove all points for the `source_key`; every processing step must remain idempotent.
+- **Failure isolation (target):**
   - Retry with exponential backoff (a `NotBefore` timestamp on the work item), then mark it **dead-lettered** after N attempts.
   - Per-document status (`Pending` / `Indexed` / `Failed`, error, attempts, hash, version) is stored in PostgreSQL and shown in the admin UI with a "retry" action.
   - One bad document never blocks a table.
 - **Back-pressure on legacy systems:** processor count, claim batch size and per-source concurrency limits cap the load on SQL Server 2012 and the legacy web app.
-- **Admin commands** ("reset", "re-ingest source") become work items in the same PostgreSQL queue instead of rows in a polled SQLite table.
+- **Admin commands** ("reset", "re-ingest source") become work items in the same PostgreSQL queue instead of rows in a SQLite table.
 - **Broker option:** `IIngestionQueue` hides the queue implementation. A message broker (for example RabbitMQ) can replace the PostgreSQL queue if volumes grow by orders of magnitude; it is not justified at about 2,000 changes per day.
 
 **State tier**
-- **PostgreSQL (decided 2026-11-20)** replaces SQLite through the EF Core provider plus EF migrations. It holds:
+- **PostgreSQL (implemented under SS.1-SS.6, SW.1 and SI.1)** replaces SQLite through the EF Core provider plus EF migrations. It holds:
   - admin settings, sync state and document status;
-  - conversations and audit;
+  - conversations (90-day inactivity retention); audit remains pending AU.8;
   - the Data Protection key ring;
-  - the ingestion work queue and the leader lease.
+  - the ingestion work-queue schema/API, blob change detector and blob/URL queue processors. Blob detection uses a PostgreSQL advisory lock and atomically commits its final queue batch with the watermark. URL scan paging/deletion reconciliation, typed extraction failure classification and full detector/processor production rollout remain pending under SI and DF.
 - Phase 1 runs a single instance with backups; phase 2 adds a standby replica.
 - Hot reads (system instruction, role mappings, source mappings) are cached with `HybridCache` in-process and a short TTL (for example 30 s), so admin changes propagate without pub/sub. Redis is not needed at the decided load.
 - Conversation and audit tables are partitioned by month, with a retention policy. At peak they receive about 35-50 inserts/s.

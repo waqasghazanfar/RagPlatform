@@ -54,6 +54,23 @@ public interface ISqlRepository
         string sourceColumn,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Returns one ordered page of URL rows for bounded detector scans.</summary>
+    Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        int pageSize,
+        string? afterKey,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Returns one URL row by its source key, or null if it no longer exists.</summary>
+    Task<UrlRow?> GetUrlRowAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        string key,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Returns true if a table with the given name exists (INFORMATION_SCHEMA).</summary>
     Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default);
 

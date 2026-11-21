@@ -15,7 +15,7 @@ services:
       - tls_key
     networks:
       default:
-        ipv4_address: ${LOCALRAG_CADDY_IP:-172.30.0.2}
+        ipv4_address: ${LOCALRAG_CADDY_IP:-172.30.0.3}
     depends_on:
       - rag-web
     restart: unless-stopped

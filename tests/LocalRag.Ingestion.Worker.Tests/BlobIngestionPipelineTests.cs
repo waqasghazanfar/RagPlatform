@@ -1,3 +1,4 @@
+using System.Text;
 using LocalRag.Data.Sql;
 using LocalRag.Data.VectorStore;
 using LocalRag.Documents.Parsing;
@@ -84,6 +85,107 @@ public sealed class BlobIngestionPipelineTests
     }
 
     [Fact]
+    public async Task ProcessQueuedAsync_UpsertProcessesOneBlobAndMarksItIndexed()
+    {
+        var sql = new FakeSqlRepository(
+            Array.Empty<ChangedRow>(),
+            currentVersion: 1,
+            blobRows: [new BlobRow("doc-1", CreateMinimalPdf("Queued document"))]);
+        var vectorStore = new FakeVectorStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var pipeline = CreatePipeline(sql, new FakeSyncStateStore(), new IngestionOptions(), vectorStore, statuses);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = "1",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.PermanentFailure);
+        Assert.Equal(new[] { 1 }, sql.BlobBatchSizes);
+        Assert.Equal(new[] { "doc-1" }, vectorStore.UpsertedSourceKeys);
+        Assert.Equal(DocumentIngestionStatusCode.Indexed, Assert.Single(statuses.Statuses).Status);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_DeleteRemovesVectorAndDocumentStatus()
+    {
+        var vectorStore = new FakeVectorStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var pipeline = CreatePipeline(
+            new FakeSqlRepository(Array.Empty<ChangedRow>(), currentVersion: 1),
+            new FakeSyncStateStore(),
+            new IngestionOptions(),
+            vectorStore,
+            statuses);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = "2",
+            Operation = IngestionWorkOperation.Delete,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(new[] { ("doc-1", (string?)null) }, vectorStore.Deletions);
+        Assert.Empty(statuses.Statuses);
+    }
+
+    [Fact]
+    public async Task RunAsync_PoisonDocumentIsRecordedAndDoesNotBlockHealthyDocumentOrWatermark()
+    {
+        var sql = new FakeSqlRepository(
+            [new ChangedRow("bad-key", 1, "I"), new ChangedRow("good-key", 1, "I")],
+            currentVersion: 1,
+            blobRows:
+            [
+                new BlobRow("bad-key", Encoding.ASCII.GetBytes("not a pdf")),
+                new BlobRow("good-key", CreateMinimalPdf("Healthy document")),
+            ]);
+        var syncState = new FakeSyncStateStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var vectorStore = new FakeVectorStore();
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), vectorStore, statuses);
+
+        await pipeline.RunAsync(CreateMapping());
+
+        Assert.Equal(1L, syncState.StoredVersion);
+        Assert.Equal(new[] { "good-key" }, vectorStore.UpsertedSourceKeys);
+        var failure = Assert.Single(statuses.Statuses.Where(status => status.DocumentKey == "bad-key"));
+        Assert.Equal(DocumentIngestionStatusCode.Failed, failure.Status);
+        Assert.Equal(1, failure.Attempts);
+        Assert.Contains("Pdf", failure.LastError, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(DocumentIngestionStatusCode.Indexed, statuses.Statuses.Single(status => status.DocumentKey == "good-key").Status);
+    }
+
+    [Fact]
+    public async Task RunAsync_RetriesFailedDocumentUntilConfiguredMaximumThenStops()
+    {
+        var sql = new FakeSqlRepository(
+            [new ChangedRow("bad-key", 1, "I")],
+            currentVersion: 1,
+            blobRows: [new BlobRow("bad-key", Encoding.ASCII.GetBytes("not a pdf"))]);
+        var syncState = new FakeSyncStateStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), statusStore: statuses);
+
+        for (var cycle = 0; cycle < 4; cycle++)
+        {
+            await pipeline.RunAsync(CreateMapping());
+        }
+
+        var failure = Assert.Single(statuses.Statuses);
+        Assert.Equal(DocumentIngestionStatusCode.DeadLettered, failure.Status);
+        Assert.Equal(3, failure.Attempts);
+        Assert.Equal(new[] { 1, 1, 1 }, sql.BlobBatchSizes);
+        Assert.Equal(1L, syncState.StoredVersion);
+    }
+
+    [Fact]
     public void Constructor_RejectsChangePageSizeAboveBlobBatchLimit()
     {
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -104,15 +206,31 @@ public sealed class BlobIngestionPipelineTests
             repository.GetChangedRowsAsync("Documents", "Id", 0, 10, SqlRepositoryOptions.MaximumBlobBatchSize + 1, null));
     }
 
+    [Fact]
+    public async Task SqlRepository_RejectsUrlPageAboveMaximumBeforeOpeningConnection()
+    {
+        var repository = new SqlServerRepository(Options.Create(new SqlRepositoryOptions()));
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            repository.GetUrlRowsPageAsync(
+                "Documents",
+                "Id",
+                "Url",
+                SqlRepositoryOptions.MaximumBlobBatchSize + 1,
+                null));
+    }
+
     private static BlobIngestionPipeline CreatePipeline(
         ISqlRepository sql,
         ISyncStateStore syncState,
         IngestionOptions options,
-        FakeVectorStore? vectorStore = null) => new(
+        FakeVectorStore? vectorStore = null,
+        FakeDocumentIngestionStatusStore? statusStore = null) => new(
             sql,
             new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
             new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectorStore ?? new FakeVectorStore()),
             syncState,
+            statusStore ?? new FakeDocumentIngestionStatusStore(),
             Options.Create(options),
             NullLogger<BlobIngestionPipeline>.Instance);
 
@@ -129,17 +247,20 @@ public sealed class BlobIngestionPipelineTests
     {
         private readonly ChangedRow[] _changes;
         private readonly string[] _snapshotKeys;
+        private readonly BlobRow[] _blobRows;
 
         public FakeSqlRepository(
             ChangedRow[] changes,
             long currentVersion,
             long? minimumValidVersion = 0,
-            string[]? snapshotKeys = null)
+            string[]? snapshotKeys = null,
+            BlobRow[]? blobRows = null)
         {
             _changes = changes;
             CurrentVersion = currentVersion;
             MinimumValidVersion = minimumValidVersion;
             _snapshotKeys = snapshotKeys ?? [];
+            _blobRows = blobRows ?? [];
         }
 
         public long CurrentVersion { get; }
@@ -214,7 +335,8 @@ public sealed class BlobIngestionPipelineTests
         {
             CancellationTokens.Add(cancellationToken);
             BlobBatchSizes.Add(keys.Count);
-            return Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+            var requestedKeys = keys.ToHashSet(StringComparer.Ordinal);
+            return Task.FromResult<IReadOnlyList<BlobRow>>(_blobRows.Where(blob => requestedKeys.Contains(blob.Key)).ToArray());
         }
 
         public Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default) =>
@@ -232,6 +354,22 @@ public sealed class BlobIngestionPipelineTests
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
 
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            int pageSize,
+            string? afterKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
+
+        public Task<UrlRow?> GetUrlRowAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            string key,
+            CancellationToken cancellationToken = default) => Task.FromResult<UrlRow?>(null);
+
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
         public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) => Task.FromResult(false);
@@ -242,8 +380,6 @@ public sealed class BlobIngestionPipelineTests
         public FakeSyncStateStore(long? storedVersion = 0) => StoredVersion = storedVersion;
 
         public long? StoredVersion { get; private set; }
-
-        public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
         public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult(StoredVersion);
@@ -262,6 +398,129 @@ public sealed class BlobIngestionPipelineTests
         public Task ClearAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
+    private static byte[] CreateMinimalPdf(string text)
+    {
+        var content = $"BT /F1 12 Tf 72 720 Td ({text}) Tj ET";
+        var objects = new List<string>
+        {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        };
+
+        var pdf = new StringBuilder("%PDF-1.4\n");
+        var offsets = new List<int>();
+        for (var index = 0; index < objects.Count; index++)
+        {
+            offsets.Add(pdf.Length);
+            pdf.Append(index + 1).Append(" 0 obj\n").Append(objects[index]).Append("\nendobj\n");
+        }
+
+        var xrefOffset = pdf.Length;
+        pdf.Append("xref\n0 ").Append(objects.Count + 1).Append('\n');
+        pdf.Append("0000000000 65535 f \n");
+        foreach (var offset in offsets)
+        {
+            pdf.Append(offset.ToString("D10")).Append(" 00000 n \n");
+        }
+
+        pdf.Append("trailer\n<< /Size ").Append(objects.Count + 1).Append(" /Root 1 0 R >>\n");
+        pdf.Append("startxref\n").Append(xrefOffset).Append("\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(pdf.ToString());
+    }
+
+    private sealed class FakeDocumentIngestionStatusStore : IDocumentIngestionStatusStore
+    {
+        public List<DocumentIngestionStatus> Statuses { get; } = [];
+
+        public Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(
+            int maxCount = 100,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<DocumentIngestionStatus>>(Statuses
+                .Where(status => status.Status is DocumentIngestionStatusCode.Failed or DocumentIngestionStatusCode.DeadLettered)
+                .Take(maxCount)
+                .ToArray());
+
+        public Task<IReadOnlyList<DocumentIngestionStatus>> GetRetryableFailuresAsync(
+            string tableName,
+            int maximumAttempts,
+            int maxCount,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<DocumentIngestionStatus>>(Statuses
+                .Where(status => status.TableName == tableName && status.Status == DocumentIngestionStatusCode.Failed && status.Attempts < maximumAttempts)
+                .Take(maxCount)
+                .ToArray());
+
+        public Task<DocumentIngestionStatus> RecordFailureAsync(
+            string tableName,
+            string documentKey,
+            string sourceVersion,
+            string error,
+            int maximumAttempts,
+            CancellationToken cancellationToken = default)
+        {
+            var status = Statuses.SingleOrDefault(item => item.TableName == tableName && item.DocumentKey == documentKey);
+            if (status is null || status.SourceVersion != sourceVersion)
+            {
+                status = new DocumentIngestionStatus
+                {
+                    TableName = tableName,
+                    DocumentKey = documentKey,
+                    SourceVersion = sourceVersion,
+                };
+                Statuses.RemoveAll(item => item.TableName == tableName && item.DocumentKey == documentKey);
+                Statuses.Add(status);
+            }
+
+            status.Attempts++;
+            status.Status = status.Attempts >= maximumAttempts
+                ? DocumentIngestionStatusCode.DeadLettered
+                : DocumentIngestionStatusCode.Failed;
+            status.LastError = error;
+            return Task.FromResult(status);
+        }
+
+        public Task MarkIndexedAsync(
+            string tableName,
+            string documentKey,
+            string sourceVersion,
+            CancellationToken cancellationToken = default)
+        {
+            var status = Statuses.SingleOrDefault(item => item.TableName == tableName && item.DocumentKey == documentKey);
+            if (status is null)
+            {
+                status = new DocumentIngestionStatus { TableName = tableName, DocumentKey = documentKey };
+                Statuses.Add(status);
+            }
+
+            status.SourceVersion = sourceVersion;
+            status.Status = DocumentIngestionStatusCode.Indexed;
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteAsync(string tableName, string documentKey, CancellationToken cancellationToken = default)
+        {
+            Statuses.RemoveAll(item => item.TableName == tableName && item.DocumentKey == documentKey);
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> RetryAsync(string tableName, string documentKey, CancellationToken cancellationToken = default)
+        {
+            var status = Statuses.SingleOrDefault(item => item.TableName == tableName && item.DocumentKey == documentKey);
+            if (status is null || status.Status == DocumentIngestionStatusCode.Indexed)
+            {
+                return Task.FromResult(false);
+            }
+
+            status.Status = DocumentIngestionStatusCode.Failed;
+            status.Attempts = 0;
+            status.LastError = null;
+            return Task.FromResult(true);
+        }
+    }
+
     private sealed class FakeTextEmbedder : ITextEmbedder
     {
         public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
@@ -271,6 +530,7 @@ public sealed class BlobIngestionPipelineTests
     private sealed class FakeVectorStore : IVectorStore
     {
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
+        public List<string> UpsertedSourceKeys { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -279,7 +539,11 @@ public sealed class BlobIngestionPipelineTests
         public Task UpsertAsync(
             IReadOnlyList<ChunkMetadata> chunks,
             IReadOnlyList<float[]> vectors,
-            CancellationToken cancellationToken = default) => Task.CompletedTask;
+            CancellationToken cancellationToken = default)
+        {
+            UpsertedSourceKeys.AddRange(chunks.Select(chunk => chunk.SourceKey));
+            return Task.CompletedTask;
+        }
 
         public Task DeleteBySourceAsync(
             string sourceKey,

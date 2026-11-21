@@ -12,4 +12,8 @@ public interface IChatOrchestrator
     Task<ChatResponse> GetResponseAsync(
         IReadOnlyList<ChatMessage> history,
         CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<ChatResponseUpdate> StreamResponseAsync(
+        IReadOnlyList<ChatMessage> history,
+        CancellationToken cancellationToken = default);
 }

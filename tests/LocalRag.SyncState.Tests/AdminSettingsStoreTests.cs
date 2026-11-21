@@ -8,7 +8,7 @@ public class AdminSettingsStoreTests
     public async Task GetAsync_ReturnsNull_WhenUnset()
     {
         using var db = new TestDb();
-        var store = new SqliteAdminSettingsStore(db.Factory, new FakeSecretProtector());
+        var store = new EfAdminSettingsStore(db.Factory, new FakeSecretProtector());
 
         Assert.Null(await store.GetAsync("missing"));
     }
@@ -17,7 +17,7 @@ public class AdminSettingsStoreTests
     public async Task SetAsync_ThenGetAsync_RoundTrips()
     {
         using var db = new TestDb();
-        var store = new SqliteAdminSettingsStore(db.Factory, new FakeSecretProtector());
+        var store = new EfAdminSettingsStore(db.Factory, new FakeSecretProtector());
 
         await store.SetAsync("Key", "Value");
 
@@ -28,7 +28,7 @@ public class AdminSettingsStoreTests
     public async Task SetAsync_OverwritesExistingValue()
     {
         using var db = new TestDb();
-        var store = new SqliteAdminSettingsStore(db.Factory, new FakeSecretProtector());
+        var store = new EfAdminSettingsStore(db.Factory, new FakeSecretProtector());
 
         await store.SetAsync("Key", "One");
         await store.SetAsync("Key", "Two");
@@ -40,7 +40,7 @@ public class AdminSettingsStoreTests
     public async Task SetSecretAsync_EncryptsAtRest_AndGetSecretAsync_Decrypts()
     {
         using var db = new TestDb();
-        var store = new SqliteAdminSettingsStore(db.Factory, new FakeSecretProtector());
+        var store = new EfAdminSettingsStore(db.Factory, new FakeSecretProtector());
 
         await store.SetSecretAsync(AdminSettingKeys.SqlConnectionString, "Server=localhost;");
 
@@ -53,7 +53,7 @@ public class AdminSettingsStoreTests
     public async Task GetSecretAsync_ReturnsNull_WhenUnset()
     {
         using var db = new TestDb();
-        var store = new SqliteAdminSettingsStore(db.Factory, new FakeSecretProtector());
+        var store = new EfAdminSettingsStore(db.Factory, new FakeSecretProtector());
 
         Assert.Null(await store.GetSecretAsync(AdminSettingKeys.SqlConnectionString));
     }

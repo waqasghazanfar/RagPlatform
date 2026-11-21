@@ -10,7 +10,10 @@ public sealed class ResilienceRegistrationTests
     public void AddIngestion_RegistersUsableResilienceClients()
     {
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>())
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["State:ConnectionString"] = "Host=localhost;Database=localrag;Username=localrag",
+            })
             .Build();
         var services = new ServiceCollection();
         services.AddLogging();

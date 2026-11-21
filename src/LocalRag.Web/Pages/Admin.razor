@@ -4,6 +4,7 @@
 @using System.Text.Json
 @inject IAdminSettingsStore Settings
 @inject IPendingCommandStore Commands
+@inject IDocumentIngestionStatusStore DocumentStatuses
 
 <h3>Administration</h3>
 <p>Changes take effect without a redeploy or restart.</p>
@@ -59,6 +60,37 @@
     <button class="btn btn-warning" @onclick="Reingest">Re-ingest From Scratch</button>
 </section>
 
+<section class="mb-4">
+    <h5>Failed documents</h5>
+    <p class="text-muted">Showing the latest 100 failed or dead-lettered documents.</p>
+    @if (_failedDocuments.Count == 0)
+    {
+        <p>No failed documents.</p>
+    }
+    else
+    {
+        <table class="table table-sm">
+            <thead>
+                <tr><th>Table</th><th>Key</th><th>Version</th><th>Status</th><th>Attempts</th><th>Last error</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var failure in _failedDocuments)
+                {
+                    <tr>
+                        <td>@failure.TableName</td>
+                        <td>@failure.DocumentKey</td>
+                        <td>@failure.SourceVersion</td>
+                        <td>@failure.Status</td>
+                        <td>@failure.Attempts</td>
+                        <td>@failure.LastError</td>
+                        <td><button class="btn btn-sm btn-outline-primary" @onclick="() => RetryDocument(failure)">Retry</button></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
 <p>@_status</p>
 
 @code {
@@ -67,6 +99,7 @@
     private string _connectionStatus = "";
     private string _status = "";
     private List<IngestionSourceMapping> _sources = new();
+    private IReadOnlyList<DocumentIngestionStatus> _failedDocuments = Array.Empty<DocumentIngestionStatus>();
     private string _newTable = "";
     private string _newKeyColumn = "";
     private string _newSourceColumn = "";
@@ -79,6 +112,7 @@
         var existing = await Settings.GetSecretAsync(AdminSettingKeys.SqlConnectionString);
         _connectionStatus = string.IsNullOrEmpty(existing) ? "No connection string set." : "A connection string is set (stored encrypted).";
         _sources = await LoadSourcesAsync();
+        await RefreshFailedDocuments();
     }
 
     private async Task SaveInstruction()
@@ -157,4 +191,16 @@
         await Commands.AddAsync(PendingCommandType.ReingestFromScratch, null);
         _status = "Re-ingest queued (processed by the ingestion worker on its next cycle).";
     }
+
+    private async Task RetryDocument(DocumentIngestionStatus failure)
+    {
+        var queued = await DocumentStatuses.RetryAsync(failure.TableName, failure.DocumentKey);
+        await RefreshFailedDocuments();
+        _status = queued
+            ? $"Retry queued for {failure.TableName}/{failure.DocumentKey}."
+            : "The document is no longer in a failed state.";
+    }
+
+    private async Task RefreshFailedDocuments() =>
+        _failedDocuments = await DocumentStatuses.GetFailuresAsync();
 }

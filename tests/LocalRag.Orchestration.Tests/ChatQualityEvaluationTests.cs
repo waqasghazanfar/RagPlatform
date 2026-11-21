@@ -410,6 +410,21 @@ public sealed class ChatQualityEvaluationTests
             string sourceColumn,
             CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
 
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            int pageSize,
+            string? afterKey,
+            CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<UrlRow>>(Array.Empty<UrlRow>());
+
+        public Task<UrlRow?> GetUrlRowAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            string key,
+            CancellationToken cancellationToken = default) => Task.FromResult<UrlRow?>(null);
+
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => Task.FromResult(true);
 
         public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) => Task.FromResult(true);

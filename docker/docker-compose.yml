@@ -31,11 +31,10 @@
 #     Ingestion__Sources__0__CitationLabelTemplate=Document #{KeyValue}
 # - On a host with an Intel Arc GPU, add the /dev/dri device mapping (commented
 #   below) and see Ollama's Intel GPU docs.
-# - The web app and worker share the `sync_data` volume, which holds the SQLite
-#   sync-state/admin-settings/pending-command DB (`localrag-sync.db`) and the
-#   Data Protection key ring (`dp-keys`). This lets admin changes made in the web
-#   UI (system instruction, source mappings, reset/re-ingest commands) reach the
-#   worker without a redeploy.
+# - The web app and worker share PostgreSQL state, including admin settings,
+#   ingestion checkpoints, pending commands and the Data Protection key ring.
+#   The legacy `sync_data` volume is mounted read-only only by the optional
+#   migration-profile service.
 
 services:
   qdrant:
@@ -61,6 +60,25 @@ services:
     #   - /dev/dri:/dev/dri
     restart: unless-stopped
 
+  postgres:
+    image: postgres:17.6-alpine
+    container_name: localrag-postgres
+    environment:
+      - POSTGRES_DB=localrag
+      - POSTGRES_USER=localrag
+      - POSTGRES_PASSWORD_FILE=/run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U localrag -d localrag"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   rag-init:
     build:
       context: ..
@@ -74,16 +92,39 @@ services:
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
       - VectorStore__Distance=Cosine
+      - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
+      - State__PasswordFile=/run/secrets/postgres_password
+    secrets:
+      - postgres_password
     depends_on:
+      postgres:
+        condition: service_healthy
       qdrant:
         condition: service_started
+    restart: "no"
+
+  rag-import-sqlite:
+    profiles: ["migration"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.ingestion
+    command: ["--import-sqlite", "/legacy/localrag-sync.db"]
+    environment:
+      - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
+      - State__PasswordFile=/run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - sync_data:/legacy:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: "no"
 
   rag-web:
     build:
       context: ..
       dockerfile: docker/Dockerfile.web
-    container_name: localrag-web
     ports:
       - "${LOCALRAG_WEB_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     environment:
@@ -93,7 +134,7 @@ services:
       - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
       - Sql__CommandTimeoutSeconds=${LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS:-15}
       - Web__UseHttpsRedirection=false
-      - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.2}
+      - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.3}
       - Llm__ProviderKind=OpenAiCompatible
       - Llm__Endpoint=http://ollama:11434/v1
       - Llm__ModelId=qwen3:8b
@@ -111,10 +152,10 @@ services:
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
-      - SyncState__ConnectionString=Data Source=/data/localrag-sync.db
-      - SyncState__DataProtectionKeysPath=/data/dp-keys
-    volumes:
-      - sync_data:/data
+      - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
+      - State__PasswordFile=/run/secrets/postgres_password
+    secrets:
+      - postgres_password
     depends_on:
       qdrant:
         condition: service_started
@@ -133,13 +174,16 @@ services:
       - ASPNETCORE_URLS=http://+:8081
       - OTEL_SERVICE_NAME=localrag-ingestion
       - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
+      - Ingestion__Role=${LOCALRAG_INGESTION_ROLE:-All}
       - Ingestion__OllamaEndpoint=http://ollama:11434
       - Ingestion__EmbeddingModel=nomic-embed-text
-      - Ingestion__SyncStateConnectionString=Data Source=/data/localrag-sync.db
-      - Ingestion__DataProtectionKeysPath=/data/dp-keys
       - Ingestion__PollInterval=00:05:00
+      - Ingestion__QueueClaimBatchSize=${LOCALRAG_INGESTION_QUEUE_CLAIM_BATCH_SIZE:-10}
+      - Ingestion__QueueClaimDuration=${LOCALRAG_INGESTION_QUEUE_CLAIM_DURATION:-00:05:00}
+      - Ingestion__SnapshotRowsPerMinute=${LOCALRAG_INGESTION_SNAPSHOT_ROWS_PER_MINUTE:-1000}
       - Ingestion__ChangePageSize=${LOCALRAG_INGESTION_CHANGE_PAGE_SIZE:-500}
       - Ingestion__EmbeddingBatchSize=${LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE:-32}
+      - Ingestion__MaxDocumentAttempts=${LOCALRAG_INGESTION_MAX_DOCUMENT_ATTEMPTS:-3}
       - Ingestion__UrlRecheckInterval=${LOCALRAG_INGESTION_URL_RECHECK_INTERVAL:-1.00:00:00}
       - Ingestion__UrlMaxChecksPerCycle=${LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE:-100}
       - Ingestion__MaxUrlResponseBytes=${LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES:-20971520}
@@ -150,13 +194,17 @@ services:
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
+      - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
+      - State__PasswordFile=/run/secrets/postgres_password
       # External SQL Server 2012 (read-only ingestion login):
       - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION:-}
-    volumes:
-      - sync_data:/data
+    secrets:
+      - postgres_password
     expose:
       - "8081"
     depends_on:
+      postgres:
+        condition: service_healthy
       qdrant:
         condition: service_started
       ollama:
@@ -168,7 +216,12 @@ services:
 volumes:
   qdrant_storage:
   ollama_data:
+  postgres_data:
   sync_data:
+
+secrets:
+  postgres_password:
+    file: ${LOCALRAG_POSTGRES_PASSWORD_FILE:?Set LOCALRAG_POSTGRES_PASSWORD_FILE in the root .env file}
 
 networks:
   default:

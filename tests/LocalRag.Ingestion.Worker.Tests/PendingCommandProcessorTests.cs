@@ -97,8 +97,6 @@ public class PendingCommandProcessorTests
     {
         public int ClearCount { get; private set; }
 
-        public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
         public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult<long?>(0L);
 

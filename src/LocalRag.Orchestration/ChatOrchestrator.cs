@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using LocalRag.Plugins.Rag;
 using LocalRag.Plugins.Sql;
@@ -47,78 +49,104 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         IReadOnlyList<ChatMessage> history,
         CancellationToken cancellationToken = default)
     {
+        var text = new StringBuilder();
+        IReadOnlyList<Citation> citations = Array.Empty<Citation>();
+        await foreach (var update in StreamResponseAsync(history, cancellationToken).ConfigureAwait(false))
+        {
+            if (update.Text is not null)
+            {
+                text.Append(update.Text);
+            }
+
+            if (update.Citations is not null)
+            {
+                citations = update.Citations;
+            }
+        }
+
+        return new ChatResponse(text.ToString(), citations);
+    }
+
+    public IAsyncEnumerable<ChatResponseUpdate> StreamResponseAsync(
+        IReadOnlyList<ChatMessage> history,
+        CancellationToken cancellationToken = default) =>
+        StreamResponseCoreAsync(history, cancellationToken);
+
+    private async IAsyncEnumerable<ChatResponseUpdate> StreamResponseCoreAsync(
+        IReadOnlyList<ChatMessage> history,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         using var activity = LocalRagTelemetry.ActivitySource.StartActivity("chat.request");
 
         try
         {
-            return await GetResponseCoreAsync(history, cancellationToken).ConfigureAwait(false);
+            var systemInstruction = await _systemInstructionProvider
+                .GetCurrentAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var userQuery = history.LastOrDefault(message => message.Role == ChatRole.User)?.Content ?? string.Empty;
+            var search = await _ragPlugin.SearchAsync(userQuery, cancellationToken).ConfigureAwait(false);
+
+            var chatService = _kernel.GetRequiredService<IChatCompletionService>();
+            var sqlFunctions = _llmOptions.EnableFunctionCalling
+                ? GetSqlFunctions(_kernel)
+                : Array.Empty<KernelFunction>();
+            var systemPrompt = BuildSystemPrompt(systemInstruction.InstructionText, search.Context, sqlFunctions.Count > 0);
+            var chatHistory = BuildChatHistory(
+                systemPrompt,
+                history,
+                _llmOptions.MaxOutputTokens ?? 1024,
+                out var removedMessageCount);
+
+            if (removedMessageCount > 0)
+            {
+                _logger.LogInformation(
+                    "Trimmed {RemovedMessageCount} older chat messages to fit the estimated {PromptTokenBudget}-token prompt budget.",
+                    removedMessageCount,
+                    Math.Max(0, ContextWindowTokens - (_llmOptions.MaxOutputTokens ?? 1024) - ToolSchemaAllowanceTokens));
+            }
+
+            var executionSettings = BuildExecutionSettings(_llmOptions);
+            IReadOnlyList<Citation> citations = search.Citations;
+            if (sqlFunctions.Count > 0)
+            {
+                executionSettings.FunctionChoiceBehavior = ShouldRequireSqlTool(history)
+                    ? FunctionChoiceBehavior.Required(functions: sqlFunctions)
+                    : FunctionChoiceBehavior.Auto(functions: sqlFunctions);
+                citations = _sqlCitations.Begin();
+            }
+
+            try
+            {
+                await foreach (var update in chatService
+                    .GetStreamingChatMessageContentsAsync(chatHistory, executionSettings, _kernel, cancellationToken)
+                    .WithCancellation(cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    if (!string.IsNullOrEmpty(update.Content))
+                    {
+                        yield return new ChatResponseUpdate(update.Content, null);
+                    }
+                }
+
+                var finalCitations = sqlFunctions.Count > 0
+                    ? search.Citations.Concat(citations).ToArray()
+                    : search.Citations;
+                yield return new ChatResponseUpdate(null, finalCitations);
+            }
+            finally
+            {
+                if (sqlFunctions.Count > 0)
+                {
+                    _sqlCitations.End();
+                }
+            }
         }
         finally
         {
             LocalRagTelemetry.RecordChatDuration(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
-    }
-
-    private async Task<ChatResponse> GetResponseCoreAsync(
-        IReadOnlyList<ChatMessage> history,
-        CancellationToken cancellationToken)
-    {
-        var systemInstruction = await _systemInstructionProvider
-            .GetCurrentAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        var userQuery = history.LastOrDefault(m => m.Role == ChatRole.User)?.Content ?? string.Empty;
-        var search = await _ragPlugin.SearchAsync(userQuery, cancellationToken).ConfigureAwait(false);
-
-        var chatService = _kernel.GetRequiredService<IChatCompletionService>();
-        var sqlFunctions = _llmOptions.EnableFunctionCalling
-            ? GetSqlFunctions(_kernel)
-            : Array.Empty<KernelFunction>();
-        var systemPrompt = BuildSystemPrompt(systemInstruction.InstructionText, search.Context, sqlFunctions.Count > 0);
-        var chatHistory = BuildChatHistory(
-            systemPrompt,
-            history,
-            _llmOptions.MaxOutputTokens ?? 1024,
-            out var removedMessageCount);
-
-        if (removedMessageCount > 0)
-        {
-            _logger.LogInformation(
-                "Trimmed {RemovedMessageCount} older chat messages to fit the estimated {PromptTokenBudget}-token prompt budget.",
-                removedMessageCount,
-                Math.Max(0, ContextWindowTokens - (_llmOptions.MaxOutputTokens ?? 1024) - ToolSchemaAllowanceTokens));
-        }
-
-        var executionSettings = BuildExecutionSettings(_llmOptions);
-
-        if (sqlFunctions.Count > 0)
-        {
-            executionSettings.FunctionChoiceBehavior = ShouldRequireSqlTool(history)
-                ? FunctionChoiceBehavior.Required(functions: sqlFunctions)
-                : FunctionChoiceBehavior.Auto(functions: sqlFunctions);
-
-            var sqlCitations = _sqlCitations.Begin();
-            try
-            {
-                var response = await chatService
-                    .GetChatMessageContentAsync(chatHistory, executionSettings, _kernel, cancellationToken)
-                    .ConfigureAwait(false);
-
-                var citations = search.Citations.Concat(sqlCitations).ToList();
-                return new ChatResponse(response.Content ?? string.Empty, citations);
-            }
-            finally
-            {
-                _sqlCitations.End();
-            }
-        }
-
-        var plainResponse = await chatService
-            .GetChatMessageContentAsync(chatHistory, executionSettings, _kernel, cancellationToken)
-            .ConfigureAwait(false);
-
-        return new ChatResponse(plainResponse.Content ?? string.Empty, search.Citations);
     }
 
     internal static ChatHistory BuildChatHistory(

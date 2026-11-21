@@ -8,7 +8,7 @@ public class PendingCommandStoreTests
     public async Task AddAsync_ThenGetPendingAsync_ReturnsCommand()
     {
         using var db = new TestDb();
-        var store = new SqlitePendingCommandStore(db.Factory);
+        var store = new EfPendingCommandStore(db.Factory);
 
         var id = await store.AddAsync(PendingCommandType.ResetVectorStore, null);
 
@@ -22,7 +22,7 @@ public class PendingCommandStoreTests
     public async Task MarkProcessedAsync_RemovesFromPending()
     {
         using var db = new TestDb();
-        var store = new SqlitePendingCommandStore(db.Factory);
+        var store = new EfPendingCommandStore(db.Factory);
 
         var id = await store.AddAsync(PendingCommandType.ReingestFromScratch, null);
         await store.MarkProcessedAsync(id);
@@ -34,7 +34,7 @@ public class PendingCommandStoreTests
     public async Task GetPendingAsync_ReturnsInInsertionOrder()
     {
         using var db = new TestDb();
-        var store = new SqlitePendingCommandStore(db.Factory);
+        var store = new EfPendingCommandStore(db.Factory);
 
         await store.AddAsync(PendingCommandType.ResetVectorStore, null);
         await store.AddAsync(PendingCommandType.ReingestFromScratch, null);
@@ -49,7 +49,7 @@ public class PendingCommandStoreTests
     public async Task AddAsync_StoresPayload()
     {
         using var db = new TestDb();
-        var store = new SqlitePendingCommandStore(db.Factory);
+        var store = new EfPendingCommandStore(db.Factory);
 
         await store.AddAsync(PendingCommandType.ReingestFromScratch, "[\"Documents\"]");
 

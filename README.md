@@ -13,19 +13,27 @@ LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using
 
 ## Quick start (Docker Compose)
 
-Run commands from the repository root. Generate a strong random Qdrant API key and save it in the ignored root `.env` file. In PowerShell, this generates 256 bits of randomness and writes the key without displaying it:
+Run commands from the repository root. On first setup, generate a Qdrant API key and PostgreSQL password. The following PowerShell writes the API key to the ignored `.env` file and the database password to an ignored Docker secret file without displaying either value:
 
 ```powershell
+$secretDirectory = Join-Path $PWD 'docker\secrets'
+$secretFile = Join-Path $secretDirectory 'postgres_password'
+if (Test-Path $secretFile) { throw 'The PostgreSQL secret already exists; preserve it for the existing database.' }
+New-Item -ItemType Directory -Force -Path $secretDirectory | Out-Null
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 $bytes = New-Object 'Byte[]' 32
 $rng.GetBytes($bytes)
 $key = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-Set-Content -Path .env -Encoding Ascii -Value "QDRANT_API_KEY=$key"
+$rng.GetBytes($bytes)
+$password = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+[IO.File]::WriteAllText($secretFile, $password, [Text.Encoding]::ASCII)
+$passwordPath = (Resolve-Path $secretFile).Path.Replace('\', '/')
+Set-Content -Path .env -Encoding Ascii -Value "QDRANT_API_KEY=$key`r`nLOCALRAG_POSTGRES_PASSWORD_FILE=$passwordPath"
 $rng.Dispose()
-Remove-Variable rng, bytes, key
+Remove-Variable rng, bytes, key, password, passwordPath, secretDirectory, secretFile
 ```
 
-Keep `.env` private and never commit or share it. Compose requires this key and supplies the same value to Qdrant, the web app and the ingestion worker; it fails configuration if the value is missing. For production, use the deployment platform's secret store rather than a file.
+Keep `.env` and `docker\secrets\postgres_password` private; never commit or share them. Compose requires the Qdrant key and password-file path. Preserve the same PostgreSQL password for the lifetime of its data volume; changing the secret file alone does not rotate the database password. For production, use the deployment platform's secret store rather than local files.
 
 The base Compose file keeps Qdrant and Ollama ports private to the Compose network and binds the unauthenticated web UI to `127.0.0.1` by default. For local development, explicitly include the override to bind the debug/model-provisioning ports to loopback only. Start the model and vector-store services first:
 
@@ -49,7 +57,7 @@ $env:LOCALRAG_SQL_CONNECTION = 'Server=<host>;Database=<db>;User Id=<ingestion-r
 $env:LOCALRAG_SQL_CONNECTION_WEB = 'Server=<host>;Database=<db>;User Id=<web-read-only-user>;Password=<secret>;'
 ```
 
-The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. `LOCALRAG_INGESTION_CHANGE_PAGE_SIZE` defaults to 500 (range 1-500), and `LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE` defaults to 32 (range 1-256); the latter bounds each embedding request. URL checks default to one day apart and at most 100 per cycle (`LOCALRAG_INGESTION_URL_RECHECK_INTERVAL`, `LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE`, range 1-1000); each response is limited to 20 MiB by default, configurable up to 100 MiB with `LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES`. `LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS` defaults to 15. The worker makes at most three attempts (two retries) for SqlClient-classified transient errors; web SQL calls do not retry. Set `LOCALRAG_OTLP_ENDPOINT` to an OpenTelemetry collector to export traces and metrics; export is disabled when it is unset. HTTP telemetry redacts URL paths and queries; SQL query parameter values and exception details are excluded. The web app exposes `/health/live` and `/health/ready`; the worker exposes an internal-only `/health/live` endpoint on port 8081. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
+The ingestion worker uses `LOCALRAG_SQL_CONNECTION`; the web app uses `LOCALRAG_SQL_CONNECTION_WEB`. Keep credentials out of source control. If they are unset, SQL tools are not registered and startup logs a warning; chat can still run without SQL. The worker role defaults to `All` (`LOCALRAG_INGESTION_ROLE`); this still uses the legacy inline pipeline. `Detector` enqueues blob mapping changes and due URL rechecks; `Processor` consumes both types, using conditional HTTP validators and configured response-size limits for URL upserts. URL deletes/missing rows are dead-lettered until their prior URL source identity can be reconciled; changing a row's URL can leave old URL-indexed points. URL row scans use bounded keyset pages; URL source-row change/deletion detection is not implemented. Do not run Detector alone for active ingestion until a Processor is deployed and configured. Full snapshots are throttled to 1,000 keys/minute by default (`LOCALRAG_INGESTION_SNAPSHOT_ROWS_PER_MINUTE`, range 1-1,000,000). `LOCALRAG_INGESTION_CHANGE_PAGE_SIZE` defaults to 500 (range 1-500), and `LOCALRAG_INGESTION_EMBEDDING_BATCH_SIZE` defaults to 32 (range 1-256); the latter bounds each embedding request. URL checks default to one day apart and at most 100 per cycle (`LOCALRAG_INGESTION_URL_RECHECK_INTERVAL`, `LOCALRAG_INGESTION_URL_MAX_CHECKS_PER_CYCLE`, range 1-1000); each response is limited to 20 MiB by default, configurable up to 100 MiB with `LOCALRAG_INGESTION_MAX_URL_RESPONSE_BYTES`. `LOCALRAG_SQL_COMMAND_TIMEOUT_SECONDS` defaults to 15. The worker makes at most three attempts (two retries) for SqlClient-classified transient errors; web SQL calls do not retry. Set `LOCALRAG_OTLP_ENDPOINT` to an OpenTelemetry collector to export traces and metrics; export is disabled when it is unset. HTTP telemetry redacts URL paths and queries; SQL query parameter values and exception details are excluded. The web app exposes `/health/live` and `/health/ready`; the worker exposes an internal-only `/health/live` endpoint on port 8081. The actual SQL schema and data-scoping rules are not implemented, so do not provide production credentials.
 
 Build and start the stack (keep both Compose files in the command so the model provisioning endpoint remains available only on loopback). Compose runs the one-shot `rag-init` service first to create/verify the Qdrant collection and indexes; the web and ingestion services start only after it succeeds. If initialization fails, inspect its logs before retrying:
 
@@ -68,6 +76,16 @@ docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.overrid
 
 `down` stops containers but preserves the named data volumes. The base Compose deployment does not publish Qdrant or Ollama ports; the local override binds them to `127.0.0.1` only, and the web UI is also loopback-only by default. Compose file changes do not alter already-running containers: review the deployment and recreate affected services after setting `QDRANT_API_KEY`. Recreating containers preserves named volumes; do not use `down -v` unless you intend to delete the stored data. To serve users over a VPN, set `LOCALRAG_WEB_BIND_ADDRESS` in `.env` to the specific trusted VPN interface address, never `0.0.0.0`; also enforce VPN/firewall restrictions. The web app has no authentication and must not be exposed to an untrusted network.
 
+### One-time migration from SQLite state
+
+Back up the existing `sync_data` volume and keep a copy of both `localrag-sync.db` and its sibling `dp-keys` directory before migration. Stop the old web and ingestion containers so the SQLite state is quiescent. Using the same Compose project name that owns the old volume, run:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml --profile migration run --rm rag-import-sqlite
+```
+
+The importer reads the legacy volume read-only, applies PostgreSQL migrations, and transactionally imports settings, sync watermarks, URL validators, pending commands and Data Protection keys. It refuses to overwrite a non-empty PostgreSQL state database and requires the matching key ring when an encrypted SQL connection string exists. Verify the import log and confirm the admin SQL connection string decrypts before starting the new web/worker services. Do not remove the legacy volume until the new deployment is verified; `docker compose down -v` deletes named data volumes.
+
 ### Optional TLS reverse proxy
 
 The optional Caddy deployment requires a certificate and private key issued for the DNS name clients will use. Store the files outside the repository and add their absolute paths and DNS name to the ignored root `.env` file:
@@ -85,7 +103,15 @@ Use a trusted VPN interface address for `LOCALRAG_HTTPS_BIND_ADDRESS` only when 
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml -f .\docker\docker-compose.tls.yml up -d --build
 ```
 
-Caddy terminates TLS on host port 8443 and proxies to the web container. ASP.NET Core accepts only `X-Forwarded-For` and `X-Forwarded-Proto` from Caddy's fixed Compose IP, with one proxy hop. The default Compose subnet is `172.30.0.0/24` and Caddy address is `172.30.0.2`; if that subnet overlaps an existing network, choose a non-overlapping subnet and set `LOCALRAG_CADDY_IP` to an address inside it. The web container's HTTP-to-HTTPS redirect is disabled because TLS is terminated at Caddy. Access by the DNS name in the supplied certificate, for example `https://rag.example.internal:8443`. This proxy does not add authentication; restrict access to a trusted network until Stage AU is implemented. The Caddy image is pinned to a verified digest; review and update that pin deliberately when upgrading.
+Caddy terminates TLS on host port 8443 and proxies to dynamically discovered web replicas with a sticky cookie for SignalR circuit affinity. ASP.NET Core accepts only `X-Forwarded-For` and `X-Forwarded-Proto` from Caddy's fixed Compose IP, with one proxy hop. The default Compose subnet is `172.30.0.0/24` and Caddy address is `172.30.0.3` (Qdrant uses `.2`); if that subnet overlaps an existing network, choose a non-overlapping subnet and set `LOCALRAG_CADDY_IP` to an address inside it. The web container's HTTP-to-HTTPS redirect is disabled because TLS is terminated at Caddy. Access by the DNS name in the supplied certificate, for example `https://rag.example.internal:8443`. This proxy does not add authentication; restrict access to a trusted network until Stage AU is implemented. The Caddy image is pinned to a verified digest; review and update that pin deliberately when upgrading.
+
+For two web replicas, remove the direct host port mapping with the scale override and let Caddy provide the public endpoint:
+
+```powershell
+docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml -f .\docker\docker-compose.scale.yml -f .\docker\docker-compose.tls.yml up -d --build --scale rag-web=2
+```
+
+The scale override uses Compose's `!reset` tag (requires a recent Docker Compose v2). The approved TLS certificate and the required safe rollout of existing infrastructure remain operational prerequisites; do not recreate existing stateful containers as part of this configuration change.
 
 ## Build and tests
 

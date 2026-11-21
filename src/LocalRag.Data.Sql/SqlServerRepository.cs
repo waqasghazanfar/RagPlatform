@@ -200,6 +200,56 @@ public sealed class SqlServerRepository : ISqlRepository
         return rows.ToList();
     }
 
+    public async Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        int pageSize,
+        string? afterKey,
+        CancellationToken cancellationToken = default)
+    {
+        if (pageSize is <= 0 or > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pageSize),
+                $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
+        }
+
+        await using var connection = CreateConnection();
+        var quotedKey = SqlIdentifier.Quote(keyColumn);
+        var sql =
+            $"SELECT TOP (@PageSize) {quotedKey} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.Quote(tableName)} WHERE (@AfterKey IS NULL OR {quotedKey} > @AfterKey) " +
+            $"ORDER BY {quotedKey}";
+        var command = new CommandDefinition(
+            sql,
+            new { PageSize = pageSize, AfterKey = afterKey },
+            commandTimeout: CommandTimeoutSeconds,
+            cancellationToken: cancellationToken);
+        var rows = await connection.QueryAsync<UrlRow>(command).ConfigureAwait(false);
+        return rows.ToList();
+    }
+
+    public async Task<UrlRow?> GetUrlRowAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        string key,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = CreateConnection();
+        var sql =
+            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.Quote(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} = @Key";
+
+        var command = new CommandDefinition(
+            sql,
+            new { Key = key },
+            commandTimeout: CommandTimeoutSeconds,
+            cancellationToken: cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<UrlRow>(command).ConfigureAwait(false);
+    }
+
     public async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
     {
         await using var connection = CreateConnection();

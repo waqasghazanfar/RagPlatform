@@ -32,7 +32,7 @@
 ## 2. Project Responsibilities
 
 ### LocalRag.Web
-- Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
+- Chat UI with PostgreSQL-backed conversations and citation rendering; admin page for system instructions (persisted, not hardcoded). Until AU authentication is implemented, conversation storage uses a shared placeholder user ID and provides no user isolation.
 - **Planned (development-plan ML.7):** right-to-left support for Urdu and Arabic. Use `dir="auto"` plus a `lang` attribute on every element showing user or document text (messages, input, citations); use CSS logical properties (`margin-inline-start`, `text-align: start`) instead of left/right; bundle the Noto Nastaliq Urdu and Noto Naskh Arabic fonts under `wwwroot` (no CDN).
 - Depends on: `LocalRag.Orchestration`, `LocalRag.Shared`.
 
@@ -49,7 +49,7 @@
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Shared`.
 
 ### LocalRag.Ingestion.Worker
-- Polls SQL BLOBs and mapped file paths; the target design resolves paths against a configured base URL, fetches files from the legacy web app using an authorized worker identity, parses PDF/Word bytes, chunks/embeds, and updates Qdrant and the sync state store (SQLite today; PostgreSQL after Stage SS). See `solution-design.md` for validation, access control, and change-detection requirements; this path-based workflow is not yet implemented.
+- Supports the legacy inline path and partial SI queue roles for blob and URL mappings: the Detector enqueues blob changes and due URL rechecks; the Processor handles blob upserts/deletes and URL upserts. URL deletes/missing rows are dead-lettered until prior URL identity can be associated with the mapping row key; changing a row's URL can leave old URL-indexed points. URL detector scans use bounded keyset pages, while source-row change/deletion detection remains pending. `All`-mode detector-plus-processor composition remains pending; do not run Detector alone as the full ingestion deployment. The target path design resolves file paths against a configured base URL and fetches files from the legacy web app using an authorized worker identity. See `solution-design.md` for validation, access control, and change-detection requirements.
 - **Planned (development-plan Stage RF, `solution-design.md` section 5.3):** the SQL record is the unit of indexing. Every chunk carries `source_key` (mapping plus row key), `part_key` and the mapped record fields. Files are fetched only by URL, through `FileLinkResolver` (normalize the link, apply the base URL, check the allowed host) and `FileDownloader` (manual redirects, size caps, login-page detection). Never mount network shares, and never put credentials in URLs, logs, payloads or citations.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.SyncState`, `LocalRag.Shared`.
 
@@ -75,7 +75,7 @@
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.SyncState
-- EF Core Sqlite or Dapper + `Microsoft.Data.Sqlite` for sync bookkeeping. **Decided (2026-11-20):** moves to PostgreSQL (Npgsql EF Core provider plus EF migrations). It will also hold conversations, audit, the Data Protection keys and the ingestion work queue (`development-plan.md` Stage SS / SI).
+- PostgreSQL shared state via Npgsql EF Core and migrations; SQLite is retained only for one-time legacy imports. Conversation persistence and the SI.1 queue schema/API are implemented. The SI.3 detector uses PostgreSQL advisory-lock leadership and transactionally persists blob work batches with the final watermark; it also queues due URL rechecks. SI.4 processors consume blob and URL items. URL deletion reconciliation and full SI.8 integration coverage remain tracked in `development-plan.md`.
 - Depends on: `LocalRag.Shared`.
 
 ### LocalRag.Shared
@@ -126,7 +126,7 @@ graph LR
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
 | `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`. After DF: `ExcelDataReader` (3.9.0, MIT), `CsvHelper` (34.1.0, MS-PL / Apache-2.0) and `Microsoft.Extensions.Http` for the Tika client. `CodePagesEncodingProvider` (needed by `.xls`) is in-box; no package. Tika is a container (`apache/tika:<3.x>-full`, pinned in `docker-compose.yml`), not a NuGet package. |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
-| `LocalRag.SyncState` | Today `Microsoft.EntityFrameworkCore.Sqlite`. After Stage SS: `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.Design` (migrations) and `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`. |
+| `LocalRag.SyncState` | `Npgsql.EntityFrameworkCore.PostgreSQL`, `Microsoft.EntityFrameworkCore.Design` (migrations), `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore`, and `Microsoft.EntityFrameworkCore.Sqlite` for legacy import only. |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
 | `LocalRag.Web` | Blazor Server built-in (`Microsoft.AspNetCore.Components.Web`) |
 

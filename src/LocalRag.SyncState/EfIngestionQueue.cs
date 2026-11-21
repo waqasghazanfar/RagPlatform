@@ -1,0 +1,187 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace LocalRag.SyncState;
+
+public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> contextFactory)
+    : IIngestionQueue
+{
+    private const int MaximumErrorLength = 2048;
+    private const int MaximumClaimCount = 1000;
+
+    public async Task EnqueueAsync(
+        string mappingId,
+        string sourceKey,
+        string sourceVersion,
+        IngestionWorkOperation operation,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateIdentifier(mappingId, nameof(mappingId), 256);
+        ValidateIdentifier(sourceKey, nameof(sourceKey), 1024);
+        ValidateIdentifier(sourceVersion, nameof(sourceVersion), 128);
+        if (!Enum.IsDefined(operation))
+        {
+            throw new ArgumentOutOfRangeException(nameof(operation));
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "IngestionWorkItems"
+                ("MappingId", "SourceKey", "SourceVersion", "Operation", "Status", "Attempts", "NotBeforeUtc", "ClaimedUntilUtc", "ClaimToken", "LastError", "CreatedUtc", "UpdatedUtc")
+            VALUES
+                ({mappingId}, {sourceKey}, {sourceVersion}, {operation.ToString()}, 'Pending', 0, {now}, NULL, NULL, NULL, {now}, {now})
+            ON CONFLICT ("MappingId", "SourceKey") WHERE "Status" = 'Pending'
+            DO UPDATE SET
+                "SourceVersion" = EXCLUDED."SourceVersion",
+                "Operation" = EXCLUDED."Operation",
+                "NotBeforeUtc" = EXCLUDED."NotBeforeUtc",
+                "LastError" = NULL,
+                "UpdatedUtc" = EXCLUDED."UpdatedUtc"
+            """, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<IngestionWorkItem>> ClaimAsync(
+        int maxCount,
+        TimeSpan claimDuration,
+        CancellationToken cancellationToken = default)
+    {
+        if (maxCount is < 1 or > MaximumClaimCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCount), $"Claim count must be between 1 and {MaximumClaimCount}.");
+        }
+
+        if (claimDuration <= TimeSpan.Zero || claimDuration > TimeSpan.FromHours(1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(claimDuration), "Claim duration must be positive and no longer than one hour.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var claimedUntil = now.Add(claimDuration);
+        var claimToken = Guid.NewGuid();
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+
+        return await db.IngestionWorkItems
+            .FromSqlInterpolated($"""
+                WITH candidates AS (
+                    SELECT item."Id"
+                    FROM "IngestionWorkItems" AS item
+                    WHERE
+                        (item."Status" = 'Pending'
+                            AND item."NotBeforeUtc" <= {now}
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM "IngestionWorkItems" AS active
+                                WHERE active."MappingId" = item."MappingId"
+                                    AND active."SourceKey" = item."SourceKey"
+                                    AND active."Status" = 'Claimed'))
+                        OR (item."Status" = 'Claimed' AND item."ClaimedUntilUtc" <= {now})
+                    ORDER BY item."Id"
+                    LIMIT {maxCount}
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE "IngestionWorkItems" AS item
+                SET "Status" = 'Claimed',
+                    "ClaimToken" = {claimToken},
+                    "ClaimedUntilUtc" = {claimedUntil},
+                    "Attempts" = item."Attempts" + 1,
+                    "UpdatedUtc" = {now}
+                FROM candidates
+                WHERE item."Id" = candidates."Id"
+                RETURNING item.*
+                """)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> CompleteAsync(
+        long id,
+        Guid claimToken,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var updated = await db.IngestionWorkItems
+            .Where(item => item.Id == id &&
+                           item.Status == IngestionWorkItemStatus.Claimed &&
+                           item.ClaimToken == claimToken)
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(item => item.Status, IngestionWorkItemStatus.Completed)
+                .SetProperty(item => item.ClaimToken, (Guid?)null)
+                .SetProperty(item => item.ClaimedUntilUtc, (DateTimeOffset?)null)
+                .SetProperty(item => item.UpdatedUtc, now), cancellationToken)
+            .ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    public async Task<bool> RetryAsync(
+        long id,
+        Guid claimToken,
+        string error,
+        DateTimeOffset notBeforeUtc,
+        int maxAttempts,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(error);
+        if (maxAttempts is < 1 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxAttempts), "Maximum attempts must be between 1 and 100.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var boundedError = BoundError(error);
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var updated = await db.IngestionWorkItems
+            .Where(item => item.Id == id &&
+                           item.Status == IngestionWorkItemStatus.Claimed &&
+                           item.ClaimToken == claimToken)
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(item => item.Status, item => item.Attempts >= maxAttempts
+                    ? IngestionWorkItemStatus.DeadLettered
+                    : IngestionWorkItemStatus.Pending)
+                .SetProperty(item => item.NotBeforeUtc, notBeforeUtc)
+                .SetProperty(item => item.ClaimToken, (Guid?)null)
+                .SetProperty(item => item.ClaimedUntilUtc, (DateTimeOffset?)null)
+                .SetProperty(item => item.LastError, boundedError)
+                .SetProperty(item => item.UpdatedUtc, now), cancellationToken)
+            .ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    public async Task<bool> DeadLetterAsync(
+        long id,
+        Guid claimToken,
+        string error,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(error);
+        var now = DateTimeOffset.UtcNow;
+        var boundedError = BoundError(error);
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var updated = await db.IngestionWorkItems
+            .Where(item => item.Id == id &&
+                           item.Status == IngestionWorkItemStatus.Claimed &&
+                           item.ClaimToken == claimToken)
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(item => item.Status, IngestionWorkItemStatus.DeadLettered)
+                .SetProperty(item => item.ClaimToken, (Guid?)null)
+                .SetProperty(item => item.ClaimedUntilUtc, (DateTimeOffset?)null)
+                .SetProperty(item => item.LastError, boundedError)
+                .SetProperty(item => item.UpdatedUtc, now), cancellationToken)
+            .ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    private static void ValidateIdentifier(string value, string parameterName, int maximumLength)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, parameterName);
+        if (value.Length > maximumLength)
+        {
+            throw new ArgumentOutOfRangeException(parameterName, $"Value cannot exceed {maximumLength} characters.");
+        }
+    }
+
+    private static string BoundError(string error) => error.Length <= MaximumErrorLength
+        ? error
+        : error[..MaximumErrorLength];
+}

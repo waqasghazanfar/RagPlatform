@@ -54,6 +54,81 @@ public sealed class UrlIngestionPipelineTests
     }
 
     [Fact]
+    public async Task ProcessQueuedAsync_UsesCurrentUrlAndUpdatesValidatorsAndIndexedContent()
+    {
+        var url = "https://example.test/queued";
+        const string html = "<html><body>queued document content</body></html>";
+        var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(html, Encoding.UTF8, "text/html"),
+        };
+        response.Headers.ETag = new EntityTagHeaderValue("\"queued-version\"");
+        var handler = new CallbackHandler((_, _) => Task.FromResult(response));
+        using var http = new HttpClient(handler);
+        var syncState = new FakeSyncStateStore();
+        var vectorStore = new RecordingVectorStore();
+        var pipeline = CreatePipeline([new UrlRow("doc-1", url)], syncState, http, vectorStore);
+        var version = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+        var workItem = new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = version,
+            Operation = IngestionWorkOperation.Upsert,
+        };
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), workItem);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("\"queued-version\"", syncState.UrlStates[url].ETag);
+        Assert.NotEmpty(vectorStore.UpsertedChunks);
+        Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal(url, chunk.SourceKey));
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_DeleteIsDeadLetteredUntilPriorUrlCanBeIdentified()
+    {
+        var pipeline = CreatePipeline(
+            Array.Empty<UrlRow>(),
+            new FakeSyncStateStore(),
+            new HttpClient(new CallbackHandler((_, _) => throw new InvalidOperationException("Delete must not issue an HTTP request."))),
+            new RecordingVectorStore());
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = "",
+            Operation = IngestionWorkOperation.Delete,
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.True(result.PermanentFailure);
+        Assert.Contains("cannot yet be reconciled", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_SkipsStaleUrlVersion()
+    {
+        var handler = new CallbackHandler((_, _) => throw new InvalidOperationException("Stale work must not issue an HTTP request."));
+        using var http = new HttpClient(handler);
+        var pipeline = CreatePipeline(
+            [new UrlRow("doc-1", "https://example.test/current")],
+            new FakeSyncStateStore(),
+            http,
+            new RecordingVectorStore());
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = "stale-version",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+    }
+
+    [Fact]
     public async Task RunAsync_SkipsNotDueUrlsAndCapsChecksPerCycle()
     {
         var urls = new[]
@@ -227,8 +302,6 @@ public sealed class UrlIngestionPipelineTests
     {
         public Dictionary<string, UrlSyncState> UrlStates { get; } = new(StringComparer.Ordinal);
 
-        public Task EnsureCreatedAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
         public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult<long?>(null);
 
@@ -294,6 +367,27 @@ public sealed class UrlIngestionPipelineTests
             string keyColumn,
             string sourceColumn,
             CancellationToken cancellationToken = default) => Task.FromResult(rows);
+
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            int pageSize,
+            string? afterKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<UrlRow>>(rows
+                .Where(row => afterKey is null || string.CompareOrdinal(row.Key, afterKey) > 0)
+                .OrderBy(row => row.Key, StringComparer.Ordinal)
+                .Take(pageSize)
+                .ToArray());
+
+        public Task<UrlRow?> GetUrlRowAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            string key,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(rows.SingleOrDefault(row => string.Equals(row.Key, key, StringComparison.Ordinal)));
 
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);

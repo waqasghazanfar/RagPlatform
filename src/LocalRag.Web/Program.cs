@@ -39,12 +39,18 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 
 builder.Services.AddRazorPages();
-builder.Services.AddServerSideBlazor();
+builder.Services.AddServerSideBlazor()
+    .AddCircuitOptions(options =>
+    {
+        options.DisconnectedCircuitMaxRetained = 1000;
+        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(3);
+    });
 
-var syncStateConnectionString = builder.Configuration["SyncState:ConnectionString"] ?? "Data Source=localrag-sync.db";
-var dataProtectionKeysPath = builder.Configuration["SyncState:DataProtectionKeysPath"] ?? "";
+var stateConnectionString = builder.Configuration["State:ConnectionString"] ?? "";
+var statePasswordFile = builder.Configuration["State:PasswordFile"];
 
-builder.Services.AddSyncState(syncStateConnectionString, dataProtectionKeysPath);
+builder.Services.AddSyncState(stateConnectionString, statePasswordFile);
+builder.Services.AddHostedService<ConversationRetentionService>();
 builder.Services.AddVectorStore(builder.Configuration);
 builder.Services.AddOrchestration(builder.Configuration);
 builder.Services.AddHttpClient("LlmHealth", client => client.Timeout = TimeSpan.FromSeconds(5));

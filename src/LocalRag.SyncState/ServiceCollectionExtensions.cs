@@ -1,35 +1,63 @@
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LocalRag.SyncState;
 
 /// <summary>
-/// DI registration for the sync-state store (SQLite) and admin-configuration
-/// stores. Registers a <see cref="IDbContextFactory{TContext}"/>, Data Protection
-/// (for encrypting secrets at rest), and the sync-state/admin-settings/pending-
-/// command stores.
+/// DI registration for the PostgreSQL shared-state database and admin-configuration
+/// stores. Registers the EF context factory, database-backed Data Protection keys,
+/// and the sync-state/admin-settings/pending-command stores.
 /// </summary>
 public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddSyncState(
         this IServiceCollection services,
         string connectionString,
-        string? dataProtectionKeysPath = null)
+        string? passwordFile = null)
     {
-        services.AddDbContextFactory<SyncStateDbContext>(
-            options => options.UseSqlite(connectionString));
-
-        var dataProtection = services.AddDataProtection();
-        if (!string.IsNullOrWhiteSpace(dataProtectionKeysPath))
+        if (string.IsNullOrWhiteSpace(connectionString))
         {
-            dataProtection.PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+            throw new InvalidOperationException("State:ConnectionString must be configured for PostgreSQL shared state.");
         }
 
-        services.AddSingleton<ISyncStateStore, SqliteSyncStateStore>();
+        if (!string.IsNullOrWhiteSpace(passwordFile))
+        {
+            if (!File.Exists(passwordFile))
+            {
+                throw new FileNotFoundException("The configured PostgreSQL password file does not exist.", passwordFile);
+            }
+
+            var connectionStringBuilder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString)
+            {
+                Password = File.ReadAllText(passwordFile).TrimEnd('\r', '\n'),
+            };
+            connectionString = connectionStringBuilder.ConnectionString;
+        }
+
+        services.AddDbContextFactory<SyncStateDbContext>(
+            options => options.UseNpgsql(connectionString));
+
+        services.AddDataProtection()
+            .PersistKeysToDbContext<SyncStateDbContext>();
+        services.AddHybridCache();
+
+        services.AddSingleton<ISyncStateStore, EfSyncStateStore>();
+        services.AddSingleton<IIngestionQueue, EfIngestionQueue>();
+        services.AddSingleton<IIngestionDetectionStore, EfIngestionDetectionStore>();
+        services.AddSingleton<IIngestionDetectorLock, EfIngestionDetectorLock>();
+        services.AddSingleton<IDocumentIngestionStatusStore, EfDocumentIngestionStatusStore>();
+        services.AddSingleton<IStateDatabaseInitializer, EfStateDatabaseInitializer>();
+        services.AddSingleton<ISqliteStateImporter, SqliteStateImporter>();
+        services.AddSingleton<IConversationStore, EfConversationStore>();
         services.AddSingleton<ISecretProtector, DataProtectionSecretProtector>();
-        services.AddSingleton<IAdminSettingsStore, SqliteAdminSettingsStore>();
-        services.AddSingleton<IPendingCommandStore, SqlitePendingCommandStore>();
+        services.AddSingleton<EfAdminSettingsStore>();
+        services.AddSingleton<IAdminSettingsStore>(serviceProvider => new CachedAdminSettingsStore(
+            serviceProvider.GetRequiredService<EfAdminSettingsStore>(),
+            serviceProvider.GetRequiredService<Microsoft.Extensions.Caching.Hybrid.HybridCache>(),
+            serviceProvider.GetRequiredService<ISecretProtector>()));
+        services.AddSingleton<IPendingCommandStore, EfPendingCommandStore>();
 
         return services;
     }
