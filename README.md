@@ -134,7 +134,18 @@ For a native Windows Ollama server on loopback with the configured models alread
 
 `Auto` verifies that the listener is a native Windows Ollama process, then checks Windows display controllers for Intel, NVIDIA or AMD PCI GPUs. It rejects remote or containerized endpoints, unrecognized controllers, and hosts without a detected supported display GPU: this inventory cannot establish the absence of all accelerators. For other trusted endpoints, use `-ExpectedDevice Gpu` after independently inspecting the model-server host; use `-ExpectedDevice Cpu` only after independently establishing that host has no GPU.
 
-The script sends synthetic chat and embedding requests, then checks Ollama's reported `size_vram` for each loaded model. It fails on missing or invalid telemetry and when a GPU is required but either model is CPU-only. Pass `-ChatModel` and `-EmbeddingModel` if using different model names. Requests can load or keep models resident for three minutes and affect other server users. This is a point-in-time check, not proof of device utilization, continuous enforcement, vision OCR or container passthrough; it is not integrated into application startup or readiness. On Windows, tests use `Invoke-Pester -Script .\tests\verify-ollama-device.Tests.ps1`.
+The script sends synthetic chat and embedding requests, then checks Ollama's reported `size_vram` for each loaded model. It fails on missing or invalid telemetry and when a GPU is required but either model is CPU-only. Pass `-ChatModel` and `-EmbeddingModel` if using different model names. Requests can load or keep models resident for three minutes and affect other server users. This is a point-in-time check, not proof of device utilization, continuous enforcement, vision OCR or container passthrough.
+
+For native Windows development, an optional launcher verifies the local server before starting each application process. It passes the verified endpoint and model names as command-line configuration, overriding the corresponding appsettings and environment values. Run these in separate terminals after configuring PostgreSQL, Qdrant and a GPU-enabled native Ollama server:
+
+```powershell
+.\docker\start-localrag-verified.ps1 -Service Web
+.\docker\start-localrag-verified.ps1 -Service Worker
+```
+
+Pass matching `-Endpoint`, `-ChatModel` and `-EmbeddingModel` to both commands when using nondefault values. This launcher only supports the native Windows loopback `Auto` check described above. It fails before starting the process if verification fails, but does not prevent later device fallback, check readiness continuously, protect direct `dotnet run` or Compose deployments, or validate vision OCR. It does not configure or start Ollama. On Windows, run `Invoke-Pester -Script .\tests\verify-ollama-device.Tests.ps1` and `Invoke-Pester -Script .\tests\start-localrag-verified.Tests.ps1` for the diagnostic and launcher tests.
+
+For an opt-in real-server gate test, start an isolated native loopback Ollama with the two default models already available, set `LOCALRAG_STARTUP_GATE_TEST_ENDPOINT` to its origin, and set `LOCALRAG_STARTUP_GATE_TEST_MODE` to `Gpu` for a GPU-backed server or `Cpu` for an intentionally CPU-only server on a host with a detectable GPU. Run `Invoke-Pester -Script .\tests\start-localrag-verified.Integration.Tests.ps1`; without either mode the tests are skipped. The test uses a fake application executable but performs real inference and can consume GPU memory. Do not point the CPU-mode test at a shared service.
 
 ## Verified POC release
 
