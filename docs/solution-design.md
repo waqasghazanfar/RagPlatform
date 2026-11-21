@@ -657,8 +657,8 @@ graph TB
 - **Payload indexes:** initialization creates keyword indexes on `source_key`, `source_type`, `acl` and the existing string `source_version`. The `acl` index does not itself enforce access; ACL payloads and mandatory filters remain pending (section 8.4). A separate typed change-tracking version field and migration are needed before the planned integer index; URL versions can be hashes.
 - **Memory:** vectors on disk with scalar (int8) quantization and the HNSW graph in RAM, tuned to the corpus size.
 - **Versioned indexes:** the physical collection is named `localrag_{embeddingModel}_{n}`, and the application uses an **alias** (`localrag`). Changing the embedding model, chunking or vector size means building a new collection in the background and switching the alias atomically. There is no downtime, and "reset" no longer deletes the live index.
-- **Retrieval quality at scale:** precision drops as the corpus grows. The design therefore moves to:
-  - hybrid search: dense + sparse/BM25 vectors fused with reciprocal rank fusion through `QueryAsync`, replacing the obsolete `SearchAsync`;
+- **Retrieval quality at scale:** dense search uses Qdrant `QueryAsync`; precision can drop as the corpus grows. The planned design therefore adds:
+  - hybrid search: dense + sparse/BM25 vectors fused with reciprocal rank fusion through `QueryAsync`;
   - an optional reranker (top 50 → top k);
   - a recorded evaluation set to measure each change.
 

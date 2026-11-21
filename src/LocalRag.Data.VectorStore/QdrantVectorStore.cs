@@ -6,12 +6,6 @@ using Microsoft.Extensions.Options;
 using Qdrant.Client;
 using Qdrant.Client.Grpc;
 
-// Qdrant.Client 1.x marks SearchAsync [Obsolete("Use QueryAsync instead.")].
-// SearchAsync remains the documented, simplest API for plain nearest-neighbor
-// search (see the package README); we will migrate to QueryAsync when advanced
-// query types (fusion, order-by, multi-vector) are actually required.
-#pragma warning disable CS0618
-
 namespace LocalRag.Data.VectorStore;
 
 /// <summary>
@@ -144,19 +138,13 @@ public sealed class QdrantVectorStore : IVectorStore
             throw new ArgumentOutOfRangeException(nameof(topK), topK, "topK must be greater than zero.");
         }
 
-        var qdrantFilter = BuildFilter(filter);
-        var points = qdrantFilter is null
-            ? await _client.SearchAsync(
-                _options.CollectionName,
-                queryVector,
-                limit: (ulong)topK,
-                cancellationToken: cancellationToken).ConfigureAwait(false)
-            : await _client.SearchAsync(
-                _options.CollectionName,
-                queryVector,
-                filter: qdrantFilter,
-                limit: (ulong)topK,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+        var points = await _client.QueryAsync(
+            _options.CollectionName,
+            queryVector,
+            filter: BuildFilter(filter),
+            limit: (ulong)topK,
+            payloadSelector: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var results = new List<VectorSearchResult>(points.Count);
         foreach (var point in points)
@@ -284,5 +272,3 @@ public sealed class QdrantVectorStore : IVectorStore
         return new Guid(hash);
     }
 }
-
-#pragma warning restore CS0618

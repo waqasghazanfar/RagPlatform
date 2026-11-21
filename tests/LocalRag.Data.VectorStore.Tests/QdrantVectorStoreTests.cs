@@ -223,6 +223,45 @@ public class QdrantVectorStoreTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
+    public async Task SearchAsync_PreservesRankingLimitsAndCombinedFilters_WhenQdrantAvailable()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore($"localrag_test_{Guid.NewGuid():N}");
+        try
+        {
+            await store.EnsureCollectionAsync();
+            var chunks = new[]
+            {
+                new ChunkMetadata { ChunkId = "best", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceVersion = "hash", Position = 3, Text = "best text", Label = "best label" },
+                new ChunkMetadata { ChunkId = "second", SourceType = CitationSourceType.Url, SourceKey = "shared", Text = "url text", Label = "url label" },
+                new ChunkMetadata { ChunkId = "third", SourceType = CitationSourceType.Document, SourceKey = "other", Text = "other text", Label = "other label" },
+            };
+            await store.UpsertAsync(chunks, [[1f, 0f, 0f, 0f], [0.8f, 0.6f, 0f, 0f], [0f, 1f, 0f, 0f]]);
+
+            var ranked = await store.SearchAsync([1f, 0f, 0f, 0f], 2);
+            Assert.Equal(new[] { "best", "second" }, ranked.Select(result => result.Chunk.ChunkId));
+            Assert.True(ranked[0].Score > ranked[1].Score);
+            Assert.Equal("hash", ranked[0].Chunk.SourceVersion);
+            Assert.Equal(3, ranked[0].Chunk.Position);
+            Assert.Equal("best text", ranked[0].Chunk.Text);
+            Assert.Equal("best label", ranked[0].Chunk.Label);
+
+            var filtered = await store.SearchAsync([1f, 0f, 0f, 0f], 10,
+                new VectorSearchFilter { SourceKey = "shared", SourceType = CitationSourceType.Url });
+            Assert.Equal("second", Assert.Single(filtered).Chunk.ChunkId);
+            var missing = await store.SearchAsync([1f, 0f, 0f, 0f], 10,
+                new VectorSearchFilter { SourceKey = "other", SourceType = CitationSourceType.Url });
+            Assert.Empty(missing);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task SearchAsync_AppliesSourceTypeFilter_WhenQdrantAvailable()
     {
         IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
