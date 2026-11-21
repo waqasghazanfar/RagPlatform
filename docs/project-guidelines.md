@@ -26,6 +26,7 @@
   - Ingestion handlers are idempotent: deterministic point IDs plus replace-by-`source_key` semantics. Reprocessing a message must be safe.
   - No schema or collection creation in request-serving hosts; that belongs to the init command.
   - Model servers are reached only through OpenAI-compatible endpoints from configuration; no model-server-specific APIs.
+  - GPU-capable inference workloads must use an available GPU. Permit CPU execution only on hosts without a GPU, and surface a detected-but-unusable GPU as a clear startup/readiness failure rather than silently falling back to CPU.
 
 ---
 

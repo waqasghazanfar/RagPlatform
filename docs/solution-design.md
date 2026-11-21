@@ -20,7 +20,7 @@ The system must respond via a web chat interface **with citations** back to sour
 
 - Must run **entirely on-premises**, no paid cloud APIs.
 - Target hardware: **Intel Core Ultra 9** CPU, **Intel Arc GPU**, **32GB RAM**.
-- LLM must be a **quantized (4-bit) local model** served via **Ollama**. Standardized on **`qwen3:8b`** (Q4_K_M; see Open Questions and the Platform Modernization plan). Intel Arc GPU acceleration is optional and not used by the stock Ollama build.
+- LLMs must be served by a local, GPU-capable model runtime. Standardized on **`qwen3:8b`** (Q4_K_M; see Open Questions and the Platform Modernization plan). All GPU-capable inference workloads (chat, embeddings and vision OCR) must use an available GPU; CPU execution is allowed only when no GPU is present. If a detected GPU cannot be initialized or exposed to the runtime, the app must report a startup/readiness failure rather than silently falling back to CPU.
 - Prefer **disk-backed** vector storage over pure in-memory to conserve RAM (SQL Server + LLM + OS already consume significant memory).
 - Solution must be built from **free, open-source components** wherever possible.
 - **Scalability (2026-11-20):** the architecture must scale horizontally. Hardware and model capability are not constraints for the target design; the single-host setup above is the development and small-installation profile. See section 9.
@@ -94,7 +94,7 @@ graph TB
 | **One multilingual embedding model; normalization; right-to-left UI** (PROPOSED, section 5.2) | Content and questions are in English, Urdu and Arabic, including cross-language questions. A single multilingual model in one collection avoids a translation step. |
 | **The SQL record is the unit of indexing; any table or column; files by URL** (PROPOSED, section 5.3) | Content can be in any table or column, and each file must stay linked to its record. Mappings are picked from the live catalog (no typed SQL), and every chunk carries the record's identity and selected fields, which are also embedded as a short header, so record details find file content. |
 | **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. Scale-out needs sticky sessions plus persisted conversations (section 9.4). |
-| **Ollama** for local model serving | Simplest path to Intel Arc GPU acceleration (SYCL/oneAPI) without paid APIs; exposes local REST API SK can consume. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
+| **GPU-capable local model serving** | Use a pinned runtime/build that supports the target GPU (including Intel Arc on the development host) and exposes an OpenAI-compatible endpoint. The runtime must automatically use an available GPU for supported inference workloads; CPU-only operation is permitted only on a host without a GPU. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
 
 ---
 
@@ -643,10 +643,11 @@ graph TB
 
   Examples are an OpenAI-compatible proxy such as LiteLLM, or a thin YARP-based gateway.
 - **Model servers are interchangeable behind the gateway:**
-  - Ollama for development and small installations;
+  - a GPU-capable local runtime for development and small installations;
   - a continuous-batching server (for example vLLM) for high concurrency;
   - a hosted frontier provider, subject to the data-residency decision in Phase 9.
-- **Production chat and embedding pools use a continuous-batching server** (vLLM-class) on data-centre GPUs. The decided targets need about 200 concurrent sequences (section 9.6). Ollama serves a model with low parallelism and is for development only.
+- **GPU execution is mandatory when a GPU is available.** Chat, embedding and vision OCR workloads supported by the selected backend must use the GPU. CPU execution is allowed only on hosts without a GPU; a detected but unusable GPU must fail startup/readiness explicitly, never trigger silent CPU fallback.
+- **Production chat and embedding pools use a continuous-batching server** (vLLM-class) on data-centre GPUs. The decided targets need about 200 concurrent sequences (section 9.6).
 - **Thinking/reasoning is disabled at the serving layer**, through the server's default chat-template settings or a non-thinking instruct model. Correctness and latency therefore do not depend on a provider-specific request flag: the `reasoning_effort=none` flag in Stage 2 works for Ollama, but vLLM uses different parameters. The application's `ReasoningEffort` setting stays optional.
 - **Prompt-prefix caching** on the model server is enabled. The system instruction is a shared prefix, so placing it first and keeping it stable reduces prefill time.
 - Embeddings are batched (configurable batch size, for example 64 inputs) and cached by `(model, text hash)` for repeated queries.
@@ -892,7 +893,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [x] **Embedding model - POC assumption (PA6, revised 2026-11-20 for English, Urdu and Arabic):** a multilingual model, default `qwen3-embedding:0.6b` (1024 dimensions), chosen by the ML.0 evaluation against `bge-m3` and `nomic-embed-text` before real content is indexed (section 5.2). Later changes go through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
 - [x] **POC identity provider - POC assumption (PA8):** a Keycloak development realm over OIDC. The production IdP below remains open.
-- [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`). Verified on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by Ollama): 8K context, 100% order-SQL routing on the 18-question Gate 3 set, no SQL calls for RAG-only/out-of-scope questions, and 11.1 s median end-to-end latency with production output/retrieval defaults.
+- [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`). The 2026-11-20 Gate 3 evidence was collected on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by the then-current Ollama build): 8K context, 100% order-SQL routing on the 18-question set, no SQL calls for RAG-only/out-of-scope questions, and 11.1 s median end-to-end latency. This CPU run is historical baseline evidence; the required GPU execution policy is tracked by G.1-G.3.
   - Reasoning is disabled per request with `reasoning_effort=none`; no reasoning markers appeared in the accepted Qwen run.
   - The `/no_think` prompt switch does not work.
   - Mistral-7B baseline scored 0% SQL routing and produced unsupported SQL claims; its local model was removed after acceptance. `qwen3:4b` remains a speed fallback; `qwen27b` was removed as too large.
@@ -931,4 +932,4 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 - [ ] Spreadsheets: expected rows per sheet, and whether users expect calculated answers (totals, averages) from them. **POC assumption PA14** (lookups only, sheets capped at 100,000 rows; aggregations via SQL functions).
 - [x] **OCR engine - DECIDED (2026-11-20):** Apache Tika 3.x `-full` sidecar (PA15); a Java sidecar on-premises is acceptable. Review Tika 4.x after the POC.
 - [ ] Will clients other than the Blazor UI (Teams bot, other systems) need the chat API? If so, extract `LocalRag.Api` (section 9.4). **POC assumption PA5** (Blazor only).
-- [ ] GPU hardware for the inference tier (needed for development-plan ST.2, SL.3, SL.7, SX.2 and SV). **POC assumption PA7** (Ollama on CPU).
+- [x] **GPU execution policy - DECIDED (2026-11-21):** GPU-capable inference workloads must use an available GPU. CPU-only execution is permitted only when no GPU is present; if a detected GPU cannot be initialized or exposed to the model runtime, startup/readiness must fail explicitly. Implementation and GPU-backed validation are required by development-plan G.1-G.3. GPU hardware/runtime access remains necessary to complete the validation.
