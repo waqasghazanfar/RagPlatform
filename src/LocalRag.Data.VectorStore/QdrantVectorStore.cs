@@ -27,6 +27,7 @@ public sealed class QdrantVectorStore : IVectorStore
     private const string SourceTypeField = "source_type";
     private const string SourceKeyField = "source_key";
     private const string SourceVersionField = "source_version";
+    private const string AclField = "acl";
     private const string PositionField = "position";
     private const string TextField = "text";
     private const string LabelField = "label";
@@ -77,6 +78,18 @@ public sealed class QdrantVectorStore : IVectorStore
         await _client.CreatePayloadIndexAsync(
             _options.CollectionName,
             SourceVersionField,
+            PayloadSchemaType.Keyword,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _client.CreatePayloadIndexAsync(
+            _options.CollectionName,
+            SourceTypeField,
+            PayloadSchemaType.Keyword,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _client.CreatePayloadIndexAsync(
+            _options.CollectionName,
+            AclField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);

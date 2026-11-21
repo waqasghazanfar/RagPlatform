@@ -2,6 +2,8 @@ using System.Net.Sockets;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Qdrant.Client;
+using Qdrant.Client.Grpc;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -15,8 +17,8 @@ namespace LocalRag.Data.VectorStore.Tests;
 /// </summary>
 public class QdrantVectorStoreTests
 {
-    private const string Host = "localhost";
-    private const int Port = 6334;
+    private const string Host = "127.0.0.1";
+    private static readonly int Port = int.Parse(Environment.GetEnvironmentVariable("LOCALRAG_TEST_QDRANT_PORT") ?? "6334");
 
     private readonly ITestOutputHelper _output;
 
@@ -52,6 +54,61 @@ public class QdrantVectorStoreTests
             store.SearchAsync(new[] { 0.1f, 0.2f }, topK: 0));
 
         Assert.Equal("topK", exception.ParamName);
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task EnsureCollectionAsync_IndexesNewAndExistingCollectionsWithoutChangingPoints()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        using var client = new QdrantClient(Host, Port);
+        foreach (var existing in new[] { false, true })
+        {
+            var collection = $"localrag_test_{Guid.NewGuid():N}";
+            var store = CreateStore(collection);
+            try
+            {
+                if (existing)
+                {
+                    await client.CreateCollectionAsync(collection, new VectorParams { Size = 4, Distance = Distance.Cosine });
+                    await client.CreatePayloadIndexAsync(collection, "source_key", PayloadSchemaType.Keyword, wait: true);
+                }
+                else
+                {
+                    await store.EnsureCollectionAsync();
+                }
+
+                var chunk = new ChunkMetadata
+                {
+                    ChunkId = "existing-chunk",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "source-1",
+                    SourceVersion = "hash-version",
+                    Text = "existing content",
+                    Label = "source-1",
+                };
+                float[] vector = [1f, 0f, 0f, 0f];
+                await store.UpsertAsync([chunk], [vector]);
+
+                await store.EnsureCollectionAsync();
+                await store.EnsureCollectionAsync();
+
+                var info = await client.GetCollectionInfoAsync(collection);
+                foreach (var field in new[] { "source_key", "source_type", "source_version", "acl" })
+                {
+                    Assert.True(info.PayloadSchema.TryGetValue(field, out var index), $"Missing index {field}.");
+                    Assert.Equal(PayloadSchemaType.Keyword, index.DataType);
+                }
+
+                var results = await store.SearchAsync(vector, 1, new VectorSearchFilter { SourceKey = "source-1" });
+                Assert.Equal("hash-version", Assert.Single(results).Chunk.SourceVersion);
+            }
+            finally
+            {
+                await store.DeleteCollectionAsync();
+            }
+        }
     }
 
     [SkippableFact]

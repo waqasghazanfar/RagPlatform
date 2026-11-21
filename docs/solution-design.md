@@ -654,7 +654,7 @@ graph TB
 
 **Retrieval tier (Qdrant)**
 - **Distributed mode:** at least 3 nodes, `shard_number` sized to the corpus and `replication_factor` ≥ 2 for availability and read throughput.
-- **Payload indexes** on `source_key`, `source_type`, `acl` and `source_version`. These are required for fast filtered search once ACL filters apply to every query (section 8.4).
+- **Payload indexes:** initialization creates keyword indexes on `source_key`, `source_type`, `acl` and the existing string `source_version`. The `acl` index does not itself enforce access; ACL payloads and mandatory filters remain pending (section 8.4). A separate typed change-tracking version field and migration are needed before the planned integer index; URL versions can be hashes.
 - **Memory:** vectors on disk with scalar (int8) quantization and the HNSW graph in RAM, tuned to the corpus size.
 - **Versioned indexes:** the physical collection is named `localrag_{embeddingModel}_{n}`, and the application uses an **alias** (`localrag`). Changing the embedding model, chunking or vector size means building a new collection in the background and switching the alias atomically. There is no downtime, and "reset" no longer deletes the live index.
 - **Retrieval quality at scale:** precision drops as the corpus grows. The design therefore moves to:
