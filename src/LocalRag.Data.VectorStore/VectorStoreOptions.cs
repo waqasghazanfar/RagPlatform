@@ -33,4 +33,25 @@ public sealed class VectorStoreOptions
 
     /// <summary>Distance metric used for similarity search.</summary>
     public Distance Distance { get; init; } = Distance.Cosine;
+
+    /// <summary>Store dense vectors on disk instead of keeping all vector data in memory.</summary>
+    public bool OnDiskVectors { get; init; }
+
+    /// <summary>HNSW graph connectivity (Qdrant default: 16).</summary>
+    public uint HnswM { get; init; } = 16;
+
+    /// <summary>HNSW construction search width (Qdrant default: 100).</summary>
+    public uint HnswEfConstruct { get; init; } = 100;
+
+    /// <summary>Number of collection shards (Qdrant default: 1).</summary>
+    public uint ShardNumber { get; init; } = 1;
+
+    /// <summary>Number of shard replicas; greater than one requires a distributed Qdrant deployment.</summary>
+    public uint ReplicationFactor { get; init; } = 1;
+
+    /// <summary>Required replica acknowledgements for writes; must not exceed the replication factor.</summary>
+    public uint WriteConsistencyFactor { get; init; } = 1;
+
+    /// <summary>Enable optional int8 scalar quantization to reduce vector memory usage.</summary>
+    public bool EnableScalarQuantization { get; init; }
 }

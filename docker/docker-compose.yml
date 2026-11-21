@@ -93,6 +93,13 @@ services:
       - VectorStore__CollectionName=localrag
       - VectorStore__VectorSize=768
       - VectorStore__Distance=Cosine
+      - VectorStore__OnDiskVectors=${LOCALRAG_QDRANT_ON_DISK_VECTORS:-false}
+      - VectorStore__HnswM=${LOCALRAG_QDRANT_HNSW_M:-16}
+      - VectorStore__HnswEfConstruct=${LOCALRAG_QDRANT_HNSW_EF_CONSTRUCT:-100}
+      - VectorStore__ShardNumber=${LOCALRAG_QDRANT_SHARD_NUMBER:-1}
+      - VectorStore__ReplicationFactor=${LOCALRAG_QDRANT_REPLICATION_FACTOR:-1}
+      - VectorStore__WriteConsistencyFactor=${LOCALRAG_QDRANT_WRITE_CONSISTENCY_FACTOR:-1}
+      - VectorStore__EnableScalarQuantization=${LOCALRAG_QDRANT_SCALAR_QUANTIZATION:-false}
       - Ingestion__OllamaEndpoint=http://ollama:11434
       - Ingestion__EmbeddingModel=nomic-embed-text
       - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100

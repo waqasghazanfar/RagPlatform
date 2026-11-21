@@ -47,20 +47,57 @@ public sealed class QdrantVectorStore : IVectorStore
 
     public async Task EnsureCollectionAsync(CancellationToken cancellationToken = default)
     {
+        ValidateCollectionOptions(_options);
         if (await _client.CollectionExistsAsync(_options.CollectionName, cancellationToken).ConfigureAwait(false))
         {
             _logger.LogDebug("Qdrant collection '{Collection}' already exists.", _options.CollectionName);
         }
         else
         {
+            var vectorParams = new VectorParams
+            {
+                Size = _options.VectorSize,
+                Distance = _options.Distance,
+            };
+            if (_options.OnDiskVectors)
+            {
+                vectorParams.Memory = Memory.Cold;
+            }
+
+            var hnswConfig = new HnswConfigDiff
+            {
+                M = _options.HnswM,
+                EfConstruct = _options.HnswEfConstruct,
+            };
+            var quantizationConfig = _options.EnableScalarQuantization
+                ? new QuantizationConfig
+                {
+                    Scalar = new ScalarQuantization
+                    {
+                        Type = QuantizationType.Int8,
+                        Quantile = 0.99f,
+                        Memory = Memory.Pinned,
+                    },
+                }
+                : null;
+
             await _client.CreateCollectionAsync(
                 _options.CollectionName,
-                new VectorParams { Size = _options.VectorSize, Distance = _options.Distance },
+                vectorParams,
+                shardNumber: _options.ShardNumber,
+                replicationFactor: _options.ReplicationFactor,
+                writeConsistencyFactor: _options.WriteConsistencyFactor,
+                hnswConfig: hnswConfig,
+                quantizationConfig: quantizationConfig,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             _logger.LogInformation(
-                "Created Qdrant collection '{Collection}' (size {Size}, distance {Distance}).",
-                _options.CollectionName, _options.VectorSize, _options.Distance);
+                "Created Qdrant collection '{Collection}' (size {Size}, distance {Distance}, shards {ShardNumber}, replicas {ReplicationFactor}).",
+                _options.CollectionName,
+                _options.VectorSize,
+                _options.Distance,
+                _options.ShardNumber,
+                _options.ReplicationFactor);
         }
 
         await _client.CreatePayloadIndexAsync(
@@ -181,6 +218,29 @@ public sealed class QdrantVectorStore : IVectorStore
             filter,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ValidateCollectionOptions(VectorStoreOptions options)
+    {
+        if (options.VectorSize == 0)
+        {
+            throw new InvalidOperationException("VectorStore:VectorSize must be greater than zero.");
+        }
+
+        if (options.HnswM == 0 || options.HnswEfConstruct == 0)
+        {
+            throw new InvalidOperationException("VectorStore:HnswM and VectorStore:HnswEfConstruct must be greater than zero.");
+        }
+
+        if (options.ShardNumber == 0 || options.ReplicationFactor == 0 || options.WriteConsistencyFactor == 0)
+        {
+            throw new InvalidOperationException("VectorStore:ShardNumber, ReplicationFactor, and WriteConsistencyFactor must be greater than zero.");
+        }
+
+        if (options.WriteConsistencyFactor > options.ReplicationFactor)
+        {
+            throw new InvalidOperationException("VectorStore:WriteConsistencyFactor cannot exceed VectorStore:ReplicationFactor.");
+        }
     }
 
     private static PointStruct BuildPoint(ChunkMetadata chunk, float[] vector)

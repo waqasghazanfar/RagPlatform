@@ -56,6 +56,20 @@ public class QdrantVectorStoreTests
         Assert.Equal("topK", exception.ParamName);
     }
 
+    [Fact]
+    public async Task EnsureCollectionAsync_RejectsInvalidReplicationSettingsBeforeNetworkCall()
+    {
+        var store = CreateStore(settings: new VectorStoreOptions
+        {
+            ReplicationFactor = 1,
+            WriteConsistencyFactor = 2,
+        });
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => store.EnsureCollectionAsync());
+
+        Assert.Contains("WriteConsistencyFactor cannot exceed", exception.Message);
+    }
+
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
     public async Task EnsureCollectionAsync_IndexesNewAndExistingCollectionsWithoutChangingPoints()
@@ -108,6 +122,47 @@ public class QdrantVectorStoreTests
             {
                 await store.DeleteCollectionAsync();
             }
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task EnsureCollectionAsync_AppliesConfiguredTuningToNewCollection()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var collection = $"localrag_test_{Guid.NewGuid():N}";
+        var store = CreateStore(collection, new VectorStoreOptions
+        {
+            Host = Host,
+            Port = Port,
+            CollectionName = collection,
+            VectorSize = 4,
+            OnDiskVectors = true,
+            HnswM = 32,
+            HnswEfConstruct = 128,
+            ShardNumber = 2,
+            ReplicationFactor = 1,
+            WriteConsistencyFactor = 1,
+            EnableScalarQuantization = true,
+        });
+        using var client = new QdrantClient(Host, Port);
+        try
+        {
+            await store.EnsureCollectionAsync();
+            var config = (await client.GetCollectionInfoAsync(collection)).Config;
+
+            Assert.Equal(Memory.Cold, config.Params.VectorsConfig.Params.Memory);
+            Assert.Equal(2u, config.Params.ShardNumber);
+            Assert.Equal(1u, config.Params.ReplicationFactor);
+            Assert.Equal(1u, config.Params.WriteConsistencyFactor);
+            Assert.Equal(32u, config.HnswConfig.M);
+            Assert.Equal(128u, config.HnswConfig.EfConstruct);
+            Assert.Equal(QuantizationType.Int8, config.QuantizationConfig.Scalar.Type);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
         }
     }
 
@@ -302,9 +357,11 @@ public class QdrantVectorStoreTests
         Assert.Equal(CitationSourceType.Url, hit.Chunk.SourceType);
     }
 
-    private static QdrantVectorStore CreateStore(string collectionName = "localrag_test")
+    private static QdrantVectorStore CreateStore(
+        string collectionName = "localrag_test",
+        VectorStoreOptions? settings = null)
     {
-        var options = Options.Create(new VectorStoreOptions
+        var options = Options.Create(settings ?? new VectorStoreOptions
         {
             Host = Host,
             Port = Port,
