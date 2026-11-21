@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
 	[Parameter(Mandatory = $true)]
-	[ValidateSet('Gpu', 'Cpu')]
+	[ValidateSet('Auto', 'Gpu', 'Cpu')]
 	[string] $ExpectedDevice,
 
 	[ValidateNotNullOrEmpty()]
@@ -26,6 +26,39 @@ if (-not [Uri]::TryCreate($Endpoint, [UriKind]::Absolute, [ref] $uri) -or
 	throw 'Endpoint must be an absolute HTTP(S) server origin without credentials, path, query, or fragment.'
 }
 $server = $uri.GetLeftPart([UriPartial]::Authority)
+
+if ($ExpectedDevice -eq 'Auto') {
+	if ($env:OS -ne 'Windows_NT' -or $uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1') {
+		throw 'Auto detection requires a native Windows Ollama server at an http://127.0.0.1 origin.'
+	}
+
+	$listeners = @(Get-NetTCPConnection -LocalPort $uri.Port -State Listen -ErrorAction Stop | Where-Object {
+		$_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '0.0.0.0'
+	})
+	if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -le 0) {
+		throw 'Auto detection could not identify a unique local Ollama listener.'
+	}
+	$serverProcess = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $([int] $listeners[0].OwningProcess)" -ErrorAction Stop
+	if ($null -eq $serverProcess -or [IO.Path]::GetFileName($serverProcess.ExecutablePath) -ine 'ollama.exe' -or
+		$serverProcess.CommandLine -notmatch '(?i)\sserve(?:\s|$)') {
+		throw 'Auto detection requires the listener to be owned by a native Ollama server process.'
+	}
+
+	$hasGpu = $false
+	foreach ($controller in @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop)) {
+		if ($controller.PNPDeviceID -match '^PCI\\VEN_(8086|10DE|1002|1022)&') {
+			$hasGpu = $true
+		}
+		elseif ($controller.PNPDeviceID -notmatch '^USB\\VID_17E9&') {
+			throw 'Auto detection found an unrecognized display controller; GPU availability cannot be determined safely.'
+		}
+	}
+	if (-not $hasGpu) {
+		throw 'Auto detection found no supported display GPU; absence of other accelerators cannot be established safely.'
+	}
+	$ExpectedDevice = 'Gpu'
+	Write-Output "Detected local expected device: $ExpectedDevice."
+}
 
 function Get-NormalizedModelName([string] $Name) {
 	$lastSegment = ($Name -split '/')[-1]

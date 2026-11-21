@@ -126,13 +126,15 @@ The manual model evaluation is opt-in. Run `tests\run-chat-evaluation.ps1` from 
 
 ### Check Ollama model device
 
-Against a trusted Ollama server with the configured models already installed, run:
+For a native Windows Ollama server on loopback with the configured models already installed, run:
 
 ```powershell
-.\docker\verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint 'http://127.0.0.1:11434'
+.\docker\verify-ollama-device.ps1 -ExpectedDevice Auto -Endpoint 'http://127.0.0.1:11434'
 ```
 
-The script sends synthetic chat and embedding requests, then checks Ollama's reported `size_vram` for each loaded model. It fails on missing or invalid telemetry and when either model is CPU-only. Pass `-ChatModel` and `-EmbeddingModel` if using different model names. Use `-ExpectedDevice Cpu` only after independently establishing that the model-server host has no GPU. Requests can load or keep models resident for three minutes and affect other server users. This is a point-in-time check of reported GPU memory, not proof of device utilization, host GPU detection, continuous enforcement, vision OCR or container passthrough. Tests use `Invoke-Pester -Script .\tests\verify-ollama-device.Tests.ps1`.
+`Auto` verifies that the listener is a native Windows Ollama process, then checks Windows display controllers for Intel, NVIDIA or AMD PCI GPUs. It rejects remote or containerized endpoints, unrecognized controllers, and hosts without a detected supported display GPU: this inventory cannot establish the absence of all accelerators. For other trusted endpoints, use `-ExpectedDevice Gpu` after independently inspecting the model-server host; use `-ExpectedDevice Cpu` only after independently establishing that host has no GPU.
+
+The script sends synthetic chat and embedding requests, then checks Ollama's reported `size_vram` for each loaded model. It fails on missing or invalid telemetry and when a GPU is required but either model is CPU-only. Pass `-ChatModel` and `-EmbeddingModel` if using different model names. Requests can load or keep models resident for three minutes and affect other server users. This is a point-in-time check, not proof of device utilization, continuous enforcement, vision OCR or container passthrough; it is not integrated into application startup or readiness. On Windows, tests use `Invoke-Pester -Script .\tests\verify-ollama-device.Tests.ps1`.
 
 ## Verified POC release
 
