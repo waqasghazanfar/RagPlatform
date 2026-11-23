@@ -1,0 +1,140 @@
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
+using DotNet.Testcontainers.Builders;
+using LocalRag.Data.Sql;
+using LocalRag.Data.VectorStore;
+using LocalRag.Documents.Parsing;
+using LocalRag.Ingestion.Worker;
+using LocalRag.Shared;
+using LocalRag.SyncState;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace LocalRag.SyncState.Tests;
+
+public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
+{
+    [Fact]
+    public async Task ReclaimedWork_ReplaysBlobWithoutDuplicateVectorsAndCompletes()
+    {
+        await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
+            .WithPortBinding(6334, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6334))
+            .Build();
+        await qdrant.StartAsync();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var factory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        var vectors = new QdrantVectorStore(Options.Create(new VectorStoreOptions
+        {
+            Host = qdrant.Hostname,
+            Port = qdrant.GetMappedPublicPort(6334),
+            CollectionName = $"replay_{Guid.NewGuid():N}",
+            VectorSize = 4,
+        }), NullLogger<QdrantVectorStore>.Instance);
+        await vectors.EnsureCollectionAsync();
+        var table = $"Documents-{Guid.NewGuid():N}";
+        const string key = "row-1";
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = table,
+            KeyColumn = "Id",
+            SourceColumn = "Content",
+            ContentKind = IngestionContentKind.WordBlob,
+            CitationLabelTemplate = "Document #{KeyValue}",
+        };
+        var options = Options.Create(new IngestionOptions { QueueClaimBatchSize = 1 });
+        var pipeline = new BlobIngestionPipeline(
+            new SingleBlobRepository(key, MakeDocument("one two three")),
+            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            new ChunkEmbedder(new TextChunker(1, 0), new FixedEmbedder(), vectors, embeddingBatchSize: 2),
+            provider.GetRequiredService<ISyncStateStore>(),
+            provider.GetRequiredService<IDocumentIngestionStatusStore>(),
+            options,
+            NullLogger<BlobIngestionPipeline>.Instance);
+        var processor = new IngestionQueueProcessor(new SingleSourceProvider(mapping), queue, pipeline, options,
+            NullLogger<IngestionQueueProcessor>.Instance);
+        try
+        {
+            await queue.EnqueueAsync(table, key, "42", IngestionWorkOperation.Upsert);
+            var first = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+            Assert.True((await pipeline.ProcessQueuedAsync(mapping, first)).Succeeded);
+            var firstPoints = await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key });
+            Assert.Equal(3, firstPoints.Count);
+
+            await db.IngestionWorkItems.Where(item => item.Id == first.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ClaimedUntilUtc, DateTimeOffset.UtcNow.AddSeconds(-1)));
+            await processor.RunOnceAsync();
+
+            var completed = await db.IngestionWorkItems.AsNoTracking().SingleAsync(item => item.Id == first.Id);
+            Assert.Equal(IngestionWorkItemStatus.Completed, completed.Status);
+            Assert.Equal(2, completed.Attempts);
+            Assert.Null(completed.ClaimToken);
+            Assert.False(await queue.CompleteAsync(first.Id, first.ClaimToken!.Value));
+            var points = await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key });
+            Assert.Equal(new[] { $"{table}-{key}-0", $"{table}-{key}-1", $"{table}-{key}-2" },
+                points.Select(point => point.Chunk.ChunkId).OrderBy(id => id));
+            Assert.Equal(new[] { "one", "two", "three" }, points.OrderBy(point => point.Chunk.Position).Select(point => point.Chunk.Text));
+            Assert.All(points, point => Assert.Equal("42", point.Chunk.SourceVersion));
+            var status = await db.DocumentIngestionStatuses.AsNoTracking().SingleAsync(item => item.TableName == table && item.DocumentKey == key);
+            Assert.Equal(DocumentIngestionStatusCode.Indexed, status.Status);
+            Assert.Equal("42", status.SourceVersion);
+        }
+        finally
+        {
+            await db.IngestionWorkItems.Where(item => item.MappingId == table).ExecuteDeleteAsync();
+            await db.DocumentIngestionStatuses.Where(item => item.TableName == table).ExecuteDeleteAsync();
+        }
+    }
+
+    private static byte[] MakeDocument(string text)
+    {
+        using var stream = new MemoryStream();
+        using (var document = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var main = document.AddMainDocumentPart();
+            main.Document = new Document(new Body(new Paragraph(new Run(new Text(text)))));
+            main.Document.Save();
+        }
+        return stream.ToArray();
+    }
+
+    private sealed class FixedEmbedder : ITextEmbedder
+    {
+        public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 1f, 0f, 0f, 0f }).ToArray());
+    }
+
+    private sealed class SingleSourceProvider(IngestionSourceMapping mapping) : IIngestionSourceProvider
+    {
+        public Task<IReadOnlyList<IngestionSourceMapping>> GetSourcesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<IngestionSourceMapping>>([mapping]);
+    }
+
+    private sealed class SingleBlobRepository(string key, byte[] document) : ISqlRepository
+    {
+        public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<BlobRow>>(keys.Contains(key) ? [new BlobRow(key, document)] : []);
+        public Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<OrderRecord>> SearchOrdersByCustomerAsync(string customerName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<long?> GetMinimumValidChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<string>> GetSnapshotKeysAsync(string tableName, string keyColumn, int pageSize, string? afterKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(string tableName, string keyColumn, long lastVersion, long currentVersion, int pageSize, ChangedRow? after, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(string tableName, string keyColumn, string sourceColumn, int pageSize, string? afterKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<UrlRow?> GetUrlRowAsync(string tableName, string keyColumn, string sourceColumn, string key, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+}

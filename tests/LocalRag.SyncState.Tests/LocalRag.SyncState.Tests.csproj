@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\LocalRag.SyncState\LocalRag.SyncState.csproj" />
     <ProjectReference Include="..\..\src\LocalRag.Shared\LocalRag.Shared.csproj" />
+    <ProjectReference Include="..\..\src\LocalRag.Ingestion.Worker\LocalRag.Ingestion.Worker.csproj" />
   </ItemGroup>
 
 </Project>
