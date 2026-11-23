@@ -32,6 +32,69 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
     }
 
     [Fact]
+    public async Task DetectorLock_ReleasesWhenHoldingDatabaseSessionTerminates()
+    {
+        var applicationName = $"detector-crash-test-{Guid.NewGuid():N}";
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            ApplicationName = applicationName,
+            Pooling = false,
+        }.ConnectionString;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(connectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var detectorLock = provider.GetRequiredService<IIngestionDetectorLock>();
+        var first = await detectorLock.TryAcquireAsync();
+        Assert.NotNull(first);
+        var terminated = false;
+        try
+        {
+            Assert.Null(await detectorLock.TryAcquireAsync());
+            await using var observer = new NpgsqlConnection(fixture.ConnectionString);
+            await observer.OpenAsync();
+            await using var command = observer.CreateCommand();
+            command.CommandText = """
+                SELECT a.pid FROM pg_stat_activity a
+                JOIN pg_locks l ON l.pid = a.pid
+                WHERE a.application_name = @applicationName
+                  AND l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+                  AND l.classid::bigint = (@lockId >> 32)
+                  AND l.objid::bigint = (@lockId & 4294967295::bigint)
+                  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                """;
+            command.Parameters.AddWithValue("applicationName", applicationName);
+            command.Parameters.AddWithValue("lockId", 0x4C6F63616C526167L);
+            var pid = Assert.IsType<int>(await command.ExecuteScalarAsync());
+            command.Parameters.Clear();
+            command.CommandText = "SELECT pg_terminate_backend(@pid, 5000)";
+            command.Parameters.AddWithValue("pid", pid);
+            terminated = Assert.IsType<bool>(await command.ExecuteScalarAsync());
+            Assert.True(terminated);
+
+            var successor = await detectorLock.TryAcquireAsync();
+            Assert.NotNull(successor);
+            await using (successor)
+            {
+                Assert.Null(await detectorLock.TryAcquireAsync());
+            }
+        }
+        finally
+        {
+            if (terminated)
+            {
+                var error = await Record.ExceptionAsync(() => first.DisposeAsync().AsTask());
+                Assert.IsAssignableFrom<NpgsqlException>(error);
+            }
+            else
+            {
+                await first.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
     public async Task DetectionBatch_RollsBackQueueChangesWhenWatermarkWriteFails()
     {
         await using var provider = await CreateProviderAsync();
