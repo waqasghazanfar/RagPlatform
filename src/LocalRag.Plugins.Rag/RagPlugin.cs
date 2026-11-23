@@ -18,15 +18,18 @@ public sealed class RagPlugin
 {
     private readonly IVectorStore _vectorStore;
     private readonly IEmbeddingGenerator<string, Embedding<float>> _embeddings;
+    private readonly IQueryEmbeddingProvider? _queryEmbeddings;
     private readonly RagPluginOptions _options;
 
     public RagPlugin(
         IVectorStore vectorStore,
         IEmbeddingGenerator<string, Embedding<float>> embeddings,
-        IOptions<RagPluginOptions> options)
+        IOptions<RagPluginOptions> options,
+        IQueryEmbeddingProvider? queryEmbeddings = null)
     {
         _vectorStore = vectorStore;
         _embeddings = embeddings;
+        _queryEmbeddings = queryEmbeddings;
         _options = options.Value;
     }
 
@@ -77,6 +80,11 @@ public sealed class RagPlugin
 
     private async Task<float[]> EmbedQueryAsync(string query, CancellationToken cancellationToken)
     {
+        if (_queryEmbeddings is not null)
+        {
+            return await _queryEmbeddings.EmbedAsync(query, cancellationToken).ConfigureAwait(false);
+        }
+
         var generated = await _embeddings
             .GenerateAsync(new[] { query }, cancellationToken: cancellationToken)
             .ConfigureAwait(false);

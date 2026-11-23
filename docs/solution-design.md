@@ -650,7 +650,7 @@ graph TB
 - **Production chat and embedding pools use a continuous-batching server** (vLLM-class) on data-centre GPUs. The decided targets need about 200 concurrent sequences (section 9.6).
 - **Thinking/reasoning is disabled at the serving layer**, through the server's default chat-template settings or a non-thinking instruct model. Correctness and latency therefore do not depend on a provider-specific request flag: the `reasoning_effort=none` flag in Stage 2 works for Ollama, but vLLM uses different parameters. The application's `ReasoningEffort` setting stays optional.
 - **Prompt-prefix caching** on the model server is enabled. The system instruction is a shared prefix, so placing it first and keeping it stable reduces prefill time.
-- Embeddings are batched (configurable batch size, for example 64 inputs) and cached by `(model, text hash)` for repeated queries.
+- Ingestion embeddings are batched. For repeated retrieval queries, orchestration uses a separate in-process `HybridCache`, keyed by endpoint, model and exact-query SHA-256 hashes. Entries expire after five minutes and the local serialized-entry size limit is 16 MiB; runtime overhead is additional. No distributed backend or ingestion cache is used. Cache entries are shared across users in the same process, can reveal repeated-query timing, and contain sensitive embeddings; hashes are not encryption. Cross-user timing isolation remains unverified, and AU/AC production security gates still apply. Replacing a model under the same name requires a restart or waiting for expiry to avoid stale query vectors.
 
 **Retrieval tier (Qdrant)**
 - **Distributed mode:** at least 3 nodes, `shard_number` sized to the corpus and `replication_factor` ≥ 2 for availability and read throughput.

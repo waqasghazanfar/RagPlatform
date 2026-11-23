@@ -39,6 +39,7 @@
 
 ### LocalRag.Orchestration
 - Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
+- Query embeddings use a local-only, size-limited `HybridCache`, separate from admin settings and ingestion. Treat embeddings and hashes as sensitive; shared-cache timing isolation is not yet validated.
 - Depends on: `LocalRag.Shared`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`.
 
 ### LocalRag.Plugins.Rag

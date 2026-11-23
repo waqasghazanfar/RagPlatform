@@ -107,6 +107,7 @@ public static class ServiceCollectionExtensions
             return embeddingBuilder.Build()
                 .GetRequiredService<IEmbeddingGenerator<string, Embedding<float>>>();
         });
+        services.AddSingleton<IQueryEmbeddingProvider, CachedQueryEmbeddingProvider>();
         services.AddRagPlugin(configuration);
         if (!string.IsNullOrWhiteSpace(configuration[$"{SqlRepositoryOptions.SectionName}:{nameof(SqlRepositoryOptions.ConnectionString)}"]))
         {

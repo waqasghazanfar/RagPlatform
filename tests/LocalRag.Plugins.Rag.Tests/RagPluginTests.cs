@@ -71,6 +71,30 @@ public class RagPluginTests
         Assert.Empty(result.Citations);
     }
 
+    [Fact]
+    public async Task SearchAsync_UsesQueryEmbeddingProviderWhenRegistered()
+    {
+        var store = new FakeVectorStore();
+        var queryEmbeddings = new FakeQueryEmbeddingProvider();
+        var plugin = new RagPlugin(store, new FakeEmbeddingGenerator(), Options.Create(new RagPluginOptions()), queryEmbeddings);
+
+        await plugin.SearchAsync("question");
+
+        Assert.Equal("question", queryEmbeddings.Query);
+        Assert.Equal(new[] { 7f, 8f }, store.LastQueryVector);
+    }
+
+    private sealed class FakeQueryEmbeddingProvider : IQueryEmbeddingProvider
+    {
+        public string? Query { get; private set; }
+
+        public Task<float[]> EmbedAsync(string query, CancellationToken cancellationToken = default)
+        {
+            Query = query;
+            return Task.FromResult(new[] { 7f, 8f });
+        }
+    }
+
     private static RagPlugin CreatePlugin(FakeVectorStore store) =>
         new(store, new FakeEmbeddingGenerator(), Options.Create(new RagPluginOptions { TopK = 5 }));
 
@@ -91,6 +115,8 @@ public class RagPluginTests
 
         public FakeVectorStore(params VectorSearchResult[] results) => _results = results;
 
+        public float[]? LastQueryVector { get; private set; }
+
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -109,7 +135,11 @@ public class RagPluginTests
             float[] queryVector,
             int topK,
             VectorSearchFilter? filter = null,
-            CancellationToken cancellationToken = default) => Task.FromResult(_results);
+            CancellationToken cancellationToken = default)
+        {
+            LastQueryVector = queryVector;
+            return Task.FromResult(_results);
+        }
 
         public Task DeleteCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
