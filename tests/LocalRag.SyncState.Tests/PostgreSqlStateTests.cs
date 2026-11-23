@@ -72,6 +72,43 @@ public sealed class PostgreSqlStateTests(PostgreSqlFixture fixture) : IClassFixt
     }
 
     [Fact]
+    public async Task DocumentStatusStore_CountsTrackedStatusesAcrossTransitions()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var statuses = provider.GetRequiredService<IDocumentIngestionStatusStore>();
+        var table = $"Counts-{Guid.NewGuid():N}";
+        var before = await statuses.GetCountsAsync();
+
+        try
+        {
+            await statuses.MarkIndexedAsync(table, "indexed", "1");
+            await statuses.RecordFailureAsync(table, "failed", "1", "failure", 2);
+            await statuses.RecordFailureAsync(table, "dead", "1", "failure", 1);
+            var counts = await statuses.GetCountsAsync();
+            Assert.Equal(before.IndexedCount + 1, counts.IndexedCount);
+            Assert.Equal(before.FailedCount + 1, counts.FailedCount);
+            Assert.Equal(before.DeadLetteredCount + 1, counts.DeadLetteredCount);
+
+            Assert.True(await statuses.RetryAsync(table, "dead"));
+            await statuses.DeleteAsync(table, "indexed");
+            counts = await statuses.GetCountsAsync();
+            Assert.Equal(before.IndexedCount, counts.IndexedCount);
+            Assert.Equal(before.FailedCount + 2, counts.FailedCount);
+            Assert.Equal(before.DeadLetteredCount, counts.DeadLetteredCount);
+        }
+        finally
+        {
+            await statuses.DeleteAsync(table, "indexed");
+            await statuses.DeleteAsync(table, "failed");
+            await statuses.DeleteAsync(table, "dead");
+        }
+    }
+
+    [Fact]
     public async Task DocumentStatusStore_DeadLettersAfterLimitAndAllowsManualRetry()
     {
         var services = new ServiceCollection();

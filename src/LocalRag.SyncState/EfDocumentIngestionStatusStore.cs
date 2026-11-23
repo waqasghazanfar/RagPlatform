@@ -8,6 +8,21 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
     private const int MaximumErrorLength = 2048;
     private const int MaximumQueryCount = 1000;
 
+    public async Task<DocumentIngestionStatusCounts> GetCountsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.DocumentIngestionStatuses
+            .GroupBy(_ => 1)
+            .Select(group => new DocumentIngestionStatusCounts
+            {
+                IndexedCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.Indexed),
+                FailedCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.Failed),
+                DeadLetteredCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.DeadLettered),
+            })
+            .SingleOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false) ?? new DocumentIngestionStatusCounts();
+    }
+
     public async Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(
         int maxCount = 100,
         CancellationToken cancellationToken = default)

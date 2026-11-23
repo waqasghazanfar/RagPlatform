@@ -2,6 +2,8 @@ namespace LocalRag.SyncState;
 
 public interface IDocumentIngestionStatusStore
 {
+    Task<DocumentIngestionStatusCounts> GetCountsAsync(CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(
         int maxCount = 100,
         CancellationToken cancellationToken = default);

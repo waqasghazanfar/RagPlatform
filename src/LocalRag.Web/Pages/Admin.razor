@@ -101,8 +101,16 @@
 </section>
 
 <section class="mb-4">
-    <h5>Failed documents</h5>
-    <p class="text-muted">Showing the latest 100 failed or dead-lettered documents.</p>
+    <h5>Tracked document statuses</h5>
+    <p>
+        Indexed: <strong>@_documentCounts.IndexedCount</strong> |
+        Failed: <strong>@_documentCounts.FailedCount</strong> |
+        Dead-lettered: <strong>@_documentCounts.DeadLetteredCount</strong>
+    </p>
+    <p class="text-muted">These are stored document-status records, not all source documents or queue items; URL ingestion is not included.</p>
+    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshDocumentDashboard">Refresh documents</button>
+    <h6 class="mt-3">Failed documents</h6>
+    <p class="text-muted">Showing the latest 100 failed or dead-lettered document-status records.</p>
     @if (_failedDocuments.Count == 0)
     {
         <p>No failed documents.</p>
@@ -141,6 +149,7 @@
     private List<IngestionSourceMapping> _sources = new();
     private IReadOnlyList<DocumentIngestionStatus> _failedDocuments = Array.Empty<DocumentIngestionStatus>();
     private IReadOnlyList<IngestionWorkItem> _deadLetters = Array.Empty<IngestionWorkItem>();
+    private DocumentIngestionStatusCounts _documentCounts = new();
     private IngestionQueueMetrics _queueMetrics = new();
     private string _newTable = "";
     private string _newKeyColumn = "";
@@ -154,7 +163,7 @@
         var existing = await Settings.GetSecretAsync(AdminSettingKeys.SqlConnectionString);
         _connectionStatus = string.IsNullOrEmpty(existing) ? "No connection string set." : "A connection string is set (stored encrypted).";
         _sources = await LoadSourcesAsync();
-        await RefreshFailedDocuments();
+        await RefreshDocumentDashboard();
         await RefreshQueueDashboard();
     }
 
@@ -238,15 +247,18 @@
     private async Task RetryDocument(DocumentIngestionStatus failure)
     {
         var queued = await DocumentStatuses.RetryAsync(failure.TableName, failure.DocumentKey);
-        await RefreshFailedDocuments();
+        await RefreshDocumentDashboard();
         await RefreshQueueDashboard();
         _status = queued
             ? $"Retry queued for {failure.TableName}/{failure.DocumentKey}."
             : "The document is no longer in a failed state.";
     }
 
-    private async Task RefreshFailedDocuments() =>
+    private async Task RefreshDocumentDashboard()
+    {
+        _documentCounts = await DocumentStatuses.GetCountsAsync();
         _failedDocuments = await DocumentStatuses.GetFailuresAsync();
+    }
 
     private async Task RefreshQueueDashboard()
     {

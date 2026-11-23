@@ -435,6 +435,9 @@ public sealed class BlobIngestionPipelineTests
     {
         public List<DocumentIngestionStatus> Statuses { get; } = [];
 
+        public Task<DocumentIngestionStatusCounts> GetCountsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(
             int maxCount = 100,
             CancellationToken cancellationToken = default) =>
