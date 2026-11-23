@@ -148,6 +148,31 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
         return updated == 1;
     }
 
+    public async Task<IngestionQueueMetrics> GetMetricsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        var pendingCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.Pending, cancellationToken).ConfigureAwait(false);
+        var claimedCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.Claimed, cancellationToken).ConfigureAwait(false);
+        var deadLetteredCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.DeadLettered, cancellationToken).ConfigureAwait(false);
+        var oldest = await db.IngestionWorkItems
+            .AsNoTracking()
+            .Where(item => item.Status == IngestionWorkItemStatus.Pending)
+            .OrderBy(item => item.CreatedUtc)
+            .Select(item => (DateTimeOffset?)item.CreatedUtc)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return new IngestionQueueMetrics
+        {
+            PendingCount = pendingCount,
+            ClaimedCount = claimedCount,
+            DeadLetteredCount = deadLetteredCount,
+            OldestPendingAge = oldest is { } created ? now - created : null,
+        };
+    }
+
     public async Task<bool> DeadLetterAsync(
         long id,
         Guid claimToken,

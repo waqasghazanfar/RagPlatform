@@ -43,6 +43,34 @@ public class PendingCommandProcessorTests
     }
 
     [Fact]
+    public async Task ReingestFromScratch_WithSelectedPayload_RemainsPending()
+    {
+        var commands = new FakePendingCommandStore();
+        commands.Enqueue(PendingCommandType.ReingestFromScratch, "[\"Documents\"]");
+        var syncState = new FakeSyncStateStore();
+
+        var processor = new PendingCommandProcessor(commands, new FakeVectorStore(), syncState, NullLogger<PendingCommandProcessor>.Instance);
+        await processor.ProcessAsync();
+
+        Assert.Empty(syncState.ClearedTables);
+        Assert.Empty(syncState.ClearedUrlMappings);
+        Assert.Equal(0, syncState.ClearCount);
+        Assert.False(commands.AllProcessed);
+    }
+
+    [Fact]
+    public async Task ReingestFromScratch_WithInvalidPayload_IsRetriedAndNotProcessed()
+    {
+        var commands = new FakePendingCommandStore();
+        commands.Enqueue(PendingCommandType.ReingestFromScratch, "not-json");
+
+        var processor = new PendingCommandProcessor(commands, new FakeVectorStore(), new FakeSyncStateStore(), NullLogger<PendingCommandProcessor>.Instance);
+        await processor.ProcessAsync();
+
+        Assert.False(commands.AllProcessed);
+    }
+
+    [Fact]
     public async Task NoCommands_DoesNothing()
     {
         var commands = new FakePendingCommandStore();
@@ -96,6 +124,8 @@ public class PendingCommandProcessorTests
     private sealed class FakeSyncStateStore : ISyncStateStore
     {
         public int ClearCount { get; private set; }
+        public List<string> ClearedTables { get; } = [];
+        public List<string> ClearedUrlMappings { get; } = [];
 
         public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult<long?>(0L);
@@ -108,6 +138,18 @@ public class PendingCommandProcessorTests
 
         public Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+
+        public Task ClearTableAsync(string tableName, CancellationToken cancellationToken = default)
+        {
+            ClearedTables.Add(tableName);
+            return Task.CompletedTask;
+        }
+
+        public Task ClearUrlMappingIdentitiesAsync(string mappingId, CancellationToken cancellationToken = default)
+        {
+            ClearedUrlMappings.Add(mappingId);
+            return Task.CompletedTask;
+        }
 
         public Task ClearAllAsync(CancellationToken cancellationToken = default)
         {
@@ -123,10 +165,11 @@ public class PendingCommandProcessorTests
 
         public bool AllProcessed => _commands.All(c => c.ProcessedUtc is not null);
 
-        public void Enqueue(PendingCommandType type) => _commands.Add(new PendingCommand
+        public void Enqueue(PendingCommandType type, string? payload = null) => _commands.Add(new PendingCommand
         {
             Id = _nextId++,
             Type = type,
+            Payload = payload,
             CreatedUtc = DateTimeOffset.UtcNow,
         });
 

@@ -88,11 +88,12 @@ public sealed class UrlIngestionPipelineTests
     [Fact]
     public async Task ProcessQueuedAsync_DeleteIsDeadLetteredUntilPriorUrlCanBeIdentified()
     {
+        var vectorStore = new RecordingVectorStore();
         var pipeline = CreatePipeline(
             Array.Empty<UrlRow>(),
             new FakeSyncStateStore(),
             new HttpClient(new CallbackHandler((_, _) => throw new InvalidOperationException("Delete must not issue an HTTP request."))),
-            new RecordingVectorStore());
+            vectorStore);
 
         var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
         {
@@ -105,6 +106,7 @@ public sealed class UrlIngestionPipelineTests
         Assert.False(result.Succeeded);
         Assert.True(result.PermanentFailure);
         Assert.Contains("cannot yet be reconciled", result.Error, StringComparison.Ordinal);
+        Assert.Empty(vectorStore.DeletedSourceKeys);
     }
 
     [Fact]
@@ -269,6 +271,7 @@ public sealed class UrlIngestionPipelineTests
     private sealed class RecordingVectorStore : IVectorStore
     {
         public List<ChunkMetadata> UpsertedChunks { get; } = [];
+        public List<string> DeletedSourceKeys { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -286,7 +289,11 @@ public sealed class UrlIngestionPipelineTests
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default) => Task.CompletedTask;
+            CancellationToken cancellationToken = default)
+        {
+            DeletedSourceKeys.Add(sourceKey);
+            return Task.CompletedTask;
+        }
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,

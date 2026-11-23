@@ -154,6 +154,9 @@ public sealed class IngestionQueueProcessorTests
             return Task.FromResult(true);
         }
 
+        public Task<IngestionQueueMetrics> GetMetricsAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task EnqueueAsync(
             string mappingId,
             string sourceKey,

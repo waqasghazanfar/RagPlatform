@@ -60,9 +60,20 @@ public sealed class PendingCommandProcessor
                 break;
 
             case PendingCommandType.ReingestFromScratch:
-                await _syncState.ClearAllAsync(cancellationToken).ConfigureAwait(false);
-                _logger.LogInformation("Cleared sync checkpoints for full re-ingest.");
+                await ReingestAsync(command.Payload, cancellationToken).ConfigureAwait(false);
                 break;
         }
+    }
+
+    private async Task ReingestAsync(string? payload, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            await _syncState.ClearAllAsync(cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Cleared all sync checkpoints for full re-ingest.");
+            return;
+        }
+
+        throw new NotSupportedException("Re-ingestion of selected mappings is not yet supported; the command remains pending.");
     }
 }

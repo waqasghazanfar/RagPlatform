@@ -117,6 +117,40 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
     }
 
     [Fact]
+    public async Task GetMetricsAsync_ReportsPendingClaimedAndDeadLetteredCounts()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var before = await queue.GetMetricsAsync();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"pending-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"dead-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+
+        var claim = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        var claimed = await queue.GetMetricsAsync();
+        Assert.Equal(before.PendingCount + 1, claimed.PendingCount);
+        Assert.Equal(before.ClaimedCount + 1, claimed.ClaimedCount);
+        Assert.NotNull(claimed.OldestPendingAge);
+        Assert.True(claimed.OldestPendingAge.Value >= TimeSpan.Zero);
+        Assert.True(await queue.DeadLetterAsync(claim.Id, claim.ClaimToken!.Value, "permanent failure"));
+
+        var metrics = await queue.GetMetricsAsync();
+        Assert.Equal(before.PendingCount + 1, metrics.PendingCount);
+        Assert.Equal(before.ClaimedCount, metrics.ClaimedCount);
+        Assert.Equal(before.DeadLetteredCount + 1, metrics.DeadLetteredCount);
+
+        var remaining = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.CompleteAsync(remaining.Id, remaining.ClaimToken!.Value));
+    }
+
+    [Fact]
     public async Task DeadLetterAsync_RecordsPermanentFailureWithoutAnotherRetry()
     {
         await using var provider = await CreateProviderAsync();

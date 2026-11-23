@@ -5,6 +5,7 @@
 @inject IAdminSettingsStore Settings
 @inject IPendingCommandStore Commands
 @inject IDocumentIngestionStatusStore DocumentStatuses
+@inject IIngestionQueue Queue
 
 <h3>Administration</h3>
 <p>Changes take effect without a redeploy or restart.</p>
@@ -61,6 +62,16 @@
 </section>
 
 <section class="mb-4">
+    <h5>Ingestion queue</h5>
+    <p>
+        Pending: <strong>@_queueMetrics.PendingCount</strong> |
+        Claimed: <strong>@_queueMetrics.ClaimedCount</strong> |
+        Dead-lettered: <strong>@_queueMetrics.DeadLetteredCount</strong> |
+        Oldest pending: <strong>@FormatAge(_queueMetrics.OldestPendingAge)</strong>
+    </p>
+</section>
+
+<section class="mb-4">
     <h5>Failed documents</h5>
     <p class="text-muted">Showing the latest 100 failed or dead-lettered documents.</p>
     @if (_failedDocuments.Count == 0)
@@ -100,6 +111,7 @@
     private string _status = "";
     private List<IngestionSourceMapping> _sources = new();
     private IReadOnlyList<DocumentIngestionStatus> _failedDocuments = Array.Empty<DocumentIngestionStatus>();
+    private IngestionQueueMetrics _queueMetrics = new();
     private string _newTable = "";
     private string _newKeyColumn = "";
     private string _newSourceColumn = "";
@@ -113,6 +125,7 @@
         _connectionStatus = string.IsNullOrEmpty(existing) ? "No connection string set." : "A connection string is set (stored encrypted).";
         _sources = await LoadSourcesAsync();
         await RefreshFailedDocuments();
+        await RefreshQueueMetrics();
     }
 
     private async Task SaveInstruction()
@@ -196,6 +209,7 @@
     {
         var queued = await DocumentStatuses.RetryAsync(failure.TableName, failure.DocumentKey);
         await RefreshFailedDocuments();
+        await RefreshQueueMetrics();
         _status = queued
             ? $"Retry queued for {failure.TableName}/{failure.DocumentKey}."
             : "The document is no longer in a failed state.";
@@ -203,4 +217,13 @@
 
     private async Task RefreshFailedDocuments() =>
         _failedDocuments = await DocumentStatuses.GetFailuresAsync();
+
+    private async Task RefreshQueueMetrics() =>
+        _queueMetrics = await Queue.GetMetricsAsync();
+
+    private static string FormatAge(TimeSpan? age) => age is null
+        ? "none"
+        : age.Value.TotalMinutes < 1
+            ? "< 1 minute"
+            : $"{(int)age.Value.TotalMinutes} minutes";
 }

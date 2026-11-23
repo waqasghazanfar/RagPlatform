@@ -24,6 +24,9 @@ public interface IIngestionQueue
         int maxAttempts,
         CancellationToken cancellationToken = default);
 
+    Task<IngestionQueueMetrics> GetMetricsAsync(
+        CancellationToken cancellationToken = default);
+
     Task<bool> DeadLetterAsync(
         long id,
         Guid claimToken,
