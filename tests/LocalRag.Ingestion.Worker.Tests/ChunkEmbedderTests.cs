@@ -50,6 +50,25 @@ public sealed class ChunkEmbedderTests
     }
 
     [Fact]
+    public async Task IngestAsync_RetryAfterPartialUpsertUsesSameChunkIdsAndDeletesOnlyAfterSuccess()
+    {
+        var vectorStore = new RecordingVectorStore { FailSecondUpsertOnce = true };
+        var embedder = new ChunkEmbedder(new TextChunker(1, 0), new FakeTextEmbedder(), vectorStore, embeddingBatchSize: 2);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => embedder.IngestAsync(
+            "table-row", "row", CitationSourceType.Document, "row", "version-1", "one two three"));
+        Assert.Equal(new[] { "table-row-0", "table-row-1" }, vectorStore.UpsertedChunks.Select(chunk => chunk.ChunkId));
+        Assert.Empty(vectorStore.Deletions);
+
+        await embedder.IngestAsync("table-row", "row", CitationSourceType.Document, "row", "version-1", "one two three");
+
+        Assert.Equal(new[] { "table-row-0", "table-row-1", "table-row-0", "table-row-1", "table-row-2" },
+            vectorStore.UpsertedChunks.Select(chunk => chunk.ChunkId));
+        Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal("version-1", chunk.SourceVersion));
+        Assert.Equal(("row", "version-1"), Assert.Single(vectorStore.Deletions));
+    }
+
+    [Fact]
     public async Task IngestAsync_WhenContentHasNoChunks_RemovesOlderPointsWithoutUpserting()
     {
         var vectorStore = new RecordingVectorStore();
@@ -99,6 +118,8 @@ public sealed class ChunkEmbedderTests
 
     private sealed class RecordingVectorStore : IVectorStore
     {
+        private int _upsertAttempts;
+        public bool FailSecondUpsertOnce { get; init; }
         public List<IReadOnlyList<ChunkMetadata>> UpsertBatches { get; } = [];
         public IReadOnlyList<ChunkMetadata> UpsertedChunks => UpsertBatches.SelectMany(batch => batch).ToArray();
         public List<string> Operations { get; } = [];
@@ -113,6 +134,11 @@ public sealed class ChunkEmbedderTests
             IReadOnlyList<float[]> vectors,
             CancellationToken cancellationToken = default)
         {
+            _upsertAttempts++;
+            if (FailSecondUpsertOnce && _upsertAttempts == 2)
+            {
+                throw new InvalidOperationException("Simulated upsert failure.");
+            }
             UpsertBatches.Add(chunks);
             Operations.Add("upsert");
             return Task.CompletedTask;

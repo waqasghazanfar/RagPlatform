@@ -205,6 +205,51 @@ public class QdrantVectorStoreTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
+    public async Task UpsertAsync_ReplayingChunksOverwritesPointsAndPreservesOtherSources()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore($"localrag_test_{Guid.NewGuid():N}");
+        float[] vector = [1f, 0f, 0f, 0f];
+        try
+        {
+            await store.EnsureCollectionAsync();
+            var original = new[]
+            {
+                new ChunkMetadata { ChunkId = "table-row-0", SourceType = CitationSourceType.Document, SourceKey = "row", SourceVersion = "1", Position = 0, Text = "first", Label = "row" },
+                new ChunkMetadata { ChunkId = "table-row-1", SourceType = CitationSourceType.Document, SourceKey = "row", SourceVersion = "1", Position = 1, Text = "second", Label = "row" },
+            };
+            var other = new ChunkMetadata { ChunkId = "other-0", SourceType = CitationSourceType.Document, SourceKey = "other", SourceVersion = "1", Text = "unrelated", Label = "other" };
+            await store.UpsertAsync(original, [vector, vector]);
+            await store.UpsertAsync([other], [vector]);
+
+            await store.UpsertAsync(original, [vector, vector]);
+            await store.DeleteBySourceAsync("row", "1");
+            var replayed = await store.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = "row" });
+            Assert.Equal(new[] { "table-row-0", "table-row-1" }, replayed.Select(hit => hit.Chunk.ChunkId).OrderBy(id => id));
+            Assert.All(replayed, hit => Assert.Equal("1", hit.Chunk.SourceVersion));
+
+            var updated = new ChunkMetadata { ChunkId = "table-row-0", SourceType = CitationSourceType.Document, SourceKey = "row", SourceVersion = "2", Position = 0, Text = "shorter", Label = "row" };
+            await store.UpsertAsync([updated], [vector]);
+            await store.DeleteBySourceAsync("row", "2");
+            await store.UpsertAsync([updated], [vector]);
+            await store.DeleteBySourceAsync("row", "2");
+
+            var current = Assert.Single(await store.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = "row" }));
+            Assert.Equal("table-row-0", current.Chunk.ChunkId);
+            Assert.Equal("2", current.Chunk.SourceVersion);
+            Assert.Equal("shorter", current.Chunk.Text);
+            var unrelated = Assert.Single(await store.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = "other" }));
+            Assert.Equal("other-0", unrelated.Chunk.ChunkId);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task DeleteBySourceAsync_RemovesOlderAndLegacyPoints_WhenQdrantAvailable()
     {
         IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
