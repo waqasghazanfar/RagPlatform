@@ -1,6 +1,6 @@
 namespace LocalRag.SyncState;
 
-public interface IIngestionDetectionStore
+public interface IIngestionDetectionStore : IAsyncDisposable
 {
     Task EnqueueBatchAsync(
         IReadOnlyList<DetectedIngestionWorkItem> items,

@@ -2,5 +2,5 @@ namespace LocalRag.SyncState;
 
 public interface IIngestionDetectorLock
 {
-    Task<IAsyncDisposable?> TryAcquireAsync(CancellationToken cancellationToken = default);
+    Task<IIngestionDetectionStore?> TryAcquireAsync(CancellationToken cancellationToken = default);
 }

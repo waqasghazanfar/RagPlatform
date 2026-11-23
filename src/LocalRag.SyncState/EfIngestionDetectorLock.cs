@@ -8,7 +8,7 @@ public sealed class EfIngestionDetectorLock(IDbContextFactory<SyncStateDbContext
 {
     private const long LockId = 0x4C6F63616C526167;
 
-    public async Task<IAsyncDisposable?> TryAcquireAsync(CancellationToken cancellationToken = default)
+    public async Task<IIngestionDetectionStore?> TryAcquireAsync(CancellationToken cancellationToken = default)
     {
         var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -40,10 +40,19 @@ public sealed class EfIngestionDetectorLock(IDbContextFactory<SyncStateDbContext
         }
     }
 
-    private sealed class AdvisoryLockLease(SyncStateDbContext db, long lockId) : IAsyncDisposable
+    private sealed class AdvisoryLockLease(SyncStateDbContext db, long lockId) : IIngestionDetectionStore
     {
+        private readonly EfIngestionDetectionStore _store = new(db.Database.GetDbConnection());
+
+        public Task EnqueueBatchAsync(IReadOnlyList<DetectedIngestionWorkItem> items, CancellationToken cancellationToken = default) =>
+            _store.EnqueueBatchAsync(items, cancellationToken);
+
+        public Task EnqueueBatchAndSetWatermarkAsync(IReadOnlyList<DetectedIngestionWorkItem> items, string tableName, long watermark, CancellationToken cancellationToken = default) =>
+            _store.EnqueueBatchAndSetWatermarkAsync(items, tableName, watermark, cancellationToken);
+
         public async ValueTask DisposeAsync()
         {
+            await _store.StopAsync().ConfigureAwait(false);
             try
             {
                 await using var command = db.Database.GetDbConnection().CreateCommand();

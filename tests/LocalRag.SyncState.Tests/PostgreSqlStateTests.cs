@@ -209,7 +209,8 @@ public sealed class PostgreSqlStateTests(PostgreSqlFixture fixture) : IClassFixt
 
         await using var provider = services.BuildServiceProvider();
         await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
-        var store = provider.GetRequiredService<IIngestionDetectionStore>();
+        await using var store = await provider.GetRequiredService<IIngestionDetectorLock>().TryAcquireAsync();
+        Assert.NotNull(store);
         var table = $"Documents-{Guid.NewGuid():N}";
         var key = $"document-{Guid.NewGuid():N}";
 

@@ -15,7 +15,6 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
     private readonly IIngestionSourceProvider _sources;
     private readonly ISqlRepository _sql;
     private readonly ISyncStateStore _syncState;
-    private readonly IIngestionDetectionStore _detectionStore;
     private readonly IIngestionDetectorLock _detectorLock;
     private readonly IngestionOptions _options;
     private readonly ILogger<IngestionDetectorRunner> _logger;
@@ -24,7 +23,6 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         IIngestionSourceProvider sources,
         ISqlRepository sql,
         ISyncStateStore syncState,
-        IIngestionDetectionStore detectionStore,
         IIngestionDetectorLock detectorLock,
         IOptions<IngestionOptions> options,
         ILogger<IngestionDetectorRunner> logger)
@@ -32,7 +30,6 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         _sources = sources;
         _sql = sql;
         _syncState = syncState;
-        _detectionStore = detectionStore;
         _detectorLock = detectorLock;
         _options = options.Value;
         _logger = logger;
@@ -73,17 +70,18 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         {
             if (mapping.ContentKind == IngestionContentKind.Url)
             {
-                await DetectDueUrlsAsync(mapping, _options.UrlMaxChecksPerCycle, cancellationToken).ConfigureAwait(false);
+                await DetectDueUrlsAsync(mapping, _options.UrlMaxChecksPerCycle, lease, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            await DetectBlobChangesAsync(mapping, cancellationToken).ConfigureAwait(false);
+            await DetectBlobChangesAsync(mapping, lease, cancellationToken).ConfigureAwait(false);
         }
     }
 
     private async Task<int> DetectDueUrlsAsync(
         IngestionSourceMapping mapping,
         int remainingChecks,
+        IIngestionDetectionStore detectionStore,
         CancellationToken cancellationToken)
     {
         if (remainingChecks <= 0)
@@ -137,13 +135,13 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
 
         if (dueItems.Count > 0)
         {
-            await _detectionStore.EnqueueBatchAsync(dueItems, cancellationToken).ConfigureAwait(false);
+            await detectionStore.EnqueueBatchAsync(dueItems, cancellationToken).ConfigureAwait(false);
         }
 
         return dueItems.Count;
     }
 
-    private async Task DetectBlobChangesAsync(IngestionSourceMapping mapping, CancellationToken cancellationToken)
+    private async Task DetectBlobChangesAsync(IngestionSourceMapping mapping, IIngestionDetectionStore detectionStore, CancellationToken cancellationToken)
     {
         var storedVersion = await _syncState.GetLastChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
         var minimumValidVersion = await _sql.GetMinimumValidChangeVersionAsync(mapping.TableName, cancellationToken).ConfigureAwait(false);
@@ -162,7 +160,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
                 storedVersion,
                 minimumValidVersion,
                 currentVersion);
-            await EnqueueSnapshotAsync(mapping, currentVersion, cancellationToken).ConfigureAwait(false);
+            await EnqueueSnapshotAsync(mapping, currentVersion, detectionStore, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -182,7 +180,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
             cancellationToken).ConfigureAwait(false);
         if (page.Count == 0)
         {
-            await _detectionStore.EnqueueBatchAndSetWatermarkAsync(
+            await detectionStore.EnqueueBatchAndSetWatermarkAsync(
                 Array.Empty<DetectedIngestionWorkItem>(),
                 mapping.TableName,
                 currentVersion,
@@ -215,7 +213,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
 
             if (nextPage.Count == 0)
             {
-                await _detectionStore.EnqueueBatchAndSetWatermarkAsync(
+                await detectionStore.EnqueueBatchAndSetWatermarkAsync(
                     batch,
                     mapping.TableName,
                     currentVersion,
@@ -223,7 +221,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
                 break;
             }
 
-            await _detectionStore.EnqueueBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+            await detectionStore.EnqueueBatchAsync(batch, cancellationToken).ConfigureAwait(false);
             page = nextPage;
         }
     }
@@ -231,6 +229,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
     private async Task EnqueueSnapshotAsync(
         IngestionSourceMapping mapping,
         long currentVersion,
+        IIngestionDetectionStore detectionStore,
         CancellationToken cancellationToken)
     {
         var snapshotTimer = Stopwatch.StartNew();
@@ -245,7 +244,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
 
         if (page.Count == 0)
         {
-            await _detectionStore.EnqueueBatchAndSetWatermarkAsync(
+            await detectionStore.EnqueueBatchAndSetWatermarkAsync(
                 Array.Empty<DetectedIngestionWorkItem>(),
                 mapping.TableName,
                 currentVersion,
@@ -271,7 +270,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
 
             if (nextPage.Count == 0)
             {
-                await _detectionStore.EnqueueBatchAndSetWatermarkAsync(
+                await detectionStore.EnqueueBatchAndSetWatermarkAsync(
                     batch,
                     mapping.TableName,
                     currentVersion,
@@ -279,7 +278,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
                 break;
             }
 
-            await _detectionStore.EnqueueBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+            await detectionStore.EnqueueBatchAsync(batch, cancellationToken).ConfigureAwait(false);
             rowsEnqueued += batch.Length;
             page = nextPage;
         }

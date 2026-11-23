@@ -28,7 +28,16 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
 
         var successor = await detectorLock.TryAcquireAsync();
         Assert.NotNull(successor);
-        await successor.DisposeAsync();
+        try
+        {
+            var stale = new[] { new DetectedIngestionWorkItem("disposed-test", "key", "1", IngestionWorkOperation.Upsert) };
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => first.EnqueueBatchAsync(stale));
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => first.EnqueueBatchAndSetWatermarkAsync(stale, "disposed-test", 1));
+        }
+        finally
+        {
+            await successor.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -48,6 +57,7 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
         var detectorLock = provider.GetRequiredService<IIngestionDetectorLock>();
         var first = await detectorLock.TryAcquireAsync();
         Assert.NotNull(first);
+        var mapping = $"fencing-{Guid.NewGuid():N}";
         var terminated = false;
         try
         {
@@ -78,6 +88,19 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
             await using (successor)
             {
                 Assert.Null(await detectorLock.TryAcquireAsync());
+                await successor.EnqueueBatchAndSetWatermarkAsync(
+                    [new DetectedIngestionWorkItem(mapping, "key", "new", IngestionWorkOperation.Delete)], mapping, 20);
+                var stale = new[] { new DetectedIngestionWorkItem(mapping, "key", "old", IngestionWorkOperation.Upsert) };
+                var batchError = await Record.ExceptionAsync(() => first.EnqueueBatchAsync(stale));
+                Assert.True(batchError is NpgsqlException or InvalidOperationException, $"Unexpected error: {batchError}");
+                var finalError = await Record.ExceptionAsync(() => first.EnqueueBatchAndSetWatermarkAsync(stale, mapping, 21));
+                Assert.True(finalError is NpgsqlException or InvalidOperationException, $"Unexpected error: {finalError}");
+                var factory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+                await using var db = await factory.CreateDbContextAsync();
+                var work = await db.IngestionWorkItems.SingleAsync(item => item.MappingId == mapping);
+                Assert.Equal("new", work.SourceVersion);
+                Assert.Equal(IngestionWorkOperation.Delete, work.Operation);
+                Assert.Equal(20, (await db.TableSyncStates.SingleAsync(item => item.TableName == mapping)).LastChangeVersion);
             }
         }
         finally
@@ -85,12 +108,16 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
             if (terminated)
             {
                 var error = await Record.ExceptionAsync(() => first.DisposeAsync().AsTask());
-                Assert.IsAssignableFrom<NpgsqlException>(error);
+                Assert.True(error is NpgsqlException or InvalidOperationException, $"Unexpected error: {error}");
             }
             else
             {
                 await first.DisposeAsync();
             }
+            var factory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+            await using var db = await factory.CreateDbContextAsync();
+            await db.IngestionWorkItems.Where(item => item.MappingId == mapping).ExecuteDeleteAsync();
+            await db.TableSyncStates.Where(item => item.TableName == mapping).ExecuteDeleteAsync();
         }
     }
 
@@ -98,7 +125,8 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
     public async Task DetectionBatch_RollsBackQueueChangesWhenWatermarkWriteFails()
     {
         await using var provider = await CreateProviderAsync();
-        var detector = provider.GetRequiredService<IIngestionDetectionStore>();
+        await using var detector = await provider.GetRequiredService<IIngestionDetectorLock>().TryAcquireAsync();
+        Assert.NotNull(detector);
         var sync = provider.GetRequiredService<ISyncStateStore>();
         var queue = provider.GetRequiredService<IIngestionQueue>();
         var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();

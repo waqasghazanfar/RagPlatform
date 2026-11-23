@@ -45,7 +45,6 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton<ISyncStateStore, EfSyncStateStore>();
         services.AddSingleton<IIngestionQueue, EfIngestionQueue>();
-        services.AddSingleton<IIngestionDetectionStore, EfIngestionDetectionStore>();
         services.AddSingleton<IIngestionDetectorLock, EfIngestionDetectorLock>();
         services.AddSingleton<IDocumentIngestionStatusStore, EfDocumentIngestionStatusStore>();
         services.AddSingleton<IStateDatabaseInitializer, EfStateDatabaseInitializer>();

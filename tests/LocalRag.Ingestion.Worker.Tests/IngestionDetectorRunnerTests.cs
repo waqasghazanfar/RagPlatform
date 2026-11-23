@@ -131,8 +131,7 @@ public sealed class IngestionDetectorRunnerTests
             new FakeSourceProvider(mapping),
             sql,
             syncState,
-            detectionStore,
-            new FakeDetectorLock(lockAcquired),
+            new FakeDetectorLock(lockAcquired, detectionStore),
             Options.Create(options),
             NullLogger<IngestionDetectorRunner>.Instance);
 
@@ -150,19 +149,16 @@ public sealed class IngestionDetectorRunnerTests
             }]);
     }
 
-    private sealed class FakeDetectorLock(bool acquired) : IIngestionDetectorLock
+    private sealed class FakeDetectorLock(bool acquired, FakeDetectionStore store) : IIngestionDetectorLock
     {
-        public Task<IAsyncDisposable?> TryAcquireAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IAsyncDisposable?>(acquired ? new Lease() : null);
-
-        private sealed class Lease : IAsyncDisposable
-        {
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
+        public Task<IIngestionDetectionStore?> TryAcquireAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IIngestionDetectionStore?>(acquired ? store : null);
     }
 
     private sealed class FakeDetectionStore : IIngestionDetectionStore
     {
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
         public List<IReadOnlyList<DetectedIngestionWorkItem>> Batches { get; } = [];
         public IReadOnlyList<DetectedIngestionWorkItem> FinalBatch { get; private set; } = [];
         public string? WatermarkTable { get; private set; }
