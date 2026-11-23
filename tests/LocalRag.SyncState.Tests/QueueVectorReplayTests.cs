@@ -97,6 +97,100 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
         }
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task ExpiredProcessor_CanOverwriteSuccessorVectorsDespiteRejectedQueueCompletion()
+    {
+        await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
+            .WithPortBinding(6334, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6334))
+            .Build();
+        await qdrant.StartAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var factory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        var vectors = new QdrantVectorStore(Options.Create(new VectorStoreOptions
+        {
+            Host = qdrant.Hostname,
+            Port = qdrant.GetMappedPublicPort(6334),
+            CollectionName = $"stale_{Guid.NewGuid():N}",
+            VectorSize = 4,
+        }), NullLogger<QdrantVectorStore>.Instance);
+        await vectors.EnsureCollectionAsync();
+        var table = $"Documents-{Guid.NewGuid():N}";
+        const string key = "row-1";
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = table,
+            KeyColumn = "Id",
+            SourceColumn = "Content",
+            ContentKind = IngestionContentKind.WordBlob,
+            CitationLabelTemplate = "Document #{KeyValue}",
+        };
+        var options = Options.Create(new IngestionOptions { QueueClaimBatchSize = 1 });
+        var blockedEmbedder = new BlockingEmbedder();
+        BlobIngestionPipeline CreatePipeline(string content, ITextEmbedder embedder) => new(
+            new SingleBlobRepository(key, MakeDocument(content)),
+            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            new ChunkEmbedder(new TextChunker(10, 0), embedder, vectors),
+            provider.GetRequiredService<ISyncStateStore>(),
+            provider.GetRequiredService<IDocumentIngestionStatusStore>(),
+            options,
+            NullLogger<BlobIngestionPipeline>.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Task<IngestionProcessingResult>? staleWork = null;
+        try
+        {
+            await queue.EnqueueAsync(table, key, "1", IngestionWorkOperation.Upsert, timeout.Token);
+            var first = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
+            staleWork = CreatePipeline("old content", blockedEmbedder).ProcessQueuedAsync(mapping, first, timeout.Token);
+            await blockedEmbedder.Started.Task.WaitAsync(timeout.Token);
+
+            await queue.EnqueueAsync(table, key, "2", IngestionWorkOperation.Upsert, timeout.Token);
+            await db.IngestionWorkItems.Where(item => item.Id == first.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ClaimedUntilUtc, DateTimeOffset.UtcNow.AddSeconds(-1)), timeout.Token);
+            var reclaimed = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
+            Assert.Equal(first.Id, reclaimed.Id);
+            Assert.NotEqual(first.ClaimToken, reclaimed.ClaimToken);
+            Assert.True((await CreatePipeline("old content", new FixedEmbedder()).ProcessQueuedAsync(mapping, reclaimed, timeout.Token)).Succeeded);
+            Assert.True(await queue.CompleteAsync(reclaimed.Id, reclaimed.ClaimToken!.Value, timeout.Token));
+            var newer = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
+            Assert.Equal("2", newer.SourceVersion);
+            Assert.True((await CreatePipeline("new content", new FixedEmbedder()).ProcessQueuedAsync(mapping, newer, timeout.Token)).Succeeded);
+            Assert.True(await queue.CompleteAsync(newer.Id, newer.ClaimToken!.Value, timeout.Token));
+            var current = Assert.Single(await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key }, timeout.Token));
+            Assert.Equal("2", current.Chunk.SourceVersion);
+            Assert.Equal("new content", current.Chunk.Text);
+
+            blockedEmbedder.Release.TrySetResult();
+            Assert.True((await staleWork.WaitAsync(timeout.Token)).Succeeded);
+            Assert.False(await queue.CompleteAsync(first.Id, first.ClaimToken!.Value, timeout.Token));
+            var overwritten = Assert.Single(await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key }, timeout.Token));
+            Assert.Equal("1", overwritten.Chunk.SourceVersion);
+            Assert.Equal("old content", overwritten.Chunk.Text);
+            var status = await db.DocumentIngestionStatuses.AsNoTracking().SingleAsync(item => item.TableName == table && item.DocumentKey == key, timeout.Token);
+            Assert.Equal("1", status.SourceVersion);
+            var completed = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == table).OrderBy(item => item.Id).ToListAsync(timeout.Token);
+            Assert.Equal(new[] { IngestionWorkItemStatus.Completed, IngestionWorkItemStatus.Completed }, completed.Select(item => item.Status));
+        }
+        finally
+        {
+            blockedEmbedder.Release.TrySetResult();
+            timeout.Cancel();
+            if (staleWork is not null)
+            {
+                await Record.ExceptionAsync(() => staleWork);
+            }
+            await db.IngestionWorkItems.Where(item => item.MappingId == table).ExecuteDeleteAsync();
+            await db.DocumentIngestionStatuses.Where(item => item.TableName == table).ExecuteDeleteAsync();
+        }
+    }
+
     private static byte[] MakeDocument(string text)
     {
         using var stream = new MemoryStream();
@@ -113,6 +207,19 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
     {
         public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 1f, 0f, 0f, 0f }).ToArray());
+    }
+
+    private sealed class BlockingEmbedder : ITextEmbedder
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default)
+        {
+            Started.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return texts.Select(_ => new[] { 1f, 0f, 0f, 0f }).ToArray();
+        }
     }
 
     private sealed class SingleSourceProvider(IngestionSourceMapping mapping) : IIngestionSourceProvider
