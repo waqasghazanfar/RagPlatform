@@ -27,6 +27,10 @@ public interface IIngestionQueue
     Task<IngestionQueueMetrics> GetMetricsAsync(
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<IngestionWorkItem>> GetDeadLettersAsync(
+        int maxCount = 100,
+        CancellationToken cancellationToken = default);
+
     Task<bool> DeadLetterAsync(
         long id,
         Guid claimToken,

@@ -151,6 +151,50 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
     }
 
     [Fact]
+    public async Task GetDeadLettersAsync_OrdersAndLimitsDeadLettersWithoutReturningPendingItems()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        var updated = DateTimeOffset.UtcNow.AddDays(1);
+        var items = new[]
+        {
+            new IngestionWorkItem { MappingId = "list-test", SourceKey = "old", SourceVersion = "1", Status = IngestionWorkItemStatus.DeadLettered, CreatedUtc = updated, UpdatedUtc = updated.AddMinutes(-1), NotBeforeUtc = updated },
+            new IngestionWorkItem { MappingId = "list-test", SourceKey = "first", SourceVersion = "2", Status = IngestionWorkItemStatus.DeadLettered, CreatedUtc = updated, UpdatedUtc = updated, NotBeforeUtc = updated, LastError = "first failure" },
+            new IngestionWorkItem { MappingId = "list-test", SourceKey = "second", SourceVersion = "3", Status = IngestionWorkItemStatus.DeadLettered, CreatedUtc = updated, UpdatedUtc = updated, NotBeforeUtc = updated, LastError = "second failure" },
+            new IngestionWorkItem { MappingId = "list-test", SourceKey = "pending", SourceVersion = "4", Status = IngestionWorkItemStatus.Pending, CreatedUtc = updated, UpdatedUtc = updated.AddMinutes(1), NotBeforeUtc = updated },
+        };
+        db.IngestionWorkItems.AddRange(items);
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var limited = await queue.GetDeadLettersAsync(2);
+            var result = await queue.GetDeadLettersAsync(3);
+
+            Assert.Equal(new[] { items[2].Id, items[1].Id }, limited.Select(item => item.Id));
+            Assert.Equal(new[] { items[2].Id, items[1].Id, items[0].Id }, result.Select(item => item.Id));
+            Assert.Equal(new[] { "second failure", "first failure", null }, result.Select(item => item.LastError));
+            Assert.All(result, item => Assert.Equal(IngestionWorkItemStatus.DeadLettered, item.Status));
+        }
+        finally
+        {
+            await db.IngestionWorkItems.Where(item => item.MappingId == "list-test").ExecuteDeleteAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public async Task GetDeadLettersAsync_RejectsInvalidLimits(int limit)
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => queue.GetDeadLettersAsync(limit));
+    }
+
+    [Fact]
     public async Task DeadLetterAsync_RecordsPermanentFailureWithoutAnotherRetry()
     {
         await using var provider = await CreateProviderAsync();

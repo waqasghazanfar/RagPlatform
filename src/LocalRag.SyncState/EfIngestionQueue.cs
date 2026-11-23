@@ -173,6 +173,26 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
         };
     }
 
+    public async Task<IReadOnlyList<IngestionWorkItem>> GetDeadLettersAsync(
+        int maxCount = 100,
+        CancellationToken cancellationToken = default)
+    {
+        if (maxCount is < 1 or > MaximumClaimCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCount), $"Result count must be between 1 and {MaximumClaimCount}.");
+        }
+
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.IngestionWorkItems
+            .AsNoTracking()
+            .Where(item => item.Status == IngestionWorkItemStatus.DeadLettered)
+            .OrderByDescending(item => item.UpdatedUtc)
+            .ThenByDescending(item => item.Id)
+            .Take(maxCount)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<bool> DeadLetterAsync(
         long id,
         Guid claimToken,
