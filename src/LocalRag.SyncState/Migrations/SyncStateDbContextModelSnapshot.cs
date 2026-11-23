@@ -211,6 +211,8 @@ namespace LocalRag.SyncState.Migrations
 
                     b.HasIndex("Status", "NotBeforeUtc", "Id");
 
+                    b.HasIndex("Status", "UpdatedUtc", "Id");
+
                     b.ToTable("IngestionWorkItems");
                 });
 

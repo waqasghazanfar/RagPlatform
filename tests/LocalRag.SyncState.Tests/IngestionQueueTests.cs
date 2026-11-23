@@ -1,5 +1,7 @@
 using LocalRag.SyncState;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -181,6 +183,56 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
         finally
         {
             await db.IngestionWorkItems.Where(item => item.MappingId == "list-test").ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DeadLetterIndexMigration_UpgradesWithoutLosingItemsAndSupportsOrdering()
+    {
+        await using var provider = await CreateProviderAsync();
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        var migrator = db.GetService<IMigrator>();
+        var mapping = $"index-test-{Guid.NewGuid():N}";
+        await migrator.MigrateAsync("20261120222522_AddIngestionWorkQueue");
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.IngestionWorkItems.Add(new IngestionWorkItem
+            {
+                MappingId = mapping,
+                SourceKey = "source",
+                SourceVersion = "1",
+                Status = IngestionWorkItemStatus.DeadLettered,
+                CreatedUtc = now,
+                UpdatedUtc = now,
+                NotBeforeUtc = now,
+            });
+            await db.SaveChangesAsync();
+            await migrator.MigrateAsync();
+            Assert.True(await db.IngestionWorkItems.AsNoTracking().AnyAsync(item => item.MappingId == mapping));
+            Assert.False(db.Database.HasPendingModelChanges());
+
+            await db.Database.OpenConnectionAsync();
+            await using var command = db.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "SET enable_seqscan = off";
+            await command.ExecuteNonQueryAsync();
+            command.CommandText = "EXPLAIN SELECT \"Id\" FROM \"IngestionWorkItems\" WHERE \"Status\" = 'DeadLettered' ORDER BY \"UpdatedUtc\" DESC, \"Id\" DESC LIMIT 100";
+            var plan = new List<string>();
+            await using (var reader = await command.ExecuteReaderAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    plan.Add(reader.GetString(0));
+                }
+            }
+            Assert.Contains(plan, line => line.Contains("IX_IngestionWorkItems_Status_UpdatedUtc_Id", StringComparison.Ordinal));
+            Assert.DoesNotContain(plan, line => line.Contains("Sort", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await migrator.MigrateAsync();
+            await db.IngestionWorkItems.Where(item => item.MappingId == mapping).ExecuteDeleteAsync();
         }
     }
 

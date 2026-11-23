@@ -70,6 +70,7 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
                 .IsUnique()
                 .HasFilter("\"Status\" = 'Pending'");
             entity.HasIndex(e => new { e.Status, e.NotBeforeUtc, e.Id });
+            entity.HasIndex(e => new { e.Status, e.UpdatedUtc, e.Id });
             entity.HasIndex(e => e.ClaimedUntilUtc);
         });
 
