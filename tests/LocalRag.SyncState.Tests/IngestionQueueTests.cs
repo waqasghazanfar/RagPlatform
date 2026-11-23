@@ -3,12 +3,79 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace LocalRag.SyncState.Tests;
 
 public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
 {
+    [Fact]
+    public async Task DetectorLock_AllowsOnlyOneHolderAndTransfersAfterRelease()
+    {
+        await using var provider = await CreateProviderAsync();
+        var detectorLock = provider.GetRequiredService<IIngestionDetectorLock>();
+        var first = await detectorLock.TryAcquireAsync();
+        Assert.NotNull(first);
+        try
+        {
+            Assert.Null(await detectorLock.TryAcquireAsync());
+        }
+        finally
+        {
+            await first.DisposeAsync();
+        }
+
+        var successor = await detectorLock.TryAcquireAsync();
+        Assert.NotNull(successor);
+        await successor.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task DetectionBatch_RollsBackQueueChangesWhenWatermarkWriteFails()
+    {
+        await using var provider = await CreateProviderAsync();
+        var detector = provider.GetRequiredService<IIngestionDetectionStore>();
+        var sync = provider.GetRequiredService<ISyncStateStore>();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        var mapping = $"atomic-{Guid.NewGuid():N}";
+        await sync.SetLastChangeVersionAsync(mapping, 10);
+        await queue.EnqueueAsync(mapping, "existing", "old", IngestionWorkOperation.Upsert);
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"TableSyncStates\" ADD CONSTRAINT \"test_reject_watermark\" CHECK (\"LastChangeVersion\" <> 999999) NOT VALID");
+        try
+        {
+            var batch = new[]
+            {
+                new DetectedIngestionWorkItem(mapping, "existing", "new", IngestionWorkOperation.Delete),
+                new DetectedIngestionWorkItem(mapping, "new", "new", IngestionWorkOperation.Upsert),
+            };
+            var exception = await Assert.ThrowsAsync<PostgresException>(() => detector.EnqueueBatchAndSetWatermarkAsync(batch, mapping, 999999));
+            Assert.Equal(PostgresErrorCodes.CheckViolation, exception.SqlState);
+            Assert.Equal(10, await sync.GetLastChangeVersionAsync(mapping));
+            var rolledBack = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == mapping).ToListAsync();
+            var original = Assert.Single(rolledBack);
+            Assert.Equal("old", original.SourceVersion);
+            Assert.Equal(IngestionWorkOperation.Upsert, original.Operation);
+
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"TableSyncStates\" DROP CONSTRAINT \"test_reject_watermark\"");
+            await detector.EnqueueBatchAndSetWatermarkAsync(batch, mapping, 20);
+            await detector.EnqueueBatchAndSetWatermarkAsync([], mapping, 15);
+            Assert.Equal(20, await sync.GetLastChangeVersionAsync(mapping));
+            var committed = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == mapping).OrderBy(item => item.SourceKey).ToListAsync();
+            Assert.Equal(new[] { "existing", "new" }, committed.Select(item => item.SourceKey));
+            Assert.Equal("new", committed[0].SourceVersion);
+            Assert.Equal(IngestionWorkOperation.Delete, committed[0].Operation);
+        }
+        finally
+        {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"TableSyncStates\" DROP CONSTRAINT IF EXISTS \"test_reject_watermark\"");
+            await db.IngestionWorkItems.Where(item => item.MappingId == mapping).ExecuteDeleteAsync();
+            await db.TableSyncStates.Where(item => item.TableName == mapping).ExecuteDeleteAsync();
+        }
+    }
+
     [Fact]
     public async Task EnqueueAsync_CoalescesPendingWorkAndClaimsOnlyOnce()
     {
