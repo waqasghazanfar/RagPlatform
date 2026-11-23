@@ -122,6 +122,121 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
     }
 
     [Fact]
+    public async Task DetectionBatch_SessionTerminationBeforeCommitRollsBackAndCanBeReplayed()
+    {
+        var applicationName = $"detector-interrupt-{Guid.NewGuid():N}";
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            ApplicationName = applicationName,
+            Pooling = false,
+        }.ConnectionString;
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(connectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var detectorLock = provider.GetRequiredService<IIngestionDetectorLock>();
+        var sync = provider.GetRequiredService<ISyncStateStore>();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var factory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await factory.CreateDbContextAsync();
+        var mapping = $"interrupt-{Guid.NewGuid():N}";
+        await sync.SetLastChangeVersionAsync(mapping, 10);
+        await queue.EnqueueAsync(mapping, "existing", "old", IngestionWorkOperation.Upsert);
+        var first = await detectorLock.TryAcquireAsync();
+        Assert.NotNull(first);
+        await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
+        await blocker.OpenAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Task? write = null;
+        var terminated = false;
+        var blockerReleased = false;
+        try
+        {
+            await using var rowLock = new NpgsqlCommand("SELECT 1 FROM \"TableSyncStates\" WHERE \"TableName\" = @table FOR UPDATE", blocker, transaction);
+            rowLock.Parameters.AddWithValue("table", mapping);
+            Assert.Equal(1, await rowLock.ExecuteScalarAsync(timeout.Token));
+            var batch = new[]
+            {
+                new DetectedIngestionWorkItem(mapping, "existing", "new", IngestionWorkOperation.Delete),
+                new DetectedIngestionWorkItem(mapping, "new", "new", IngestionWorkOperation.Upsert),
+            };
+            write = first.EnqueueBatchAndSetWatermarkAsync(batch, mapping, 20, timeout.Token);
+
+            await using var observer = new NpgsqlConnection(fixture.ConnectionString);
+            await observer.OpenAsync(timeout.Token);
+            await using var command = observer.CreateCommand();
+            command.CommandText = """
+                SELECT pid FROM pg_stat_activity
+                WHERE application_name = @applicationName AND wait_event_type = 'Lock'
+                  AND @blockerPid = ANY(pg_blocking_pids(pid))
+                  AND query LIKE '%INSERT INTO "TableSyncStates"%'
+                """;
+            command.Parameters.AddWithValue("applicationName", applicationName);
+            command.Parameters.AddWithValue("blockerPid", blocker.ProcessID);
+            object? result;
+            while ((result = await command.ExecuteScalarAsync(timeout.Token)) is null)
+            {
+                if (write.IsCompleted)
+                {
+                    await write;
+                    throw new InvalidOperationException("Detector write completed before the watermark was blocked.");
+                }
+                await Task.Delay(25, timeout.Token);
+            }
+
+            var pid = Assert.IsType<int>(result);
+            command.Parameters.Clear();
+            command.CommandText = "SELECT pg_terminate_backend(@pid, 5000)";
+            command.Parameters.AddWithValue("pid", pid);
+            terminated = Assert.IsType<bool>(await command.ExecuteScalarAsync(timeout.Token));
+            Assert.True(terminated);
+            var error = await Record.ExceptionAsync(() => write);
+            Assert.IsAssignableFrom<NpgsqlException>(error);
+            await transaction.RollbackAsync(timeout.Token);
+            blockerReleased = true;
+
+            Assert.Equal(10, await sync.GetLastChangeVersionAsync(mapping));
+            var rolledBack = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == mapping).ToListAsync();
+            var original = Assert.Single(rolledBack);
+            Assert.Equal("old", original.SourceVersion);
+            Assert.Equal(IngestionWorkOperation.Upsert, original.Operation);
+
+            await using var successor = await detectorLock.TryAcquireAsync(timeout.Token);
+            Assert.NotNull(successor);
+            await successor.EnqueueBatchAndSetWatermarkAsync(batch, mapping, 20, timeout.Token);
+            Assert.Equal(20, await sync.GetLastChangeVersionAsync(mapping));
+            var committed = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == mapping).OrderBy(item => item.SourceKey).ToListAsync();
+            Assert.Equal(new[] { "existing", "new" }, committed.Select(item => item.SourceKey));
+            Assert.Equal("new", committed[0].SourceVersion);
+            Assert.Equal(IngestionWorkOperation.Delete, committed[0].Operation);
+            Assert.Equal("new", committed[1].SourceVersion);
+            Assert.Equal(IngestionWorkOperation.Upsert, committed[1].Operation);
+            Assert.All(committed, item => Assert.Equal(IngestionWorkItemStatus.Pending, item.Status));
+        }
+        finally
+        {
+            timeout.Cancel();
+            if (!blockerReleased)
+            {
+                await transaction.RollbackAsync();
+            }
+            if (write is not null)
+            {
+                await Record.ExceptionAsync(() => write);
+            }
+            var disposeError = await Record.ExceptionAsync(() => first.DisposeAsync().AsTask());
+            if (!terminated && disposeError is not null)
+            {
+                throw new InvalidOperationException("Failed to release the detector lease.", disposeError);
+            }
+            await db.IngestionWorkItems.Where(item => item.MappingId == mapping).ExecuteDeleteAsync();
+            await db.TableSyncStates.Where(item => item.TableName == mapping).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task DetectionBatch_RollsBackQueueChangesWhenWatermarkWriteFails()
     {
         await using var provider = await CreateProviderAsync();
