@@ -25,6 +25,53 @@ public sealed class IngestionQueueProcessorTests
     }
 
     [Fact]
+    public async Task RunOnceAsync_SkipsClaimThatExpiresWhileWaitingForSourceLock()
+    {
+        var queue = new FakeQueue([CreateItem(Guid.NewGuid())]);
+        var workProcessor = new FakeWorkProcessor(IngestionProcessingResult.Success);
+        var processorLock = new FakeProcessorLock(() => queue.ClaimIsCurrent = false);
+        var processor = new IngestionQueueProcessor(
+            new FakeSourceProvider(),
+            queue,
+            processorLock,
+            workProcessor,
+            Options.Create(new IngestionOptions { RetryInitialDelay = TimeSpan.Zero }),
+            NullLogger<IngestionQueueProcessor>.Instance);
+
+        await processor.RunOnceAsync();
+
+        Assert.Empty(workProcessor.Processed);
+        Assert.Empty(queue.Completed);
+        Assert.Empty(queue.Retried);
+        Assert.Empty(queue.DeadLettered);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_StopsWaitingForSourceLockWhenClaimLeaseElapses()
+    {
+        var queue = new FakeQueue([CreateItem(Guid.NewGuid())]);
+        var workProcessor = new FakeWorkProcessor(IngestionProcessingResult.Success);
+        var processor = new IngestionQueueProcessor(
+            new FakeSourceProvider(),
+            queue,
+            new BlockingProcessorLock(),
+            workProcessor,
+            Options.Create(new IngestionOptions
+            {
+                QueueClaimDuration = TimeSpan.FromMilliseconds(20),
+                RetryInitialDelay = TimeSpan.Zero,
+            }),
+            NullLogger<IngestionQueueProcessor>.Instance);
+
+        await processor.RunOnceAsync();
+
+        Assert.Empty(workProcessor.Processed);
+        Assert.Empty(queue.Completed);
+        Assert.Empty(queue.Retried);
+        Assert.Empty(queue.DeadLettered);
+    }
+
+    [Fact]
     public async Task RunOnceAsync_RetriesTransientFailureWithBoundedBackoffAndAttemptLimit()
     {
         var token = Guid.NewGuid();
@@ -72,6 +119,7 @@ public sealed class IngestionQueueProcessorTests
         IngestionOptions? options = null) => new(
         new FakeSourceProvider(),
         queue,
+        new FakeProcessorLock(),
         workProcessor,
         Options.Create(options ?? new IngestionOptions { RetryInitialDelay = TimeSpan.Zero }),
         NullLogger<IngestionQueueProcessor>.Instance);
@@ -90,6 +138,35 @@ public sealed class IngestionQueueProcessorTests
         CreatedUtc = DateTimeOffset.UtcNow,
         UpdatedUtc = DateTimeOffset.UtcNow,
     };
+
+    private sealed class FakeProcessorLock(Action? onAcquired = null) : IIngestionProcessorLock
+    {
+        public Task<IAsyncDisposable> AcquireAsync(
+            string mappingId,
+            string sourceKey,
+            CancellationToken cancellationToken = default)
+        {
+            onAcquired?.Invoke();
+            return Task.FromResult<IAsyncDisposable>(new AsyncDisposable());
+        }
+
+        private sealed class AsyncDisposable : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class BlockingProcessorLock : IIngestionProcessorLock
+    {
+        public async Task<IAsyncDisposable> AcquireAsync(
+            string mappingId,
+            string sourceKey,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The lock wait was expected to be cancelled.");
+        }
+    }
 
     private sealed class FakeSourceProvider : IIngestionSourceProvider
     {
@@ -121,6 +198,8 @@ public sealed class IngestionQueueProcessorTests
 
     private sealed class FakeQueue(IReadOnlyList<IngestionWorkItem> claims) : IIngestionQueue
     {
+        public bool ClaimIsCurrent { get; set; } = true;
+
         public List<(long Id, Guid Token)> Completed { get; } = [];
         public List<(long Id, Guid Token, string Error)> DeadLettered { get; } = [];
         public List<(long Id, Guid Token, string Error, DateTimeOffset NotBeforeUtc, int MaximumAttempts)> Retried { get; } = [];
@@ -129,6 +208,9 @@ public sealed class IngestionQueueProcessorTests
             int maxCount,
             TimeSpan claimDuration,
             CancellationToken cancellationToken = default) => Task.FromResult(claims);
+
+        public Task<bool> IsClaimCurrentAsync(long id, Guid claimToken, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ClaimIsCurrent);
 
         public Task<bool> CompleteAsync(long id, Guid claimToken, CancellationToken cancellationToken = default)
         {

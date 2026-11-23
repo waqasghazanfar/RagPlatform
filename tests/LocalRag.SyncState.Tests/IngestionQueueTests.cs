@@ -330,10 +330,13 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
             "version-1",
             IngestionWorkOperation.Upsert);
         var original = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMilliseconds(20)));
+        Assert.True(await queue.IsClaimCurrentAsync(original.Id, original.ClaimToken!.Value));
         await Task.Delay(TimeSpan.FromMilliseconds(50));
 
+        Assert.False(await queue.IsClaimCurrentAsync(original.Id, original.ClaimToken.Value));
         var reclaimed = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
 
+        Assert.True(await queue.IsClaimCurrentAsync(reclaimed.Id, reclaimed.ClaimToken!.Value));
         Assert.NotEqual(original.ClaimToken, reclaimed.ClaimToken);
         Assert.False(await queue.CompleteAsync(original.Id, original.ClaimToken!.Value));
         Assert.True(await queue.CompleteAsync(reclaimed.Id, reclaimed.ClaimToken!.Value));

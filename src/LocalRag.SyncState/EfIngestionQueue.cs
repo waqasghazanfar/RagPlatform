@@ -94,6 +94,23 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
             .ConfigureAwait(false);
     }
 
+    public async Task<bool> IsClaimCurrentAsync(
+        long id,
+        Guid claimToken,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.IngestionWorkItems
+            .AsNoTracking()
+            .AnyAsync(item => item.Id == id &&
+                              item.Status == IngestionWorkItemStatus.Claimed &&
+                              item.ClaimToken == claimToken &&
+                              item.ClaimedUntilUtc > now,
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<bool> CompleteAsync(
         long id,
         Guid claimToken,

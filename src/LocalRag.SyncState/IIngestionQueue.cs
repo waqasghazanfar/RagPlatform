@@ -14,6 +14,8 @@ public interface IIngestionQueue
         TimeSpan claimDuration,
         CancellationToken cancellationToken = default);
 
+    Task<bool> IsClaimCurrentAsync(long id, Guid claimToken, CancellationToken cancellationToken = default);
+
     Task<bool> CompleteAsync(long id, Guid claimToken, CancellationToken cancellationToken = default);
 
     Task<bool> RetryAsync(

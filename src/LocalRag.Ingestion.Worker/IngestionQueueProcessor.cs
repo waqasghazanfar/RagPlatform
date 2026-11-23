@@ -10,6 +10,7 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
     private static readonly TimeSpan MaximumRetryDelay = TimeSpan.FromMinutes(15);
     private readonly IIngestionSourceProvider _sources;
     private readonly IIngestionQueue _queue;
+    private readonly IIngestionProcessorLock _processorLock;
     private readonly IIngestionWorkItemProcessor _workItemProcessor;
     private readonly IngestionOptions _options;
     private readonly ILogger<IngestionQueueProcessor> _logger;
@@ -17,12 +18,14 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
     public IngestionQueueProcessor(
         IIngestionSourceProvider sources,
         IIngestionQueue queue,
+        IIngestionProcessorLock processorLock,
         IIngestionWorkItemProcessor workItemProcessor,
         IOptions<IngestionOptions> options,
         ILogger<IngestionQueueProcessor> logger)
     {
         _sources = sources;
         _queue = queue;
+        _processorLock = processorLock;
         _workItemProcessor = workItemProcessor;
         _options = options.Value;
         _logger = logger;
@@ -80,6 +83,35 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
         {
             await DeadLetterAsync(item, claimToken, $"No source mapping named '{item.MappingId}' is currently configured.", cancellationToken)
                 .ConfigureAwait(false);
+            return;
+        }
+
+        IAsyncDisposable processorLock;
+        using (var lockWait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            lockWait.CancelAfter(_options.QueueClaimDuration);
+            try
+            {
+                processorLock = await _processorLock.AcquireAsync(
+                    item.MappingId,
+                    item.SourceKey,
+                    lockWait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "Work item {WorkItemId} did not acquire its source lock before the claim lease elapsed.",
+                    item.Id);
+                return;
+            }
+        }
+
+        await using var heldProcessorLock = processorLock;
+        if (!await _queue.IsClaimCurrentAsync(item.Id, claimToken, cancellationToken).ConfigureAwait(false))
+        {
+            _logger.LogWarning(
+                "Skipping work item {WorkItemId} because its claim expired while waiting for the source lock.",
+                item.Id);
             return;
         }
 

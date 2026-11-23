@@ -62,7 +62,12 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             provider.GetRequiredService<IDocumentIngestionStatusStore>(),
             options,
             NullLogger<BlobIngestionPipeline>.Instance);
-        var processor = new IngestionQueueProcessor(new SingleSourceProvider(mapping), queue, pipeline, options,
+        var processor = new IngestionQueueProcessor(
+            new SingleSourceProvider(mapping),
+            queue,
+            provider.GetRequiredService<IIngestionProcessorLock>(),
+            pipeline,
+            options,
             NullLogger<IngestionQueueProcessor>.Instance);
         try
         {
@@ -99,7 +104,7 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task ExpiredProcessor_CanOverwriteSuccessorVectorsDespiteRejectedQueueCompletion()
+    public async Task ExpiredProcessorLock_SerializesStaleAndSuccessorVectorWrites()
     {
         await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
             .WithPortBinding(6334, true)
@@ -143,48 +148,57 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             options,
             NullLogger<BlobIngestionPipeline>.Instance);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        Task<IngestionProcessingResult>? staleWork = null;
+        Task? staleRun = null;
+        Task? successorRun = null;
         try
         {
+            var workProcessor = new VersionedBlobProcessor(
+                CreatePipeline("old content", blockedEmbedder),
+                CreatePipeline("new content", new FixedEmbedder()));
+            var processorLock = new SignalingProcessorLock(provider.GetRequiredService<IIngestionProcessorLock>());
+            var queueProcessor = new IngestionQueueProcessor(
+                new SingleSourceProvider(mapping),
+                queue,
+                processorLock,
+                workProcessor,
+                options,
+                NullLogger<IngestionQueueProcessor>.Instance);
+
             await queue.EnqueueAsync(table, key, "1", IngestionWorkOperation.Upsert, timeout.Token);
-            var first = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
-            staleWork = CreatePipeline("old content", blockedEmbedder).ProcessQueuedAsync(mapping, first, timeout.Token);
+            staleRun = queueProcessor.RunOnceAsync(timeout.Token);
             await blockedEmbedder.Started.Task.WaitAsync(timeout.Token);
 
             await queue.EnqueueAsync(table, key, "2", IngestionWorkOperation.Upsert, timeout.Token);
-            await db.IngestionWorkItems.Where(item => item.Id == first.Id)
+            await db.IngestionWorkItems.Where(item => item.MappingId == table && item.SourceVersion == "1")
                 .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.ClaimedUntilUtc, DateTimeOffset.UtcNow.AddSeconds(-1)), timeout.Token);
-            var reclaimed = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
-            Assert.Equal(first.Id, reclaimed.Id);
-            Assert.NotEqual(first.ClaimToken, reclaimed.ClaimToken);
-            Assert.True((await CreatePipeline("old content", new FixedEmbedder()).ProcessQueuedAsync(mapping, reclaimed, timeout.Token)).Succeeded);
-            Assert.True(await queue.CompleteAsync(reclaimed.Id, reclaimed.ClaimToken!.Value, timeout.Token));
-            var newer = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1), timeout.Token));
-            Assert.Equal("2", newer.SourceVersion);
-            Assert.True((await CreatePipeline("new content", new FixedEmbedder()).ProcessQueuedAsync(mapping, newer, timeout.Token)).Succeeded);
-            Assert.True(await queue.CompleteAsync(newer.Id, newer.ClaimToken!.Value, timeout.Token));
+            successorRun = queueProcessor.RunOnceAsync(timeout.Token);
+            await processorLock.SecondAcquireStarted.Task.WaitAsync(timeout.Token);
+            Assert.False(successorRun.IsCompleted);
+
+            blockedEmbedder.Release.TrySetResult();
+            await staleRun.WaitAsync(timeout.Token);
+            await successorRun.WaitAsync(timeout.Token);
+            await queueProcessor.RunOnceAsync(timeout.Token);
+
             var current = Assert.Single(await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key }, timeout.Token));
             Assert.Equal("2", current.Chunk.SourceVersion);
             Assert.Equal("new content", current.Chunk.Text);
-
-            blockedEmbedder.Release.TrySetResult();
-            Assert.True((await staleWork.WaitAsync(timeout.Token)).Succeeded);
-            Assert.False(await queue.CompleteAsync(first.Id, first.ClaimToken!.Value, timeout.Token));
-            var overwritten = Assert.Single(await vectors.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { SourceKey = key }, timeout.Token));
-            Assert.Equal("1", overwritten.Chunk.SourceVersion);
-            Assert.Equal("old content", overwritten.Chunk.Text);
             var status = await db.DocumentIngestionStatuses.AsNoTracking().SingleAsync(item => item.TableName == table && item.DocumentKey == key, timeout.Token);
-            Assert.Equal("1", status.SourceVersion);
+            Assert.Equal("2", status.SourceVersion);
             var completed = await db.IngestionWorkItems.AsNoTracking().Where(item => item.MappingId == table).OrderBy(item => item.Id).ToListAsync(timeout.Token);
             Assert.Equal(new[] { IngestionWorkItemStatus.Completed, IngestionWorkItemStatus.Completed }, completed.Select(item => item.Status));
+            Assert.Equal(3, processorLock.AcquireCount);
         }
         finally
         {
             blockedEmbedder.Release.TrySetResult();
-            timeout.Cancel();
-            if (staleWork is not null)
+            if (staleRun is not null)
             {
-                await Record.ExceptionAsync(() => staleWork);
+                await Record.ExceptionAsync(() => staleRun);
+            }
+            if (successorRun is not null)
+            {
+                await Record.ExceptionAsync(() => successorRun);
             }
             await db.IngestionWorkItems.Where(item => item.MappingId == table).ExecuteDeleteAsync();
             await db.DocumentIngestionStatuses.Where(item => item.TableName == table).ExecuteDeleteAsync();
@@ -201,6 +215,44 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             main.Document.Save();
         }
         return stream.ToArray();
+    }
+
+    private sealed class VersionedBlobProcessor(
+        BlobIngestionPipeline versionOne,
+        BlobIngestionPipeline versionTwo) : IIngestionWorkItemProcessor
+    {
+        public Task<IngestionProcessingResult> ProcessQueuedAsync(
+            IngestionSourceMapping mapping,
+            IngestionWorkItem workItem,
+            CancellationToken cancellationToken = default) =>
+            workItem.SourceVersion switch
+            {
+                "1" => versionOne.ProcessQueuedAsync(mapping, workItem, cancellationToken),
+                "2" => versionTwo.ProcessQueuedAsync(mapping, workItem, cancellationToken),
+                _ => throw new InvalidOperationException($"Unexpected source version '{workItem.SourceVersion}'."),
+            };
+    }
+
+    private sealed class SignalingProcessorLock(IIngestionProcessorLock inner) : IIngestionProcessorLock
+    {
+        private int _acquireCount;
+
+        public int AcquireCount => Volatile.Read(ref _acquireCount);
+
+        public TaskCompletionSource SecondAcquireStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IAsyncDisposable> AcquireAsync(
+            string mappingId,
+            string sourceKey,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _acquireCount) == 2)
+            {
+                SecondAcquireStarted.TrySetResult();
+            }
+
+            return inner.AcquireAsync(mappingId, sourceKey, cancellationToken);
+        }
     }
 
     private sealed class FixedEmbedder : ITextEmbedder
