@@ -186,6 +186,37 @@ public class OrchestrationUnitTests
     }
 
     [Fact]
+    public void LlmProviderOptions_BindsIndependentChatAndEmbeddingSettings()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Llm:Chat:Endpoint"] = "https://chat.example.test/v1",
+            ["Llm:Chat:ModelId"] = "chat-model",
+            ["Llm:Chat:ApiKey"] = "chat-key",
+            ["Llm:Chat:RequestTimeout"] = "00:01:00",
+            ["Llm:Embedding:Endpoint"] = "https://embed.example.test/v1",
+            ["Llm:Embedding:ModelId"] = "embedding-model",
+            ["Llm:Embedding:ApiKey"] = "embedding-key",
+            ["Llm:Embedding:RequestTimeout"] = "00:02:00",
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddOrchestration(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var options = provider.GetRequiredService<IOptions<LlmProviderOptions>>().Value;
+
+        Assert.Equal("https://chat.example.test/v1", options.ChatEndpoint);
+        Assert.Equal("chat-model", options.ChatModelId);
+        Assert.Equal("chat-key", options.ChatApiKey);
+        Assert.Equal(TimeSpan.FromMinutes(1), options.ChatRequestTimeout);
+        Assert.Equal("https://embed.example.test/v1", options.EmbeddingEndpoint);
+        Assert.Equal("embedding-model", options.EmbeddingModel);
+        Assert.Equal("embedding-key", options.EmbeddingApiKey);
+        Assert.Equal(TimeSpan.FromMinutes(2), options.EmbeddingRequestTimeout);
+    }
+
+    [Fact]
     public void NormalizeEndpoint_AppendsV1OnlyForLegacyOllamaAlias()
     {
         Assert.Equal("http://x:11434/v1", LlmProviderOptions.NormalizeEndpoint(LlmProviderKind.Ollama, "http://x:11434"));

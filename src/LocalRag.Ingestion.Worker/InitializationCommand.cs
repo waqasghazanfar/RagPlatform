@@ -1,4 +1,5 @@
 using LocalRag.Data.VectorStore;
+using LocalRag.Shared;
 using LocalRag.SyncState;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -11,7 +12,7 @@ public sealed class InitializationCommand
     private readonly IStateDatabaseInitializer _stateDatabaseInitializer;
     private readonly IVectorStore _vectorStore;
     private readonly ITextEmbedder _embedder;
-    private readonly IngestionOptions _ingestionOptions;
+    private readonly string _embeddingModel;
     private readonly VectorStoreOptions _vectorStoreOptions;
     private readonly ILogger<InitializationCommand> _logger;
 
@@ -19,14 +20,14 @@ public sealed class InitializationCommand
         IStateDatabaseInitializer stateDatabaseInitializer,
         IVectorStore vectorStore,
         ITextEmbedder embedder,
-        IOptions<IngestionOptions> ingestionOptions,
+        IOptions<LlmProviderOptions> llmOptions,
         IOptions<VectorStoreOptions> vectorStoreOptions,
         ILogger<InitializationCommand> logger)
     {
         _stateDatabaseInitializer = stateDatabaseInitializer;
         _vectorStore = vectorStore;
         _embedder = embedder;
-        _ingestionOptions = ingestionOptions.Value;
+        _embeddingModel = llmOptions.Value.EmbeddingModel;
         _vectorStoreOptions = vectorStoreOptions.Value;
         _logger = logger;
     }
@@ -36,18 +37,18 @@ public sealed class InitializationCommand
         _logger.LogInformation(
             "Validating vector size {VectorSize} against embedding model {EmbeddingModel}.",
             _vectorStoreOptions.VectorSize,
-            _ingestionOptions.EmbeddingModel);
+            _embeddingModel);
         var embeddings = await _embedder.EmbedAsync([DimensionProbe], cancellationToken).ConfigureAwait(false);
         if (embeddings.Count != 1 || embeddings[0].Length == 0)
         {
             throw new InvalidOperationException(
-                $"Embedding model '{_ingestionOptions.EmbeddingModel}' returned no single non-empty vector during vector-size validation.");
+                $"Embedding model '{_embeddingModel}' returned no single non-empty vector during vector-size validation.");
         }
 
         if ((ulong)embeddings[0].Length != _vectorStoreOptions.VectorSize)
         {
             throw new InvalidOperationException(
-                $"Embedding model '{_ingestionOptions.EmbeddingModel}' returned {embeddings[0].Length} dimensions, but VectorStore:VectorSize is configured as {_vectorStoreOptions.VectorSize}.");
+                $"Embedding model '{_embeddingModel}' returned {embeddings[0].Length} dimensions, but VectorStore:VectorSize is configured as {_vectorStoreOptions.VectorSize}.");
         }
 
         _logger.LogInformation("Embedding model vector size matches the configured vector store.");

@@ -61,7 +61,10 @@ public sealed class InitializationCommandTests
             stateDatabaseInitializer,
             vectorStore,
             embedder,
-            Options.Create(new IngestionOptions { EmbeddingModel = "test-embedding-model" }),
+            Options.Create(new LlmProviderOptions
+            {
+                Embedding = new EmbeddingModelOptions { ModelId = "test-embedding-model" },
+            }),
             Options.Create(new VectorStoreOptions { VectorSize = vectorSize }),
             NullLogger<InitializationCommand>.Instance);
 

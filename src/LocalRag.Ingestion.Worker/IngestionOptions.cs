@@ -3,8 +3,8 @@ using LocalRag.Shared;
 namespace LocalRag.Ingestion.Worker;
 
 /// <summary>
-/// Configuration for the ingestion worker: Ollama endpoint/model, polling and retry
-/// settings, and the list of source mappings. Shared state uses the State configuration section.
+/// Configuration for ingestion polling, retry settings and source mappings. Model endpoints
+/// and identifiers are configured under the shared Llm section.
 /// </summary>
 public sealed class IngestionOptions
 {
@@ -21,10 +21,6 @@ public sealed class IngestionOptions
     public const long MaximumUrlResponseBytes = 100 * 1024 * 1024;
 
     public IngestionWorkerRole Role { get; init; } = IngestionWorkerRole.All;
-
-    public string OllamaEndpoint { get; init; } = "http://localhost:11434";
-
-    public string EmbeddingModel { get; init; } = "nomic-embed-text";
 
     /// <summary>Interval between ingestion poll cycles.</summary>
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromMinutes(5);

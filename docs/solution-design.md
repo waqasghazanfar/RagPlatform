@@ -633,8 +633,8 @@ graph TB
 - **Option, not required now:** the orchestration library is already separate, so a stateless `LocalRag.Api` (HTTP + server-sent events) can be extracted cheaply when a second client appears (Teams bot, mobile app, other systems). The Blazor UI would then call it as a backend-for-frontend.
 
 **Inference tier**
-- All chat and embedding calls go through **one OpenAI-compatible base URL per purpose**: chat and embeddings are configured separately so they scale independently. The application has no model-server-specific code.
-  - The worker's `OllamaTextEmbedder` (native `/api/embed`) and the web's Ollama embedding generator are replaced by a single `IEmbeddingGenerator` against `/v1/embeddings`.
+- Chat and embedding calls use separately configured OpenAI-compatible `/v1` endpoints, models, API keys and timeouts (`Llm:Chat:*` and `Llm:Embedding:*`) so they scale independently. Ollama remains an OpenAI-compatible development backend; API keys belong in environment variables or secrets, not committed settings.
+  - Web query embeddings and worker ingestion embeddings use `Microsoft.Extensions.AI` `IEmbeddingGenerator` against `/v1/embeddings`; the worker uses `Microsoft.Extensions.AI.OpenAI` and does not depend on Semantic Kernel. The previous native Ollama `/api/embed` path is removed. Legacy flat `Llm:*` and worker `Ingestion:OllamaEndpoint` / `Ingestion:EmbeddingModel` values remain temporary fallbacks; migrate deployments to nested settings.
 - An **LLM gateway** sits in front of the model pools and handles:
   - load balancing;
   - per-user and per-deployment quotas;

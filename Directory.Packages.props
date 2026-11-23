@@ -40,6 +40,11 @@
 	<PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.0.0" />
 	</ItemGroup>
 
+	<ItemGroup Label="AI clients">
+	<PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="10.5.0" />
+	<PackageVersion Include="OpenAI" Version="2.10.0" />
+	</ItemGroup>
+
 	<ItemGroup Label="Data access and documents">
 	<!-- Stay on 5.2: 6.x/7.x need a separate compatibility check against SQL Server 2012. -->
 	<PackageVersion Include="Microsoft.Data.SqlClient" Version="5.2.3" />

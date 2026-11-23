@@ -22,16 +22,25 @@ public sealed class HealthCheckTests
             new SingleClientFactory(handler),
             Options.Create(new LlmProviderOptions
             {
-                Endpoint = "https://llm.example.test/v1",
-                ModelId = "qwen3:8b",
-                ApiKey = "test-key",
+                Chat = new ChatModelOptions
+                {
+                    Endpoint = "https://chat.example.test/v1",
+                    ModelId = "qwen3:8b",
+                    ApiKey = "chat-key",
+                },
+                Embedding = new EmbeddingModelOptions
+                {
+                    Endpoint = "https://embed.example.test/v1",
+                    ModelId = "embedding-model",
+                    ApiKey = "embedding-key",
+                },
             }));
 
         var result = await check.CheckHealthAsync(new HealthCheckContext());
 
         Assert.Equal(HealthStatus.Healthy, result.Status);
-        Assert.Equal(new Uri("https://llm.example.test/v1/models"), handler.RequestUri);
-        Assert.Equal(new AuthenticationHeaderValue("Bearer", "test-key"), handler.Authorization);
+        Assert.Equal(new Uri("https://chat.example.test/v1/models"), handler.RequestUri);
+        Assert.Equal(new AuthenticationHeaderValue("Bearer", "chat-key"), handler.Authorization);
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 namespace LocalRag.Shared;
 
-/// <summary>Identifies the OpenAI-compatible backend used by Semantic Kernel.</summary>
+/// <summary>Identifies the OpenAI-compatible API dialect used by model clients.</summary>
 public enum LlmProviderKind
 {
     /// <summary>Deprecated configuration alias; uses the OpenAI-compatible /v1 API.</summary>
@@ -9,26 +9,31 @@ public enum LlmProviderKind
     Anthropic
 }
 
-/// <summary>Configuration for the chat and embedding model provider.</summary>
+/// <summary>Configuration for independently hosted chat and embedding models.
+/// Flat provider properties remain as backward-compatible fallbacks.</summary>
 public sealed class LlmProviderOptions
 {
     public const string SectionName = "Llm";
 
     public LlmProviderKind ProviderKind { get; init; } = LlmProviderKind.OpenAiCompatible;
+    public ChatModelOptions Chat { get; init; } = new();
+    public EmbeddingModelOptions Embedding { get; init; } = new();
 
-    public required string Endpoint { get; init; }
-
-    /// <summary>Chat completion model id (e.g. "qwen3:8b").</summary>
-    public required string ModelId { get; init; }
-
-    /// <summary>Embedding model id (e.g. "nomic-embed-text").</summary>
+    // Legacy flat keys remain supported as fallbacks for existing deployments.
+    public string Endpoint { get; init; } = "";
+    public string ModelId { get; init; } = "";
     public string EmbeddingModelId { get; init; } = "nomic-embed-text";
-
-    /// <summary>Optional API key; OpenAI-compatible local servers use a placeholder when omitted.</summary>
     public string? ApiKey { get; init; }
-
-    /// <summary>Maximum time allowed for an LLM HTTP request.</summary>
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
+    public string ChatEndpoint => string.IsNullOrWhiteSpace(Chat.Endpoint) ? Endpoint : Chat.Endpoint;
+    public string ChatModelId => string.IsNullOrWhiteSpace(Chat.ModelId) ? ModelId : Chat.ModelId;
+    public string? ChatApiKey => Chat.ApiKey ?? ApiKey;
+    public TimeSpan ChatRequestTimeout => Chat.RequestTimeout ?? RequestTimeout;
+    public string EmbeddingEndpoint => string.IsNullOrWhiteSpace(Embedding.Endpoint) ? Endpoint : Embedding.Endpoint;
+    public string EmbeddingModel => string.IsNullOrWhiteSpace(Embedding.ModelId) ? EmbeddingModelId : Embedding.ModelId;
+    public string? EmbeddingApiKey => Embedding.ApiKey ?? ApiKey;
+    public TimeSpan EmbeddingRequestTimeout => Embedding.RequestTimeout ?? RequestTimeout;
 
     /// <summary>Optional reasoning effort: none, low, medium, or high.</summary>
     public string? ReasoningEffort { get; init; }
@@ -57,4 +62,20 @@ public sealed class LlmProviderOptions
         };
         return builder.Uri.ToString().TrimEnd('/');
     }
+}
+
+public sealed class ChatModelOptions
+{
+    public string Endpoint { get; set; } = "";
+    public string ModelId { get; set; } = "";
+    public string? ApiKey { get; set; }
+    public TimeSpan? RequestTimeout { get; set; }
+}
+
+public sealed class EmbeddingModelOptions
+{
+    public string Endpoint { get; set; } = "";
+    public string ModelId { get; set; } = "";
+    public string? ApiKey { get; set; }
+    public TimeSpan? RequestTimeout { get; set; }
 }

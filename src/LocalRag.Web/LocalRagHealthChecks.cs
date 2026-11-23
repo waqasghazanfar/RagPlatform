@@ -44,7 +44,7 @@ public sealed class LlmEndpointHealthCheck(
         CancellationToken cancellationToken = default)
     {
         var providerOptions = options.Value;
-        var endpoint = new Uri(LlmProviderOptions.NormalizeEndpoint(providerOptions.ProviderKind, providerOptions.Endpoint));
+        var endpoint = new Uri(LlmProviderOptions.NormalizeEndpoint(providerOptions.ProviderKind, providerOptions.ChatEndpoint));
         var endpointBuilder = new UriBuilder(endpoint)
         {
             Path = $"{endpoint.AbsolutePath.TrimEnd('/')}/models",
@@ -52,7 +52,7 @@ public sealed class LlmEndpointHealthCheck(
             Fragment = string.Empty,
         };
         using var request = new HttpRequestMessage(HttpMethod.Get, endpointBuilder.Uri);
-        var apiKey = string.IsNullOrWhiteSpace(providerOptions.ApiKey) ? "ollama" : providerOptions.ApiKey;
+        var apiKey = string.IsNullOrWhiteSpace(providerOptions.ChatApiKey) ? "ollama" : providerOptions.ChatApiKey;
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
         using var client = httpClientFactory.CreateClient("LlmHealth");

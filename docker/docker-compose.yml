@@ -100,8 +100,11 @@ services:
       - VectorStore__ReplicationFactor=${LOCALRAG_QDRANT_REPLICATION_FACTOR:-1}
       - VectorStore__WriteConsistencyFactor=${LOCALRAG_QDRANT_WRITE_CONSISTENCY_FACTOR:-1}
       - VectorStore__EnableScalarQuantization=${LOCALRAG_QDRANT_SCALAR_QUANTIZATION:-false}
-      - Ingestion__OllamaEndpoint=http://ollama:11434
-      - Ingestion__EmbeddingModel=nomic-embed-text
+      - Llm__ProviderKind=OpenAiCompatible
+      - Llm__Embedding__Endpoint=http://ollama:11434/v1
+      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
+      - Llm__Embedding__RequestTimeout=00:01:40
       - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
       - State__PasswordFile=/run/secrets/postgres_password
     secrets:
@@ -148,17 +151,20 @@ services:
       - Web__UseHttpsRedirection=false
       - ForwardedHeaders__KnownProxies__0=${LOCALRAG_CADDY_IP:-172.30.0.3}
       - Llm__ProviderKind=OpenAiCompatible
-      - Llm__Endpoint=http://ollama:11434/v1
-      - Llm__ModelId=qwen3:8b
-      - Llm__EmbeddingModelId=nomic-embed-text
-      - Llm__RequestTimeout=00:05:00
+      - Llm__Chat__Endpoint=http://ollama:11434/v1
+      - Llm__Chat__ModelId=qwen3:8b
+      - Llm__Chat__ApiKey=${LOCALRAG_CHAT_API_KEY:-ollama}
+      - Llm__Chat__RequestTimeout=00:05:00
+      - Llm__Embedding__Endpoint=http://ollama:11434/v1
+      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
+      - Llm__Embedding__RequestTimeout=00:01:40
       - Llm__ReasoningEffort=none
       - Llm__Temperature=0.2
       - Llm__MaxOutputTokens=1024
       - Llm__EnableFunctionCalling=true
       - Rag__TopK=3
       - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION_WEB:-}
-      - Ingestion__EmbeddingModel=nomic-embed-text
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
@@ -187,8 +193,11 @@ services:
       - OTEL_SERVICE_NAME=localrag-ingestion
       - OTEL_EXPORTER_OTLP_ENDPOINT=${LOCALRAG_OTLP_ENDPOINT:-}
       - Ingestion__Role=${LOCALRAG_INGESTION_ROLE:-All}
-      - Ingestion__OllamaEndpoint=http://ollama:11434
-      - Ingestion__EmbeddingModel=nomic-embed-text
+      - Llm__ProviderKind=OpenAiCompatible
+      - Llm__Embedding__Endpoint=http://ollama:11434/v1
+      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
+      - Llm__Embedding__RequestTimeout=00:01:40
       - Ingestion__PollInterval=00:05:00
       - Ingestion__QueueClaimBatchSize=${LOCALRAG_INGESTION_QUEUE_CLAIM_BATCH_SIZE:-10}
       - Ingestion__QueueClaimDuration=${LOCALRAG_INGESTION_QUEUE_CLAIM_DURATION:-00:05:00}

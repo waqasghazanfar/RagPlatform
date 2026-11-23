@@ -27,9 +27,10 @@ public sealed class EmbeddingParityIntegrationTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Llm:ProviderKind"] = "OpenAiCompatible",
-                ["Llm:Endpoint"] = $"{baseEndpoint.TrimEnd('/')}/v1",
-                ["Llm:ModelId"] = "mistral",
-                ["Llm:EmbeddingModelId"] = EmbeddingModel,
+                ["Llm:Chat:Endpoint"] = $"{baseEndpoint.TrimEnd('/')}/v1",
+                ["Llm:Chat:ModelId"] = "mistral",
+                ["Llm:Embedding:Endpoint"] = $"{baseEndpoint.TrimEnd('/')}/v1",
+                ["Llm:Embedding:ModelId"] = EmbeddingModel,
             })
             .Build();
         var services = new ServiceCollection();

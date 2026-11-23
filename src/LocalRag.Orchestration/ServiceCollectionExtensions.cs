@@ -39,11 +39,16 @@ public static class ServiceCollectionExtensions
         services.AddOptions<LlmProviderOptions>()
             .Bind(llmSection)
             .Validate(options => Enum.IsDefined(options.ProviderKind), "Llm:ProviderKind is not supported.")
-            .Validate(options => Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint) &&
-                (endpoint.Scheme == Uri.UriSchemeHttp || endpoint.Scheme == Uri.UriSchemeHttps),
-                "Llm:Endpoint must be an absolute HTTP or HTTPS URI.")
-            .Validate(options => !string.IsNullOrWhiteSpace(options.ModelId), "Llm:ModelId is required.")
-            .Validate(options => options.RequestTimeout > TimeSpan.Zero, "Llm:RequestTimeout must be positive.")
+            .Validate(options => Uri.TryCreate(options.ChatEndpoint, UriKind.Absolute, out var chatEndpoint) &&
+                (chatEndpoint.Scheme == Uri.UriSchemeHttp || chatEndpoint.Scheme == Uri.UriSchemeHttps),
+                "Llm:Chat:Endpoint must be an absolute HTTP or HTTPS URI.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.ChatModelId), "Llm:Chat:ModelId is required.")
+            .Validate(options => Uri.TryCreate(options.EmbeddingEndpoint, UriKind.Absolute, out var embeddingEndpoint) &&
+                (embeddingEndpoint.Scheme == Uri.UriSchemeHttp || embeddingEndpoint.Scheme == Uri.UriSchemeHttps),
+                "Llm:Embedding:Endpoint must be an absolute HTTP or HTTPS URI.")
+            .Validate(options => !string.IsNullOrWhiteSpace(options.EmbeddingModel), "Llm:Embedding:ModelId is required.")
+            .Validate(options => options.ChatRequestTimeout > TimeSpan.Zero, "Llm:Chat:RequestTimeout must be positive.")
+            .Validate(options => options.EmbeddingRequestTimeout > TimeSpan.Zero, "Llm:Embedding:RequestTimeout must be positive.")
             .Validate(options => string.IsNullOrEmpty(options.ReasoningEffort) ||
                 new[] { "none", "low", "medium", "high" }.Contains(options.ReasoningEffort, StringComparer.OrdinalIgnoreCase),
                 "Llm:ReasoningEffort must be none, low, medium, high, or empty.")
@@ -56,23 +61,23 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<EmbeddingModelConsistencyPostConfigure>>()));
         services.Configure<SystemInstructionSettings>(
             configuration.GetSection(SystemInstructionSettings.SectionName));
-        var requestTimeout = configuration.GetValue<TimeSpan>(
-            $"{LlmProviderOptions.SectionName}:{nameof(LlmProviderOptions.RequestTimeout)}",
-            TimeSpan.FromMinutes(5));
+        var legacyTimeout = configuration.GetValue<TimeSpan>("Llm:RequestTimeout", TimeSpan.FromMinutes(5));
+        var chatTimeout = configuration.GetValue<TimeSpan>("Llm:Chat:RequestTimeout", legacyTimeout);
+        var embeddingTimeout = configuration.GetValue<TimeSpan>("Llm:Embedding:RequestTimeout", legacyTimeout);
         services.AddHttpClient("Llm")
             .AddStandardResilienceHandler(options =>
             {
-                options.TotalRequestTimeout.Timeout = requestTimeout;
-                options.AttemptTimeout.Timeout = requestTimeout;
-                options.CircuitBreaker.SamplingDuration = requestTimeout + requestTimeout;
+                options.TotalRequestTimeout.Timeout = chatTimeout;
+                options.AttemptTimeout.Timeout = chatTimeout;
+                options.CircuitBreaker.SamplingDuration = chatTimeout + chatTimeout;
                 options.Retry.DisableForUnsafeHttpMethods();
             });
         services.AddHttpClient("Embedding")
             .AddStandardResilienceHandler(options =>
             {
-                options.TotalRequestTimeout.Timeout = requestTimeout;
-                options.AttemptTimeout.Timeout = requestTimeout;
-                options.CircuitBreaker.SamplingDuration = requestTimeout + requestTimeout;
+                options.TotalRequestTimeout.Timeout = embeddingTimeout;
+                options.AttemptTimeout.Timeout = embeddingTimeout;
+                options.CircuitBreaker.SamplingDuration = embeddingTimeout + embeddingTimeout;
                 options.Retry.DisableForUnsafeHttpMethods();
             });
 
@@ -85,10 +90,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(sp =>
         {
             var options = sp.GetRequiredService<IOptions<LlmProviderOptions>>().Value;
-            var endpoint = LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.Endpoint);
+            var endpoint = LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.EmbeddingEndpoint);
             var client = sp.GetRequiredService<IHttpClientFactory>().CreateClient("Embedding");
-            client.Timeout = options.RequestTimeout;
-            var apiKey = string.IsNullOrWhiteSpace(options.ApiKey) ? "ollama" : options.ApiKey;
+            client.Timeout = options.EmbeddingRequestTimeout;
+            var apiKey = string.IsNullOrWhiteSpace(options.EmbeddingApiKey) ? "ollama" : options.EmbeddingApiKey;
             var openAiClient = new OpenAIClient(
                 new ApiKeyCredential(apiKey),
                 new OpenAIClientOptions
@@ -100,7 +105,7 @@ public static class ServiceCollectionExtensions
             // SK marks this OpenAIClient overload experimental; it is required for the custom Ollama /v1 endpoint.
 #pragma warning disable SKEXP0010
             embeddingBuilder.AddOpenAIEmbeddingGenerator(
-                options.EmbeddingModelId,
+                options.EmbeddingModel,
                 openAiClient,
                 dimensions: null);
 #pragma warning restore SKEXP0010
@@ -147,13 +152,14 @@ internal sealed class EmbeddingModelConsistencyPostConfigure : IPostConfigureOpt
 
     public void PostConfigure(string? name, LlmProviderOptions options)
     {
-        var ingestionModel = _configuration["Ingestion:EmbeddingModel"];
-        if (!string.IsNullOrWhiteSpace(ingestionModel) &&
-            !string.Equals(options.EmbeddingModelId, ingestionModel, StringComparison.Ordinal))
+        var legacyIngestionModel = _configuration["Ingestion:EmbeddingModel"];
+        if (!string.IsNullOrWhiteSpace(legacyIngestionModel) &&
+            !string.Equals(options.EmbeddingModel, legacyIngestionModel, StringComparison.Ordinal))
         {
             _logger.LogWarning(
-                "Llm:EmbeddingModelId '{ChatEmbeddingModel}' differs from Ingestion:EmbeddingModel '{IngestionEmbeddingModel}'. Retrieval quality may be degraded.",
-                options.EmbeddingModelId, ingestionModel);
+                "Llm:Embedding:ModelId '{RetrievalEmbeddingModel}' differs from legacy Ingestion:EmbeddingModel '{IngestionEmbeddingModel}'. Retrieval quality may be degraded.",
+                options.EmbeddingModel,
+                legacyIngestionModel);
         }
     }
 }

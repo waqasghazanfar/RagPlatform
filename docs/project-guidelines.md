@@ -38,7 +38,7 @@
 - Depends on: `LocalRag.Orchestration`, `LocalRag.Shared`.
 
 ### LocalRag.Orchestration
-- Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
+- Owns `Kernel` construction, chat connector registration, plugin registration, prompt/system-instruction injection and web query-embedding setup. Chat and embedding endpoint/model/API-key/timeout settings are independent under `Llm:Chat` and `Llm:Embedding`.
 - Query embeddings use a local-only, size-limited `HybridCache`, separate from admin settings and ingestion. Treat embeddings and hashes as sensitive; shared-cache timing isolation is not yet validated.
 - Depends on: `LocalRag.Shared`, `LocalRag.Plugins.Rag`, `LocalRag.Plugins.Sql`.
 
@@ -51,6 +51,7 @@
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Shared`.
 
 ### LocalRag.Ingestion.Worker
+- Uses the shared `Llm:Embedding` OpenAI-compatible endpoint, model, API key and timeout through `Microsoft.Extensions.AI` `IEmbeddingGenerator`; do not add a Semantic Kernel dependency or a model-server-specific API. Keep the ingestion model identical to retrieval's model unless re-indexing is planned. Legacy `Ingestion:OllamaEndpoint` and `Ingestion:EmbeddingModel` are temporary configuration fallbacks.
 - Supports partial queue roles for blob and URL mappings: the Detector enqueues blob changes and due URL rechecks; the Processor handles blob upserts/deletes and URL upserts. URL deletes are dead-lettered until previous URL identity can be associated with the row; changed URLs may leave stale points. Blob deletion and replacement use an unqualified row key, so equal keys across sources can delete unrelated vectors; multi-source isolation requires an identity migration/reindex. `All` uses the legacy inline pipeline. Do not run Detector alone as the full ingestion deployment. Detector writes must use the acquired advisory-lock session without reconnecting; PostgreSQL connections require direct access or session pooling, not transaction/statement pooling. Do not mix old unfenced detector versions with the fenced version. The target path design resolves file paths against a configured base URL and fetches files from the legacy web app using an authorized worker identity. See `solution-design.md` for validation, access control, and change-detection requirements.
 - **Planned (development-plan Stage RF, `solution-design.md` section 5.3):** the SQL record is the unit of indexing. Every chunk carries `source_key` (mapping plus row key), `part_key` and the mapped record fields. Files are fetched only by URL, through `FileLinkResolver` (normalize the link, apply the base URL, check the allowed host) and `FileDownloader` (manual redirects, size caps, login-page detection). Never mount network shares, and never put credentials in URLs, logs, payloads or citations.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Data.VectorStore`, `LocalRag.Documents.Parsing`, `LocalRag.SyncState`, `LocalRag.Shared`.

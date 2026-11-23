@@ -31,14 +31,14 @@ public sealed class KernelFactory : IKernelFactory
     public Kernel Build()
     {
         var options = _options.Value;
-        if (string.IsNullOrWhiteSpace(options.Endpoint))
+        if (string.IsNullOrWhiteSpace(options.ChatEndpoint))
         {
-            throw new InvalidOperationException($"'{LlmProviderOptions.SectionName}:Endpoint' is required.");
+            throw new InvalidOperationException($"'{LlmProviderOptions.SectionName}:Chat:Endpoint' is required.");
         }
 
-        if (string.IsNullOrWhiteSpace(options.ModelId))
+        if (string.IsNullOrWhiteSpace(options.ChatModelId))
         {
-            throw new InvalidOperationException($"'{LlmProviderOptions.SectionName}:ModelId' is required.");
+            throw new InvalidOperationException($"'{LlmProviderOptions.SectionName}:Chat:ModelId' is required.");
         }
 
         if (options.ProviderKind == LlmProviderKind.Anthropic)
@@ -46,7 +46,7 @@ public sealed class KernelFactory : IKernelFactory
             throw new NotSupportedException("The Anthropic provider is reserved for the optional Phase 9 provider work.");
         }
 
-        var endpoint = LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.Endpoint);
+        var endpoint = LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.ChatEndpoint);
         if (options.ProviderKind == LlmProviderKind.Ollama)
         {
             _logger.LogWarning(
@@ -54,14 +54,14 @@ public sealed class KernelFactory : IKernelFactory
         }
 
         var client = _httpClientFactory.CreateClient("Llm");
-        client.Timeout = options.RequestTimeout;
-        var apiKey = string.IsNullOrWhiteSpace(options.ApiKey) ? "ollama" : options.ApiKey;
+        client.Timeout = options.ChatRequestTimeout;
+        var apiKey = string.IsNullOrWhiteSpace(options.ChatApiKey) ? "ollama" : options.ChatApiKey;
         var builder = Kernel.CreateBuilder();
 
         // The custom endpoint overload is required for OpenAI-compatible servers such as Ollama.
 #pragma warning disable SKEXP0010
         builder.AddOpenAIChatCompletion(
-            options.ModelId,
+            options.ChatModelId,
             new Uri(endpoint),
             apiKey,
             httpClient: client);
@@ -71,8 +71,11 @@ public sealed class KernelFactory : IKernelFactory
         builder.Services.AddSingleton<IAutoFunctionInvocationFilter, SqlAutoFunctionInvocationFilter>();
 
         _logger.LogInformation(
-            "Built Semantic Kernel with chat model '{ChatModel}' and embedding model '{EmbeddingModel}' at {Endpoint}.",
-            options.ModelId, options.EmbeddingModelId, endpoint);
+            "Built Semantic Kernel with chat model '{ChatModel}' at {ChatEndpoint} and embedding model '{EmbeddingModel}' at {EmbeddingEndpoint}.",
+            options.ChatModelId,
+            endpoint,
+            options.EmbeddingModel,
+            LlmProviderOptions.NormalizeEndpoint(options.ProviderKind, options.EmbeddingEndpoint));
 
         return builder.Build();
     }

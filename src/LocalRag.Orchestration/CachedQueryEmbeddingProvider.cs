@@ -38,7 +38,7 @@ internal sealed class CachedQueryEmbeddingProvider : IQueryEmbeddingProvider, ID
     {
         _generator = generator;
         var llm = options.Value;
-        _modelKey = Hash(LlmProviderOptions.NormalizeEndpoint(llm.ProviderKind, llm.Endpoint)) + ":" + Hash(llm.EmbeddingModelId);
+        _modelKey = Hash(LlmProviderOptions.NormalizeEndpoint(llm.ProviderKind, llm.EmbeddingEndpoint)) + ":" + Hash(llm.EmbeddingModel);
 
         // A separate provider keeps the size limit and local-only policy independent of other HybridCache users.
         var services = new ServiceCollection();
