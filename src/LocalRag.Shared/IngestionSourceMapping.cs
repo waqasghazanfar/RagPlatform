@@ -8,7 +8,10 @@ public enum IngestionContentKind
 {
     PdfBlob,
     WordBlob,
-    Url
+    Url,
+    Excel,
+    Csv,
+    Image
 }
 
 /// <summary>

@@ -16,7 +16,9 @@ Before making architecture or design decisions, **read and apply**:
 
 - [`docs/solution-design.md`](../docs/solution-design.md) � architecture, rationale, request/ingestion flow diagrams (Mermaid), project structure.
 - [`docs/project-guidelines.md`](../docs/project-guidelines.md) � coding conventions, per-project responsibilities, dependency graph, NuGet packages.
-- [`docs/development-plan.md`](../docs/development-plan.md) � phased, sequenced implementation plan across all projects; current state and next steps.
+- [`docs/01-development-plan.md`](../docs/01-development-plan.md) � phased, sequenced implementation plan across all projects; current state and next steps.
+- [`docs/02-development-plan-ocr-and-structured-formats.md`](../docs/02-development-plan-ocr-and-structured-formats.md) � follow-on addendum: OCR (Tesseract), Excel, and CSV ingestion plan. Numeric prefixes on plan documents indicate implementation order; use the next available number for future plan addenda.
+- [`docs/getting-started.md`](../docs/getting-started.md) � step-by-step developer setup/run instructions.
 
 These files are the source of truth for this solution. Do not duplicate their content in chat responses � reference them by name instead.
 

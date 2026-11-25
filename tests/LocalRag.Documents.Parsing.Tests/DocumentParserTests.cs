@@ -3,6 +3,7 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using LocalRag.Documents.Parsing;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace LocalRag.Documents.Parsing.Tests;
@@ -36,7 +37,7 @@ public class DocumentParserTests
     [Fact]
     public async Task PdfDocumentParser_ExtractsText()
     {
-        var parser = new PdfDocumentParser();
+        var parser = new PdfDocumentParser(TestOcrEngine.Instance, NullLogger<PdfDocumentParser>.Instance);
         var bytes = CreateMinimalPdf("Hello from PDF");
 
         var text = await parser.ExtractTextAsync(bytes);
