@@ -14,6 +14,8 @@ An **on-premises Retrieval-Augmented Generation (RAG)** system that lets users a
 
 The system must respond via a web chat interface **with citations** back to source (SQL row, document, or URL), and must support **configurable system instructions** via an admin UI.
 
+**Current implementation caveat:** item 3 is a target input requirement, not a feature currently delivered. The worker currently handles full URLs as HTML; it does not resolve SQL file paths against a configured base URL or authenticate to download linked documents. See the [implemented baseline](#30-implemented-baseline-source-reviewed-2026-11-25).
+
 ---
 
 ## 2. Hardware & Cost Constraints
@@ -28,6 +30,37 @@ The system must respond via a web chat interface **with citations** back to sour
 ---
 
 ## 3. Chosen Architecture
+
+> **Status note (2026-11-25):** The diagram and decisions in section 3.1 describe the target design, not a fully implemented architecture. The implemented baseline and known gaps are recorded below. Treat requirements marked "PROPOSED" elsewhere in this document as roadmap items unless explicitly identified as implemented.
+
+### 3.0 Implemented baseline (source-reviewed 2026-11-25)
+
+The web chat obtains retrieved context directly through the chat orchestrator before model generation. It embeds the latest user query through the configured OpenAI-compatible embedding endpoint, searches Qdrant, and streams a response from the configured chat endpoint; optional bounded SQL functions are offered as model tools. PostgreSQL stores shared application state.
+
+The worker's default `All` role uses the legacy inline ingestion path. It reads configured SQL BLOB mappings and full URLs, parses the supported content, chunks and embeds it, and writes points to Qdrant. URL ingestion is currently full-URL HTML handling, not path resolution or authenticated retrieval of linked PDFs/Word files. The implemented parser set includes PDF (native text with Tesseract OCR fallback), Word body paragraphs, HTML, Excel, CSV, and images. The Admin UI exposes only PDF BLOB, Word BLOB, and URL mapping choices.
+
+Important current limitations: the SQL connection string saved in the Admin UI is not wired into the worker or SQL-plugin configuration; queue-based Detector/Processor roles do not replace the default inline `All` flow; cross-source vector identity and URL deletion/replacement reconciliation are incomplete. Authentication, authorization, and document-level ACL enforcement are absent. The SQL plugin still contains placeholder `Orders` functions. Do not treat this proof of concept as safe for protected production content.
+
+```mermaid
+flowchart LR
+    User --> Web["Blazor Server"]
+    Web --> Orchestrator["Chat orchestrator"]
+    Orchestrator --> Embed["OpenAI-compatible embedding endpoint"]
+    Embed --> Qdrant["Qdrant vector search"]
+    Qdrant --> Orchestrator
+    Orchestrator --> Chat["OpenAI-compatible chat endpoint"]
+    Chat --> Orchestrator
+    Orchestrator -.->|"Optional bounded tool calls"| SqlPlugin["SQL plugin placeholders"]
+    SqlPlugin --> SqlServer["SQL Server"]
+    Web --> State["PostgreSQL shared state"]
+    Worker["Ingestion worker, default All role"] --> SqlServer
+    Worker --> Parser["PDF/Tesseract, Word, HTML, Excel, CSV, image parsers"]
+    Parser --> Embed
+    Worker --> Qdrant
+    Worker --> State
+```
+
+### 3.1 Target architecture (not fully implemented)
 
 ```mermaid
 graph TB
@@ -79,7 +112,7 @@ graph TB
     Chunk --> Ollama
 ```
 
-### 3.1 Key Design Decisions & Rationale
+### 3.2 Target Design Decisions & Rationale
 
 | Decision | Rationale |
 |---|---|
@@ -98,29 +131,35 @@ graph TB
 
 ---
 
-## 4. Request Flow (Chat Query)
+## 4. Request Flow (Chat Query, current)
 
 ```mermaid
 sequenceDiagram
     participant User
     participant UI as Blazor UI
-    participant SK as Semantic Kernel
-    participant RAG as RAG Plugin
+    participant Orchestrator as Chat Orchestrator
+    participant Embed as Embedding Endpoint
     participant SQL as SQL Plugin
     participant Qdrant
-    participant Ollama
+    participant ChatModel as Chat Endpoint
 
     User->>UI: Ask question
-    UI->>SK: Invoke chat (system instructions + history)
-    SK->>RAG: SearchKnowledgeBase(query)
-    RAG->>Ollama: Generate embedding
-    RAG->>Qdrant: Similarity search
-    Qdrant-->>RAG: Top-k chunks + metadata
-    SK->>SQL: (if the model emits a tool call) bounded query function
-    SQL-->>SK: Structured result rows
-    SK->>Ollama: /v1 chat completion (context, Sql tools, reasoning_effort=none)
-    Ollama-->>SK: Answer
-    SK-->>UI: Answer + Citation list
+    UI->>Orchestrator: Invoke chat (system instructions + history)
+    Orchestrator->>Embed: Embed latest user query
+    Embed-->>Orchestrator: Query vector
+    Orchestrator->>Qdrant: Similarity search
+    Qdrant-->>Orchestrator: Top-k chunks + metadata
+    Orchestrator->>ChatModel: /v1 chat completion (retrieved context + SQL tools)
+    alt Model requests a bounded SQL tool
+        ChatModel-->>Orchestrator: Tool-call request
+        Orchestrator->>SQL: Invoke named SQL function
+        SQL-->>Orchestrator: Structured result rows
+        Orchestrator->>ChatModel: Continue with tool result
+        ChatModel-->>Orchestrator: Answer stream
+    else No tool call
+        ChatModel-->>Orchestrator: Answer stream
+    end
+    Orchestrator-->>UI: Answer + citations
     UI-->>User: Rendered answer with citations
 ```
 
@@ -138,7 +177,7 @@ Treat database paths as untrusted: validate and resolve them within the configur
 
 SQL Change Tracking can detect row/path changes, but a file can change without its SQL row changing. Recheck web-served content on a schedule using server validators such as ETag or Last-Modified when available, or a content hash after download; reconcile removed or changed paths and stale vectors. Advance sync state only after successful processing and vector updates.
 
-**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, authenticated PDF/Word retrieval, and the authorization and synchronization requirements above remain to be implemented. See [Source Records and Web Files (RF)](development-plan.md#source-records-and-web-files-rf---proposed) in `development-plan.md`.
+**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, authenticated PDF/Word retrieval, and the authorization and synchronization requirements above remain to be implemented. See [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---proposed).
 
 ```mermaid
 sequenceDiagram
@@ -191,7 +230,7 @@ sequenceDiagram
 
 ### 5.1 Document format coverage (PROPOSED)
 
-**Requirement (2026-11-20):** the system ingests any document reached through a file path (the legacy web application, PA16), a URL or a legacy BLOB column: text-layer PDF, image-based (scanned) PDF, Word, Excel and CSV, plus plain text, images, handwriting and common legacy formats, in English, Urdu and Arabic. Text and HTML stored directly in SQL columns are ingested as well. Plan: [development-plan.md - Document Format Coverage (DF)](development-plan.md#document-format-coverage-df---proposed).
+**Requirement (2026-11-20):** the target system ingests any document reached through a file path (the legacy web application, PA16), a URL or a legacy BLOB column: text-layer PDF, image-based (scanned) PDF, Word, Excel and CSV, plus plain text, images, handwriting and common legacy formats, in English, Urdu and Arabic. Text and HTML stored directly in SQL columns are ingested as well. This is not the current source capability; see the implementation status in section 3.0. Plan: [Document Format Coverage (DF)](./01-development-plan.md#document-format-coverage-df---proposed).
 
 **Principles:**
 - **Every file ends indexed or failed with a reason.** Empty extraction is a failure (`NoExtractableText`), never a silent success. Reasons are `Encrypted`, `Corrupt`, `Unsupported`, `TooLarge`, `Timeout`, `NoExtractableText`, `OcrFailed` and `EngineUnavailable`; each is permanent or transient, which drives retries.
@@ -250,7 +289,7 @@ flowchart TD
 
 ### 5.2 Languages: English, Urdu, Arabic (PROPOSED)
 
-**Requirement (2026-11-20):** documents and questions are in English, Urdu and Arabic, and a question in one language may need a document in another. Plan: [development-plan.md - Multilingual (ML)](development-plan.md#multilingual-ml---english-urdu-arabic---proposed).
+**Requirement (2026-11-20):** documents and questions are in English, Urdu and Arabic, and a question in one language may need a document in another. This is a target requirement; the current model/UI have not been validated for multilingual and RTL requirements. Plan: [Multilingual (ML)](./01-development-plan.md#multilingual-ml---english-urdu-arabic---proposed).
 
 - **Embedding:** one multilingual model for all languages in one collection, with no translation step. POC default `qwen3-embedding:0.6b` (1024 dimensions), confirmed by the ML.0 evaluation against `bge-m3` and the current English-centric `nomic-embed-text`. It must be chosen before real content is indexed, because changing it means a full re-index.
 - **Normalization:** Unicode NFKC and removal of tatweel and zero-width characters (keeping the zero-width non-joiner) at ingestion and query time. Letter variants (ی/ي, ک/ك, ہ/ه) and Arabic-Indic digits are folded only for keyword matching; stored text and citations stay as in the source.
@@ -268,7 +307,7 @@ flowchart TD
 - Files are downloaded by URL: a configured base URL plus the file link in the SQL record. The files may sit on network drives or any server.
 - Each file stays linked to its SQL record in the vector store.
 
-Plan: [development-plan.md - Source Records and Web Files (RF)](development-plan.md#source-records-and-web-files-rf---proposed).
+Plan: [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---proposed).
 
 ```mermaid
 flowchart LR
@@ -325,6 +364,8 @@ LocalRag.sln
 
 ### 6.1 Project Responsibilities Quick Reference
 
+> **Current baseline overrides:** The rows below that say "planned" describe target work, not the current implementation. Current worker, SQL-repository, and parser behavior is summarized in section 3.0; that section is authoritative if older project notes elsewhere in this document disagree.
+
 - **LocalRag.Web** � Chat UI, citation rendering, admin page for system instructions (persisted, not hardcoded).
 - **LocalRag.Orchestration** � Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
 - **LocalRag.Plugins.Rag** � `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
@@ -346,7 +387,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 |---|---|
 | `LocalRag.Orchestration` | `Microsoft.SemanticKernel`, `Microsoft.SemanticKernel.Connectors.OpenAI` (used against Ollama `/v1`; replaces the removed alpha Ollama connector) |
 | `LocalRag.Data.VectorStore` | `Qdrant.Client` |
-| `LocalRag.Documents.Parsing` | `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`; after DF: `ExcelDataReader` 3.9.0 (MIT), `CsvHelper` 34.1.0 (MS-PL / Apache-2.0). OCR and legacy formats use the Apache Tika server over HTTP (a container, not a NuGet package). |
+| `LocalRag.Documents.Parsing` | Current: `PdfPig`, `DocumentFormat.OpenXml`, `HtmlAgilityPack`, `Tesseract`, `PDFtoImage`, `ClosedXML`, and `CsvHelper`. The OCR fallback is local and English-only; Apache Tika is not deployed. |
 | `LocalRag.Data.Sql` | `Dapper`, `Microsoft.Data.SqlClient` |
 | `LocalRag.SyncState` | PostgreSQL via `Npgsql.EntityFrameworkCore.PostgreSQL` and EF migrations; SQLite provider remains only for legacy import |
 | `LocalRag.Ingestion.Worker` | `Microsoft.Extensions.Hosting` |
@@ -356,7 +397,7 @@ Per-project conventions and detailed responsibilities are also tracked in [`proj
 
 ## 8. Security - Authentication and Role-Based Access (PROPOSED)
 
-> **Status**: Proposed design (2026-11-20), not implemented. The application currently has **no authentication or authorization**: `/admin` is open, and every chat user can retrieve every indexed chunk. Implementation is tracked in [`development-plan.md`](./development-plan.md#security---authentication-and-role-based-access---proposed).
+> **Status**: Proposed design (2026-11-20), not implemented. The application currently has **no authentication or authorization**: `/admin` is open, and every chat user can retrieve every indexed chunk. Implementation is tracked in [`01-development-plan.md`](./01-development-plan.md#security---authentication-and-role-based-access---proposed).
 
 ### 8.1 Why RAG needs more than page-level roles
 
@@ -883,7 +924,7 @@ graph LR
 
 The diagram shows `rag-web 1`'s connections only; replicas 2 and 3 connect the same way.
 
-Plan: [development-plan.md](development-plan.md#scalability---proposed).
+Plan: [01-development-plan.md](./01-development-plan.md#scalability---proposed).
 
 ---
 
@@ -891,7 +932,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
 
 > Update this section as decisions are made or requirements change.
 >
-> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA20 in [development-plan.md](development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
+> **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA20 in [01-development-plan.md](./01-development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
 
 - [x] **Embedding model - POC assumption (PA6, revised 2026-11-20 for English, Urdu and Arabic):** a multilingual model, default `qwen3-embedding:0.6b` (1024 dimensions), chosen by the ML.0 evaluation against `bge-m3` and `nomic-embed-text` before real content is indexed (section 5.2). Later changes go through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
@@ -900,7 +941,7 @@ Plan: [development-plan.md](development-plan.md#scalability---proposed).
   - Reasoning is disabled per request with `reasoning_effort=none`; no reasoning markers appeared in the accepted Qwen run.
   - The `/no_think` prompt switch does not work.
   - Mistral-7B baseline scored 0% SQL routing and produced unsupported SQL claims; its local model was removed after acceptance. `qwen3:4b` remains a speed fallback; `qwen27b` was removed as too large.
-  - Implementation: [development-plan.md](development-plan.md#platform-modernization-approved-2026-11-20), Stage 3.
+  - Implementation: [01-development-plan.md](./01-development-plan.md#platform-modernization-approved-2026-11-20), Stage 3.
 - [x] **LLM connector - DECIDED (2026-11-20): Semantic Kernel GA OpenAI connector against Ollama `/v1`**; the alpha Ollama connector is removed.
   - Correction of an earlier entry: the Ollama connector *does* support tool calling. The Phase 5 blocker was the model plus `EnableFunctionCalling=false`.
   - SK 1.82 accepts `ReasoningEffort` only as `new ChatReasoningEffortLevel("none")`; the string `"none"` throws.

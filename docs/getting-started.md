@@ -1,19 +1,17 @@
-# LocalRag — Getting Started (Developer Setup)
+# LocalRag - Getting Started (Developer Setup)
 
-> **Scope of this document**: Step-by-step instructions for a new developer to clone, configure, and run the LocalRag solution locally. See [`solution-design.md`](./solution-design.md) for architecture/rationale and [`project-guidelines.md`](./project-guidelines.md) for coding conventions.
+> **Scope:** Developer setup and host-debugging notes. The root [README.md](../README.md) is the authoritative, current Docker Compose quick start, including secret generation, model provisioning, TLS, and operational caveats. See [solution-design.md](./solution-design.md) for architecture and [project-guidelines.md](./project-guidelines.md) for coding conventions.
 
 ---
 
 ## 1. Prerequisites
 
-- **.NET 8 SDK**
-- **Docker Desktop** (for Qdrant + Ollama containers) — or install Qdrant/Ollama natively if you prefer
-- Visual Studio 2022 (or VS Code) for editing/debugging
-- Access to a **SQL Server 2012** instance with a read-only login (only required if you want to test real ingestion — you can skip this initially and just run the chat UI against manually-seeded vectors)
+- .NET 10 SDK 10.0.100 or a later .NET 10 feature-band SDK. `global.json` requests 10.0.100 with `latestFeature` roll-forward; .NET 9 is not sufficient.
+- Docker Desktop or Docker Engine with Docker Compose v2.
+- Visual Studio 2022 or VS Code for editing and debugging.
+- Optional: a reachable SQL Server and a least-privilege read-only login for ingestion. The actual production schema and access rules have not been integrated.
 
----
-
-## 2. Clone and Restore
+## 2. Clone and restore
 
 ```powershell
 git clone https://github.com/waqasghazanfar/RagPlatform
@@ -21,123 +19,61 @@ cd RagPlatform
 dotnet restore
 ```
 
----
+## 3. Start the supported local stack
 
-## 3. Start Infrastructure (Qdrant + Ollama)
+Follow the root [README.md](../README.md) Quick start from the repository root. It describes creating local secrets, starting Qdrant, Ollama, and PostgreSQL, provisioning the pinned `qwen3:8b` and `nomic-embed-text` models, and running the web and ingestion containers.
 
-The easiest path is Docker Compose, which also builds the web app and ingestion worker containers. But for day-to-day development, it's more convenient to run **only Qdrant + Ollama** in Docker and run the .NET apps directly from Visual Studio/CLI (faster iteration, debugging support).
+The full stack requires PostgreSQL as well as Qdrant and Ollama. The base Compose file keeps Qdrant and Ollama private to the Compose network; the local override binds their debugging ports to loopback. The web UI also binds to loopback by default. Do not expose the unauthenticated application to an untrusted network.
 
-### Option A — Everything via Docker Compose (closest to production)
+## 4. Run .NET projects directly on the host
 
-```powershell
-cd docker
-docker compose up -d --build
-```
+For host debugging, provide PostgreSQL, Qdrant, and Ollama on loopback and configure the required credentials/settings through user secrets or environment variables. Appsettings defaults point to:
 
-Then pull the models once:
+- PostgreSQL: `localhost:5432`
+- Qdrant gRPC: `localhost:6334`
+- Ollama OpenAI-compatible API: `http://localhost:11434/v1`
+- Chat model: `qwen3:8b`
+- Embedding model: `nomic-embed-text`
 
-```powershell
-docker compose exec ollama ollama pull mistral
-docker compose exec ollama ollama pull nomic-embed-text
-```
+The Compose override publishes Qdrant and Ollama ports, but does not publish PostgreSQL. Either use the root README's Compose procedure or arrange an isolated PostgreSQL instance and configure `State:ConnectionString`. Do not copy container-only service names or secret paths into host settings.
 
-The web app will be reachable at `http://localhost:8080`.
+The worker's source mappings are configured through worker settings/environment. The SQL connection string saved in the Admin UI is not currently wired into the worker or SQL plugin configuration. Keep secrets out of tracked files. Change Tracking must be enabled on SQL Server tables used by the blob ingestion path.
 
-### Option B — Only Qdrant + Ollama in Docker, run .NET apps locally (recommended for development)
+The parser library supports `PdfBlob`, `WordBlob`, `Url`, `Excel`, `Csv`, and `Image`, but the current Admin UI only exposes PDF BLOB, Word BLOB, and URL mapping choices. Excel/CSV/Image/OCR implementation details and historical test evidence are in [02-development-plan-ocr-and-structured-formats.md](./02-development-plan-ocr-and-structured-formats.md).
 
-```powershell
-cd docker
-docker compose up -d qdrant ollama
-docker compose exec ollama ollama pull mistral
-docker compose exec ollama ollama pull nomic-embed-text
-```
-
----
-
-## 4. Configure Local Settings
-
-`LocalRag.Web` and `LocalRag.Ingestion.Worker` already ship `appsettings.json` defaults pointing at `localhost:11434` (Ollama) and `localhost:6334` (Qdrant), so Option B works out of the box with no changes needed for the chat UI itself.
-
-If you want the **ingestion worker** to pull real data from your SQL Server 2012 instance, create `src/LocalRag.Ingestion.Worker/appsettings.Development.json` (gitignored) with your connection string and source mappings:
-
-```json
-{
-  "Sql": {
-    "ConnectionString": "Server=YOUR_SERVER;Database=YOUR_DB;User Id=readonly_user;Password=***"
-  },
-  "Ingestion": {
-    "Sources": [
-      {
-        "TableName": "Documents",
-        "KeyColumn": "Id",
-        "SourceColumn": "FileContent",
-        "ContentKind": "PdfBlob",
-        "CitationLabelTemplate": "Document #{KeyValue}"
-      }
-    ]
-  }
-}
-```
-
-`ContentKind` supports `PdfBlob`, `WordBlob`, `Url`, `Excel`, `Csv`, `Image` (Excel/CSV/Image/OCR were added in Phase 6.1 — see [`02-development-plan-ocr-and-structured-formats.md`](./02-development-plan-ocr-and-structured-formats.md)). Change Tracking must be enabled on the relevant SQL Server tables — confirm this with your DBA.
-
-If you skip SQL setup for now, the worker will simply have no sources configured and do nothing on each poll — the chat UI still works against whatever you've manually seeded into Qdrant (see the Phase 3 integration tests for an example of seeding).
-
----
-
-## 5. Run the Web App
-
-From Visual Studio: set `LocalRag.Web` as the startup project and press F5/Ctrl+F5.
-
-Or via CLI:
+## 5. Launch locally
 
 ```powershell
-dotnet run --project src/LocalRag.Web
+dotnet run --project .\src\LocalRag.Web
 ```
 
-Browse to the URL shown in the console (typically `https://localhost:5001` or similar) — you should land on the chat page.
-
----
-
-## 6. (Optional) Run the Ingestion Worker
+Browse to the URL printed by ASP.NET Core. To run the worker in a separate terminal:
 
 ```powershell
-dotnet run --project src/LocalRag.Ingestion.Worker
+dotnet run --project .\src\LocalRag.Ingestion.Worker
 ```
 
-This polls SQL Server on the configured interval (default every 5 minutes) and populates Qdrant with parsed/embedded content.
+The worker defaults to the `All` role, which uses the legacy inline ingestion path. Queue-based `Detector` and `Processor` roles are not equivalent to a fully reconciled end-to-end ingestion deployment; see the current limitations in the root README and [progress-tracker.md](./progress-tracker.md).
 
----
-
-## 7. Run the Tests
-
-To confirm your environment is healthy before making changes:
+## 6. Build and test
 
 ```powershell
-dotnet build RagPlatform.sln
-dotnet test RagPlatform.sln
+dotnet build .\RagPlatform.sln
+dotnet test .\RagPlatform.sln
 ```
 
-Some integration tests (`*IntegrationTests`) will **skip automatically** if Qdrant/Ollama aren't reachable — that's expected and not a failure.
+Integration tests may skip when external dependencies are unavailable. Set `LOCALRAG_REQUIRE_INTEGRATION=1` for tests that support it to make missing dependencies fail instead of skip. At the documentation review on 2026-11-25, these commands could not be run in the available environment because only .NET SDK 9.0.320 was installed while `global.json` requires .NET 10. Do not change the pinned SDK to work around that environment limitation.
 
----
+## 7. Admin UI and safety limits
 
-## 8. Explore the Admin UI
+Once the web app is running, `/admin` can edit the system instruction, save an encrypted/masked SQL connection string, manage the UI's supported PDF BLOB/Word BLOB/URL mappings, and queue vector-store maintenance commands.
 
-Once the web app is running, visit `/admin` to:
+The Admin page is unauthenticated. The saved SQL connection string is not currently consumed by the worker/SQL plugin; configure those independently. The SQL plugin still contains placeholder `Orders` functions. Do not expose the UI to untrusted users, connect it to protected production content, or treat the POC as having document-level access controls.
 
-- Edit the system instruction
-- Configure the SQL connection string (masked/encrypted at rest)
-- Add/edit table?content-kind mappings (including the `Excel`/`Csv`/`Image` kinds)
-- Trigger "Reset Vector Store" or "Re-ingest From Scratch"
+## 8. Reference documentation
 
----
-
-## 9. Reference Documentation
-
-For deeper context as you work in the codebase:
-
-- [`solution-design.md`](./solution-design.md) — architecture, diagrams, rationale
-- [`project-guidelines.md`](./project-guidelines.md) — coding conventions, per-project responsibilities, package list
-- [`01-development-plan.md`](./01-development-plan.md) and [`02-development-plan-ocr-and-structured-formats.md`](./02-development-plan-ocr-and-structured-formats.md) — phased implementation history and current state
-- [`../.github/copilot-instructions.md`](../.github/copilot-instructions.md) — quick pointer to all of the above
+- [solution-design.md](./solution-design.md) - architecture, diagrams, decisions, and explicit target designs.
+- [project-guidelines.md](./project-guidelines.md) - coding conventions and project responsibilities.
+- [01-development-plan.md](./01-development-plan.md) and [02-development-plan-ocr-and-structured-formats.md](./02-development-plan-ocr-and-structured-formats.md) - sequenced work and implementation history.
+- [progress-tracker.md](./progress-tracker.md) - current status and recommended next work.
+- [Copilot instructions](../.github/copilot-instructions.md) - entry point to project guidance.

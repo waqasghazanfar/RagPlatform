@@ -2,9 +2,9 @@
 
 LocalRag is a .NET 10 proof of concept for local retrieval-augmented chat, using Qdrant for vector search, Ollama for model inference, and an optional bounded SQL plugin.
 
-> **POC only — not production-ready.** The web app has no authentication or authorization, all chat users can access the same indexed content, and the sample `Orders` SQL queries are placeholders. Do not expose this deployment to an untrusted network or connect it to protected/production data. See the [security plan](docs/development-plan.md#security---authentication-and-role-based-access---proposed) and [SQL schema blocker](docs/development-plan.md#platform-modernization-approved-2026-11-20).
+> **POC only — not production-ready.** The web app has no authentication or authorization, all chat users can access the same indexed content, and the sample `Orders` SQL queries are placeholders. Do not expose this deployment to an untrusted network or connect it to protected/production data. See the [security plan](docs/01-development-plan.md#security---authentication-and-role-based-access---proposed) and [SQL schema blocker](docs/01-development-plan.md#platform-modernization-approved-2026-11-20).
 >
-> **GPU requirement is not yet enforced.** The current Compose and host configurations can silently run inference on CPU even when a GPU exists. Do not treat them as compliant with the required GPU policy until G.1-G.3 in the [development plan](docs/development-plan.md#required---gpu-execution-when-available) are completed. The diagnostic below provides a point-in-time check, not an automatic safeguard.
+> **GPU requirement is not yet enforced.** The current Compose and host configurations can silently run inference on CPU even when a GPU exists. Do not treat them as compliant with the required GPU policy until G.1-G.3 in the [development plan](docs/01-development-plan.md#required---gpu-execution-when-available) are completed. The diagnostic below provides a point-in-time check, not an automatic safeguard.
 
 ## Prerequisites
 
@@ -174,4 +174,4 @@ The image and model tags above are identifiers, not all immutable artifact pins.
 
 - [Solution design](docs/solution-design.md)
 - [Project guidelines](docs/project-guidelines.md)
-- [Development plan and known blockers](docs/development-plan.md)
+- [Development plan and known blockers](docs/01-development-plan.md)

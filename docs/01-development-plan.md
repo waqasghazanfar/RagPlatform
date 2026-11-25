@@ -4,7 +4,16 @@
 
 ---
 
-## Current State (as of this plan)
+## Current status (reviewed 2026-11-25)
+
+- This file contains both the current work plan and dated historical assumptions. The section immediately below is a **2026-11-20 baseline snapshot**, not a description of today's implementation; use [progress-tracker.md](./progress-tracker.md) for the latest checkpoint.
+- The solution targets .NET 10. Modernization Stages 0-4 are complete for the POC; remaining blockers and unverified acceptance criteria are summarized in the progress tracker.
+- Implemented ingestion includes native-text PDF, PDF/image OCR through Tesseract, Word body text, Excel, CSV, image, and full-URL HTML handling. The Admin UI exposes only PDF BLOB, Word BLOB, and URL mapping choices. File-path/base-URL resolution and SQL text-column ingestion are planned, not implemented.
+- Shared state uses PostgreSQL. Queue detector/processor roles exist, but default `All` still uses the legacy inline pipeline; source identity and URL reconciliation risks remain.
+- The system has no authentication/authorization or enforced document ACLs. The SQL plugin still has placeholder `Orders` queries; do not use it with production data.
+- Validation note (2026-11-25): local `dotnet build`/`dotnet test` could not run because the environment had SDK 9.0.320 only, while `global.json` requests .NET SDK 10.0.100. This is an environment limitation, not a passing verification result.
+
+## Historical baseline snapshot (2026-11-20; not current state)
 
 - **.NET 8 is out of support (ended Nov 10, 2026).** Stage 1 of the Platform Modernization (2026-11-20) moved all 17 projects to `net10.0`, with Central Package Management, lock files and CI; see [Stage 1 status](#stage-1---net-10-upgrade-no-functional-change).
 - **Verified baseline (2026-11-20, before any coding):**
@@ -339,14 +348,14 @@ Rather than fully building each project in isolation, the plan below builds a **
 | 8.5 | `LocalRag.Ingestion.Worker` | Poll `PendingCommands` each cycle; handle `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear checkpoints for selected mapping(s)). |
 | 8.6 | `LocalRag.Data.Sql` | Add allow-list validation for admin-supplied table/column names (query `INFORMATION_SCHEMA`) before building dynamic queries. |
 
-**Status**: COMPLETE (steps 8.1-8.6) - Admin configuration is now DB-backed and takes effect without a redeploy:
-- 8.1: `AdminSetting` (key/value) + `PendingCommand` (type/payload/processed) tables added to `SyncStateDbContext`, with `IAdminSettingsStore` and `IPendingCommandStore` (SQLite/EF Core) stores.
+**Status**: COMPLETE (steps 8.1-8.6). The original implementation notes below have been updated to reflect PostgreSQL migration from the earlier SQLite design:
+- 8.1: `AdminSetting` (key/value) + `PendingCommand` tables and `IAdminSettingsStore` / `IPendingCommandStore` are in shared PostgreSQL state via EF Core migrations.
 - 8.2: `ISecretProtector` + `DataProtectionSecretProtector` (ASP.NET Data Protection) encrypts the SQL connection string at rest; `GetSecretAsync` decrypts and returns null if the key ring changed.
 - 8.3: `SyncStateSystemInstructionProvider` reads the system instruction from the admin settings on every request (live reload) with a default fallback; registered by `AddOrchestration`.
 - 8.4: `Admin.razor` page (`/admin`) - system instruction editor, masked SQL connection editor, `IngestionSourceMapping` CRUD, and "Reset Vector Store" / "Re-ingest From Scratch" buttons (write `PendingCommand`s).
 - 8.5: `PendingCommandProcessor` (in `IngestionRunner.RunOnceAsync`) handles `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear sync checkpoints); `IVectorStore.DeleteCollectionAsync` added.
 - 8.6: `ISqlRepository.TableExistsAsync`/`ColumnExistsAsync` validate admin-supplied names against `INFORMATION_SCHEMA` (parameterized).
-- The web app and worker share the same SQLite DB + Data Protection key ring via the `sync_data` volume (docker-compose).
+- The web app and worker share PostgreSQL state and the Data Protection key ring. SQLite remains only for the one-time legacy-state import.
 
 **Notes / follow-ups**: The worker's `SqlServerRepository` still reads `Sql:ConnectionString` from config (the admin-set connection string is stored/encrypted/masked but not yet consumed by the worker). "Re-ingest" clears all checkpoints (not per-mapping). `AddOrchestration` uses `TryAddSingleton<IAdminSettingsStore, NullAdminSettingsStore>` so it degrades gracefully without `AddSyncState`.
 
@@ -356,7 +365,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 
 ## Platform Modernization (approved 2026-11-20)
 
-**Status**: APPROVED, NOT STARTED.
+**Status**: Stages 0-4 complete for the POC; see the dated [progress tracker](./progress-tracker.md) for current unverified criteria and remaining blockers.
 
 **Goal**: Move the solution onto a supported runtime and a production-grade LLM integration in three independently verifiable stages:
 1. .NET 10 LTS, with no functional change.
@@ -908,6 +917,8 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 ---
 
 ## Document Format Coverage (DF) - PROPOSED
+
+> **Scope clarification (2026-11-25):** This remains a proposed target for broader content detection, fuller Word structure, richer extraction outcomes, legacy formats, multilingual OCR, and isolation. A subset (English Tesseract fallback for scanned PDF/image content, Excel, and CSV parsers) was implemented separately as Phase 6.1; see [02-development-plan-ocr-and-structured-formats.md](./02-development-plan-ocr-and-structured-formats.md). Do not interpret that addendum as completion of the full DF workstream.
 
 **Requested 2026-11-20:** the system must ingest any document, whether a text PDF, an image-based (scanned) PDF, a Word document, an Excel file or a CSV file. This section is the plan; the design and the routing diagram are in `solution-design.md` section 5.1. **Planning only; no code yet.**
 

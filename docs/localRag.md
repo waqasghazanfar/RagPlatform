@@ -1,4 +1,4 @@
-> Historical conversation transcript. Its original URL-based description and proposed architecture are superseded by [`solution-design.md`](./solution-design.md), including the clarified requirement to resolve SQL file paths against a configured web base URL.
+> Historical conversation transcript only; do not use it as current requirements or implementation guidance. Its original URL-based description and proposed architecture are superseded by [`solution-design.md`](./solution-design.md). The path/base-URL behavior described there is a target requirement and is not implemented by the current worker.
 
 ## Page 1
 
