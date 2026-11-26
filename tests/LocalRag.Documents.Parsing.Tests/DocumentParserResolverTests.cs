@@ -1,4 +1,7 @@
 using System.Text;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -14,6 +17,7 @@ public class DocumentParserResolverTests
     [InlineData(IngestionContentKind.Excel)]
     [InlineData(IngestionContentKind.Csv)]
     [InlineData(IngestionContentKind.Image)]
+    [InlineData(IngestionContentKind.Text)]
     public void GetParser_ResolvesEveryContentKind(IngestionContentKind kind)
     {
         var resolver = CreateResolver();
@@ -108,6 +112,75 @@ public class DocumentParserResolverTests
     {
         Assert.Throws<UnsupportedDocumentFormatException>(
             () => CreateResolver().GetParser(IngestionContentKind.Excel, [0x00, 0x01, 0xFE, 0xFF]));
+    }
+
+    [Fact]
+    public async Task ExtractTextAsync_ReturnsTextForReadableDocument()
+    {
+        var text = await CreateResolver().ExtractTextAsync(
+            IngestionContentKind.Csv,
+            Encoding.UTF8.GetBytes("name,city\nJane,Austin"));
+
+        Assert.Contains("Austin", text);
+    }
+
+    [Fact]
+    public async Task ExtractTextAsync_ThrowsNoExtractableText_WhenDocumentHasNoText()
+    {
+        var exception = await Assert.ThrowsAsync<DocumentExtractionException>(
+            () => CreateResolver().ExtractTextAsync(IngestionContentKind.WordBlob, CreateDocx(" \t ")));
+
+        Assert.Equal(ExtractionFailureReason.NoExtractableText, exception.Reason);
+        Assert.Equal(DocumentFormat.Docx, exception.DetectedFormat);
+        Assert.StartsWith("NoExtractableText:", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExtractTextAsync_ThrowsCorrupt_ForMalformedPdf()
+    {
+        var exception = await Assert.ThrowsAsync<DocumentExtractionException>(
+            () => CreateResolver().ExtractTextAsync(IngestionContentKind.PdfBlob, Encoding.ASCII.GetBytes("%PDF-1.7 corrupt body")));
+
+        Assert.Equal(ExtractionFailureReason.Corrupt, exception.Reason);
+        Assert.NotNull(exception.InnerException);
+    }
+
+    [Fact]
+    public async Task ExtractTextAsync_ThrowsEncrypted_ForPasswordProtectedOfficeDocument()
+    {
+        byte[] encrypted =
+        [
+            0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00,
+            .. Encoding.Unicode.GetBytes("EncryptionInfo"),
+            .. Encoding.Unicode.GetBytes("EncryptedPackage"),
+        ];
+
+        var exception = await Assert.ThrowsAsync<DocumentExtractionException>(
+            () => CreateResolver().ExtractTextAsync(IngestionContentKind.WordBlob, encrypted));
+
+        Assert.Equal(ExtractionFailureReason.Encrypted, exception.Reason);
+        Assert.Equal(DocumentFormat.Ole2, exception.DetectedFormat);
+    }
+
+    [Fact]
+    public async Task ExtractTextAsync_ThrowsUnsupported_ForLegacyOle2WithoutEncryption()
+    {
+        var ole2 = new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00 };
+
+        await Assert.ThrowsAsync<UnsupportedDocumentFormatException>(
+            () => CreateResolver().ExtractTextAsync(IngestionContentKind.WordBlob, ole2));
+    }
+
+    private static byte[] CreateDocx(string text)
+    {
+        using var stream = new MemoryStream();
+        using (var document = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
+        {
+            var mainPart = document.AddMainDocumentPart();
+            mainPart.Document = new Document(new Body(new Paragraph(new Run(new Text(text)))));
+        }
+
+        return stream.ToArray();
     }
 
     private static DocumentParserResolver CreateResolver()

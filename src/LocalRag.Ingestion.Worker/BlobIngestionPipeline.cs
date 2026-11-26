@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
@@ -10,9 +11,9 @@ using Microsoft.Extensions.Options;
 namespace LocalRag.Ingestion.Worker;
 
 /// <summary>
-/// Ingests PDF/Word BLOBs stored in SQL tables: reads changed rows (via SQL
-/// change tracking), extracts the blob, parses, chunks, embeds, upserts to
-/// Qdrant, then advances the per-table change-tracking watermark.
+/// Ingests SQL rows whose content is a BLOB (PDF, Word, Excel, CSV, image) or a text, HTML or XML
+/// column: reads changed rows (via SQL change tracking), extracts and parses the content, chunks,
+/// embeds, upserts to Qdrant, then advances the per-table change-tracking watermark.
 /// </summary>
 public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
 {
@@ -60,9 +61,9 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
         IngestionWorkItem workItem,
         CancellationToken cancellationToken = default)
     {
-        if (mapping.ContentKind == IngestionContentKind.Url)
+        if (mapping.ContentKind is IngestionContentKind.Url or IngestionContentKind.FileLink)
         {
-            throw new ArgumentException("A URL mapping cannot be processed by the BLOB pipeline.", nameof(mapping));
+            throw new ArgumentException($"A {mapping.ContentKind} mapping cannot be processed by the BLOB pipeline.", nameof(mapping));
         }
 
         if (workItem.Operation == IngestionWorkOperation.Delete)
@@ -233,36 +234,51 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
         CancellationToken cancellationToken)
     {
         var failures = new List<Exception>();
-        var blobs = await _sql.GetBlobRowsAsync(
-            mapping.TableName,
-            mapping.KeyColumn,
-            mapping.SourceColumn,
-            keys,
-            cancellationToken).ConfigureAwait(false);
+        var isText = mapping.ContentKind == IngestionContentKind.Text;
+        var blobsByKey = isText
+            ? new Dictionary<string, BlobRow>(StringComparer.Ordinal)
+            : (await _sql.GetBlobRowsAsync(
+                mapping.TableName,
+                mapping.KeyColumn,
+                mapping.SourceColumn,
+                keys,
+                cancellationToken).ConfigureAwait(false)).ToDictionary(blob => blob.Key, StringComparer.Ordinal);
+        var textsByKey = isText
+            ? (await _sql.GetTextRowsAsync(
+                mapping.TableName,
+                mapping.KeyColumn,
+                mapping.SourceColumn,
+                keys,
+                cancellationToken).ConfigureAwait(false)).ToDictionary(row => row.Key, StringComparer.Ordinal)
+            : new Dictionary<string, TextRow>(StringComparer.Ordinal);
 
-        var blobsByKey = blobs.ToDictionary(blob => blob.Key, StringComparer.Ordinal);
         foreach (var key in keys)
         {
             using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.document");
             var sourceVersion = sourceVersions[key];
             try
             {
-                if (!blobsByKey.TryGetValue(key, out var blob))
+                var sections = await ExtractSectionsAsync(mapping, key, blobsByKey, textsByKey, cancellationToken).ConfigureAwait(false);
+                if (sections.Count == 0)
                 {
-                    throw new InvalidOperationException("The source row or its content was not returned by SQL Server.");
+                    // A NULL or empty text value has no content: remove earlier chunks; this is not a failure.
+                    await _chunkEmbedder.DeleteBySourceAsync(
+                        key,
+                        cancellationToken,
+                        IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
                 }
-
-                var parser = _parsers.GetParser(mapping.ContentKind, blob.Content);
-                var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
-                await _chunkEmbedder.IngestAsync(
-                    $"{mapping.TableName}-{blob.Key}",
-                    blob.Key,
-                    CitationSourceType.Document,
-                    IngestionLabeling.BuildLabel(mapping, blob.Key),
-                    sourceVersion,
-                    text,
-                    cancellationToken,
-                    IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
+                else
+                {
+                    await _chunkEmbedder.IngestAsync(
+                        $"{mapping.TableName}-{key}",
+                        key,
+                        isText ? CitationSourceType.SqlRow : CitationSourceType.Document,
+                        IngestionLabeling.BuildLabel(mapping, key),
+                        sourceVersion,
+                        sections,
+                        cancellationToken,
+                        IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -271,6 +287,15 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
             catch (Exception exception)
             {
                 activity?.SetStatus(ActivityStatusCode.Error, "Document ingestion failed.");
+                if (exception is DocumentExtractionException { Reason: ExtractionFailureReason.NoExtractableText })
+                {
+                    // The source now has no searchable content, so its earlier chunks must stop matching.
+                    await _chunkEmbedder.DeleteBySourceAsync(
+                        key,
+                        cancellationToken,
+                        IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
+                }
+
                 var error = $"{exception.GetType().Name}: {exception.Message}";
                 var permanentFailure = IsPermanentDocumentFailure(exception);
                 var failure = await _documentStatuses.RecordFailureAsync(
@@ -300,6 +325,46 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
         return failures;
     }
 
+    private async Task<IReadOnlyList<DocumentSection>> ExtractSectionsAsync(
+        IngestionSourceMapping mapping,
+        string key,
+        IReadOnlyDictionary<string, BlobRow> blobsByKey,
+        IReadOnlyDictionary<string, TextRow> textsByKey,
+        CancellationToken cancellationToken)
+    {
+        if (mapping.ContentKind == IngestionContentKind.Text)
+        {
+            if (!textsByKey.TryGetValue(key, out var row))
+            {
+                throw new InvalidOperationException("The source row was not returned by SQL Server.");
+            }
+
+            if (string.IsNullOrWhiteSpace(row.Text))
+            {
+                return Array.Empty<DocumentSection>();
+            }
+
+            try
+            {
+                return await _parsers
+                    .ExtractSectionsAsync(IngestionContentKind.Text, Encoding.UTF8.GetBytes(row.Text), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (DocumentExtractionException exception) when (exception.Reason == ExtractionFailureReason.NoExtractableText)
+            {
+                // Markup without text (for example "<p></p>") is an empty value, not a failed document.
+                return Array.Empty<DocumentSection>();
+            }
+        }
+
+        if (!blobsByKey.TryGetValue(key, out var blob))
+        {
+            throw new InvalidOperationException("The source row or its content was not returned by SQL Server.");
+        }
+
+        return await _parsers.ExtractSectionsAsync(mapping.ContentKind, blob.Content, cancellationToken).ConfigureAwait(false);
+    }
+
     private static bool IsPermanentDocumentFailure(Exception exception) =>
-        exception is InvalidDataException or NotSupportedException or FormatException;
+        exception is DocumentExtractionException or InvalidDataException or NotSupportedException or FormatException;
 }

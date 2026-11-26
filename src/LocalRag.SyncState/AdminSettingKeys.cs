@@ -11,4 +11,12 @@ public static class AdminSettingKeys
 
     /// <summary>The JSON-serialized list of <c>IngestionSourceMapping</c> records (plain).</summary>
     public const string IngestionSources = "IngestionSources";
+
+    public const string PendingSourceSelection = "PendingSourceSelection";
+
+    public const string ActiveUserSqlConnectionString = "ActiveUserSqlConnectionString";
+
+    public const string PendingUserSqlConnectionString = "PendingUserSqlConnectionString";
+
+    public const string AppliedSqlConnectionRequest = "AppliedSqlConnectionRequest";
 }

@@ -10,9 +10,13 @@ namespace LocalRag.Documents.Parsing;
 /// </summary>
 public sealed class ExcelDocumentParser : IDocumentParser
 {
-    public Task<string> ExtractTextAsync(byte[] content, CancellationToken cancellationToken = default)
+    public async Task<string> ExtractTextAsync(byte[] content, CancellationToken cancellationToken = default) =>
+        string.Concat((await ExtractSectionsAsync(content, cancellationToken).ConfigureAwait(false)).Select(section => section.Text));
+
+    /// <summary>Returns one section per worksheet that has a used range, named after the sheet.</summary>
+    public Task<IReadOnlyList<DocumentSection>> ExtractSectionsAsync(byte[] content, CancellationToken cancellationToken = default)
     {
-        var text = new StringBuilder();
+        var sections = new List<DocumentSection>();
 
         using var stream = new MemoryStream(content);
         using var workbook = new XLWorkbook(stream);
@@ -27,29 +31,30 @@ public sealed class ExcelDocumentParser : IDocumentParser
                 continue;
             }
 
+            var text = new StringBuilder();
             text.AppendLine($"## {worksheet.Name}");
             text.AppendLine();
 
             var rows = range.RowsUsed().ToList();
-            if (rows.Count == 0)
+            if (rows.Count > 0)
             {
-                continue;
+                var headerCells = rows[0].Cells(range.FirstColumn().ColumnNumber(), range.LastColumn().ColumnNumber()).ToList();
+                AppendMarkdownRow(text, headerCells.Select(c => c.GetFormattedString()));
+                AppendMarkdownSeparator(text, headerCells.Count);
+
+                foreach (var row in rows.Skip(1))
+                {
+                    var cells = row.Cells(range.FirstColumn().ColumnNumber(), range.LastColumn().ColumnNumber());
+                    AppendMarkdownRow(text, cells.Select(c => c.GetFormattedString()));
+                }
+
+                text.AppendLine();
             }
 
-            var headerCells = rows[0].Cells(range.FirstColumn().ColumnNumber(), range.LastColumn().ColumnNumber()).ToList();
-            AppendMarkdownRow(text, headerCells.Select(c => c.GetFormattedString()));
-            AppendMarkdownSeparator(text, headerCells.Count);
-
-            foreach (var row in rows.Skip(1))
-            {
-                var cells = row.Cells(range.FirstColumn().ColumnNumber(), range.LastColumn().ColumnNumber());
-                AppendMarkdownRow(text, cells.Select(c => c.GetFormattedString()));
-            }
-
-            text.AppendLine();
+            sections.Add(new DocumentSection(text.ToString(), SheetName: worksheet.Name));
         }
 
-        return Task.FromResult(text.ToString());
+        return Task.FromResult<IReadOnlyList<DocumentSection>>(sections);
     }
 
     private static void AppendMarkdownRow(StringBuilder text, IEnumerable<string> cellValues)

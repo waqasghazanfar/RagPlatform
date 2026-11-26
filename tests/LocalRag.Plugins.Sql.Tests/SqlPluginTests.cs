@@ -1,3 +1,4 @@
+using System.Globalization;
 using LocalRag.Data.Sql;
 using LocalRag.Shared;
 using Xunit;
@@ -32,6 +33,34 @@ public class SqlPluginTests
         }
         finally
         {
+            collector.End();
+        }
+    }
+
+    [Theory]
+    [InlineData("en-GB")]
+    [InlineData("fr-FR")]
+    [InlineData("ar-SA")]
+    public async Task ToolResults_DoNotDependOnTheServerCulture(string culture)
+    {
+        var order = new OrderRecord(123, "Acme Corp", new DateTime(2024, 1, 15), "Shipped", 1234.56m);
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(new FakeRepository(order), collector);
+        var previous = CultureInfo.CurrentCulture;
+        collector.Begin();
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+
+            var byId = await plugin.GetOrderByIdAsync(123);
+            var byCustomer = await plugin.SearchOrdersByCustomerAsync("Acme");
+
+            Assert.Equal("Order #123: customer 'Acme Corp', date 2024-01-15, status 'Shipped', total 1,234.56.", byId);
+            Assert.Equal("Order #123: status 'Shipped', date 2024-01-15, total 1,234.56.", byCustomer);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
             collector.End();
         }
     }
@@ -124,6 +153,10 @@ public class SqlPluginTests
         public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
             string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(Array.Empty<TextRow>());
 
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) =>

@@ -39,7 +39,7 @@ Describe 'Ollama device verification' {
 					if (-not $global:GpuVerificationFixture.OmitVram) { $chat.size_vram = $global:GpuVerificationFixture.ChatVram }
 					$models += [pscustomobject] $chat
 				}
-				$models += [pscustomobject] @{ name = 'nomic-embed-text:latest'; size = 300; size_vram = $global:GpuVerificationFixture.EmbeddingVram }
+				$models += [pscustomobject] @{ name = 'bge-m3:latest'; size = 300; size_vram = $global:GpuVerificationFixture.EmbeddingVram }
 				return @{ models = $models }
 			}
 			throw "Unexpected URL: $Uri"
@@ -54,7 +54,7 @@ Describe 'Ollama device verification' {
 		$output = @(& $verificationScript -ExpectedDevice Gpu)
 		$output.Count | Should Be 2
 		$output[0] | Should Be 'Verified qwen3:8b: GPU memory 800 bytes, model memory 1000 bytes.'
-		$output[1] | Should Be 'Verified nomic-embed-text: GPU memory 200 bytes, model memory 300 bytes.'
+		$output[1] | Should Be 'Verified bge-m3: GPU memory 200 bytes, model memory 300 bytes.'
 		Assert-MockCalled Invoke-RestMethod -Times 4 -Exactly -Scope It
 	}
 
@@ -64,7 +64,7 @@ Describe 'Ollama device verification' {
 		$output = @(& $verificationScript -ExpectedDevice Cpu)
 		$output.Count | Should Be 2
 		$output[0] | Should Be 'Verified qwen3:8b: GPU memory 0 bytes, model memory 1000 bytes.'
-		$output[1] | Should Be 'Verified nomic-embed-text: GPU memory 0 bytes, model memory 300 bytes.'
+		$output[1] | Should Be 'Verified bge-m3: GPU memory 0 bytes, model memory 300 bytes.'
 	}
 
 	It 'rejects CPU chat when GPU is required' {
@@ -74,7 +74,7 @@ Describe 'Ollama device verification' {
 
 	It 'rejects CPU embeddings when GPU is required' {
 		$global:GpuVerificationFixture.EmbeddingVram = 0
-		{ & $verificationScript -ExpectedDevice Gpu } | Should Throw "Model 'nomic-embed-text' is running without GPU memory; GPU execution is required."
+		{ & $verificationScript -ExpectedDevice Gpu } | Should Throw "Model 'bge-m3' is running without GPU memory; GPU execution is required."
 	}
 
 	It 'rejects GPU use when CPU is expected' {
@@ -103,7 +103,7 @@ Describe 'Ollama device verification' {
 
 	It 'rejects an empty embedding' {
 		$global:GpuVerificationFixture.EmbeddingVectors = ,@()
-		{ & $verificationScript -ExpectedDevice Gpu } | Should Throw "Embedding model 'nomic-embed-text' did not return one non-empty embedding."
+		{ & $verificationScript -ExpectedDevice Gpu } | Should Throw "Embedding model 'bge-m3' did not return one non-empty embedding."
 	}
 
 	It 'rejects a server URL with credentials' {
@@ -116,7 +116,7 @@ Describe 'Ollama device verification' {
 		$output.Count | Should Be 3
 		$output[0] | Should Be 'Detected local expected device: Gpu.'
 		$output[1] | Should Be 'Verified qwen3:8b: GPU memory 800 bytes, model memory 1000 bytes.'
-		$output[2] | Should Be 'Verified nomic-embed-text: GPU memory 200 bytes, model memory 300 bytes.'
+		$output[2] | Should Be 'Verified bge-m3: GPU memory 200 bytes, model memory 300 bytes.'
 	}
 
 	It 'rejects CPU fallback when local GPU is detected' {

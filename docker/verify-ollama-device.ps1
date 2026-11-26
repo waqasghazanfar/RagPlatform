@@ -11,7 +11,7 @@ param(
 	[string] $ChatModel = 'qwen3:8b',
 
 	[ValidateNotNullOrEmpty()]
-	[string] $EmbeddingModel = 'nomic-embed-text',
+	[string] $EmbeddingModel = 'bge-m3',
 
 	[ValidateRange(1, 600)]
 	[int] $TimeoutSeconds = 300

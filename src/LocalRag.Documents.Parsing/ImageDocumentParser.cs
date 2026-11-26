@@ -15,4 +15,7 @@ public sealed class ImageDocumentParser : IDocumentParser
         var result = await _ocrEngine.ExtractTextAsync(content, cancellationToken).ConfigureAwait(false);
         return result.Text;
     }
+
+    public async Task<IReadOnlyList<DocumentSection>> ExtractSectionsAsync(byte[] content, CancellationToken cancellationToken = default) =>
+        [new DocumentSection(await ExtractTextAsync(content, cancellationToken).ConfigureAwait(false), FromOcr: true)];
 }

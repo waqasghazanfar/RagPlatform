@@ -22,6 +22,15 @@ public sealed class SqlCitationCollector
         return list;
     }
 
+    /// <summary>
+    /// Re-establishes a scope returned by <see cref="Begin"/> in the current async flow. An async
+    /// iterator resumes on its consumer's execution context after every <c>yield return</c>, so
+    /// the scope must be re-attached before the plugin can run again.
+    /// </summary>
+    public void Attach(IReadOnlyList<Citation> scope) =>
+        _current.Value = scope as List<Citation>
+            ?? throw new ArgumentException("The scope must be one returned by Begin().", nameof(scope));
+
     public void Add(Citation citation) => _current.Value?.Add(citation);
 
     /// <summary>Ends the current scope, clearing per-flow state.</summary>

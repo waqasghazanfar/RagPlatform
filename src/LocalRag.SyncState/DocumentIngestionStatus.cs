@@ -9,6 +9,8 @@ public enum DocumentIngestionStatusCode
 
 public sealed class DocumentIngestionStatus
 {
+    public long IndexGeneration { get; set; }
+
     public string TableName { get; set; } = "";
 
     public string DocumentKey { get; set; } = "";

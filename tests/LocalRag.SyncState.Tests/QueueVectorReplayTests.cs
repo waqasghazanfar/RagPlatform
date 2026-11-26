@@ -20,6 +20,53 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
 {
     [Fact]
     [Trait("Category", "Integration")]
+    public async Task ReplacingPartAtSameSourceVersionRemovesStaleChunksWithoutTouchingOtherParts()
+    {
+        await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
+            .WithPortBinding(6334, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6334))
+            .Build();
+        await qdrant.StartAsync();
+        var vectors = new QdrantVectorStore(Options.Create(new VectorStoreOptions
+        {
+            Host = qdrant.Hostname,
+            Port = qdrant.GetMappedPublicPort(6334),
+            CollectionName = $"parts_{Guid.NewGuid():N}",
+            VectorSize = 4,
+        }), NullLogger<QdrantVectorStore>.Instance, new TestIndexGenerationStore(), new IndexGenerationContext());
+        await vectors.EnsureCollectionAsync();
+
+        try
+        {
+            var embedder = new ChunkEmbedder(new TextChunker(1, 0), new FixedEmbedder(), vectors);
+            await embedder.IngestAsync("record", "row", CitationSourceType.SqlRow, "row", "42",
+                "first stale", sourceScope: "mapping", partKey: "text:title");
+            await embedder.IngestAsync("record", "row", CitationSourceType.Document, "row", "42",
+                "attachment", sourceScope: "mapping", partKey: "file:attachment");
+            var failingEmbedder = new ChunkEmbedder(new TextChunker(1, 0), new FailSecondEmbedder(), vectors, embeddingBatchSize: 1);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failingEmbedder.IngestAsync(
+                "record", "row", CitationSourceType.SqlRow, "row", "42",
+                "partial failure", sourceScope: "mapping", partKey: "text:title"));
+            var afterFailure = await vectors.SearchAsync([1f, 0f, 0f, 0f], 10);
+            Assert.Contains(afterFailure, result => result.Chunk.Text == "stale");
+            Assert.Contains(afterFailure, result => result.Chunk.Text == "attachment");
+
+            await embedder.IngestAsync("record", "row", CitationSourceType.SqlRow, "row", "42",
+                "new", sourceScope: "mapping", partKey: "text:title");
+
+            var results = await vectors.SearchAsync([1f, 0f, 0f, 0f], 10);
+            Assert.Equal(new[] { "attachment", "new" }, results.Select(result => result.Chunk.Text).OrderBy(text => text));
+            Assert.All(results, result => Assert.Equal("42", result.Chunk.SourceVersion));
+            Assert.Equal(2, results.Select(result => result.Chunk.ReplacementToken).Distinct().Count());
+        }
+        finally
+        {
+            await vectors.DeleteCollectionAsync();
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task MatchingRowKeysInDifferentMappings_PreserveVectorsOnUpsertReplayAndDelete()
     {
         await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
@@ -33,7 +80,7 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             Port = qdrant.GetMappedPublicPort(6334),
             CollectionName = $"mapping_{Guid.NewGuid():N}",
             VectorSize = 4,
-        }), NullLogger<QdrantVectorStore>.Instance);
+        }), NullLogger<QdrantVectorStore>.Instance, new TestIndexGenerationStore(), new IndexGenerationContext());
         await vectors.EnsureCollectionAsync();
 
         var mappingA = new IngestionSourceMapping
@@ -114,7 +161,9 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             Port = qdrant.GetMappedPublicPort(6334),
             CollectionName = $"replay_{Guid.NewGuid():N}",
             VectorSize = 4,
-        }), NullLogger<QdrantVectorStore>.Instance);
+        }), NullLogger<QdrantVectorStore>.Instance,
+            provider.GetRequiredService<IIndexGenerationStore>(),
+            provider.GetRequiredService<IndexGenerationContext>());
         await vectors.EnsureCollectionAsync();
         var table = $"Documents-{Guid.NewGuid():N}";
         const string key = "row-1";
@@ -198,7 +247,9 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             Port = qdrant.GetMappedPublicPort(6334),
             CollectionName = $"stale_{Guid.NewGuid():N}",
             VectorSize = 4,
-        }), NullLogger<QdrantVectorStore>.Instance);
+        }), NullLogger<QdrantVectorStore>.Instance,
+            provider.GetRequiredService<IIndexGenerationStore>(),
+            provider.GetRequiredService<IndexGenerationContext>());
         await vectors.EnsureCollectionAsync();
         var table = $"Documents-{Guid.NewGuid():N}";
         const string key = "row-1";
@@ -334,6 +385,21 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
             Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 1f, 0f, 0f, 0f }).ToArray());
     }
 
+    private sealed class FailSecondEmbedder : ITextEmbedder
+    {
+        private int _calls;
+
+        public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default)
+        {
+            if (++_calls == 2)
+            {
+                throw new InvalidOperationException("Simulated embedding failure.");
+            }
+
+            return Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 1f, 0f, 0f, 0f }).ToArray());
+        }
+    }
+
     private sealed class BlockingEmbedder : ITextEmbedder
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -363,10 +429,22 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
         public Task<long?> GetMinimumValidChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<string>> GetSnapshotKeysAsync(string tableName, string keyColumn, int pageSize, string? afterKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<ChangedRow>> GetChangedRowsAsync(string tableName, string keyColumn, long lastVersion, long currentVersion, int pageSize, ChangedRow? after, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(Array.Empty<TextRow>());
+
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsPageAsync(string tableName, string keyColumn, string sourceColumn, int pageSize, string? afterKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<UrlRow?> GetUrlRowAsync(string tableName, string keyColumn, string sourceColumn, string key, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class TestIndexGenerationStore : IIndexGenerationStore
+    {
+        public Task<long> GetCurrentAsync(CancellationToken cancellationToken = default) => Task.FromResult(0L);
+
+        public Task<long> AdvanceAsync(long expectedCurrent, CancellationToken cancellationToken = default) =>
+            Task.FromResult(expectedCurrent + 1);
     }
 }

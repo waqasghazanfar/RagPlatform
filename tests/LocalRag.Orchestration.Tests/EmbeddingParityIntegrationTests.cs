@@ -11,7 +11,7 @@ namespace LocalRag.Orchestration.Tests;
 
 public sealed class EmbeddingParityIntegrationTests
 {
-    private const string EmbeddingModel = "nomic-embed-text";
+    private const string EmbeddingModel = "bge-m3";
     private const string DefaultOllamaEndpoint = "http://localhost:11434";
 
     [SkippableFact]

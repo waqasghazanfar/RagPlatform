@@ -18,7 +18,7 @@ namespace LocalRag.Orchestration.Tests;
 public class RagEndToEndIntegrationTests
 {
     private const string OllamaEndpoint = "http://localhost:11434";
-    private const string EmbeddingModel = "nomic-embed-text";
+    private const string EmbeddingModel = "bge-m3";
 
     private readonly ITestOutputHelper _output;
 
@@ -44,47 +44,54 @@ public class RagEndToEndIntegrationTests
         var embeddings = provider.GetRequiredService<Microsoft.Extensions.AI.IEmbeddingGenerator<string, Microsoft.Extensions.AI.Embedding<float>>>();
         var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
 
-        await vectorStore.EnsureCollectionAsync();
-
-        var chunks = new[]
+        try
         {
-            new ChunkMetadata
+            await vectorStore.EnsureCollectionAsync();
+
+            var chunks = new[]
             {
-                ChunkId = "seed-1",
-                SourceType = CitationSourceType.Document,
-                SourceKey = "acme_facts.txt",
-                Text = "The Acme Corporation was founded in 1999 by Jane Doe in Austin, Texas.",
-                Label = "acme_facts.txt",
-            },
-            new ChunkMetadata
+                new ChunkMetadata
+                {
+                    ChunkId = "seed-1",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "acme_facts.txt",
+                    Text = "The Acme Corporation was founded in 1999 by Jane Doe in Austin, Texas.",
+                    Label = "acme_facts.txt",
+                },
+                new ChunkMetadata
+                {
+                    ChunkId = "seed-2",
+                    SourceType = CitationSourceType.Document,
+                    SourceKey = "acme_products.txt",
+                    Text = "Acme's flagship product, the WidgetPro 3000, was released in 2024.",
+                    Label = "acme_products.txt",
+                },
+            };
+
+            var generated = await embeddings.GenerateAsync(chunks.Select(c => c.Text).ToList());
+            var vectors = generated.Select(v => v.Vector.ToArray()).ToList();
+
+            await vectorStore.UpsertAsync(chunks, vectors);
+
+            var response = await orchestrator.GetResponseAsync(new[]
             {
-                ChunkId = "seed-2",
-                SourceType = CitationSourceType.Document,
-                SourceKey = "acme_products.txt",
-                Text = "Acme's flagship product, the WidgetPro 3000, was released in 2024.",
-                Label = "acme_products.txt",
-            },
-        };
+                new ChatMessage { Role = ChatRole.User, Content = "When was the Acme Corporation founded?" },
+            });
 
-        var generated = await embeddings.GenerateAsync(chunks.Select(c => c.Text).ToList());
-        var vectors = generated.Select(v => v.Vector.ToArray()).ToList();
+            _output.WriteLine($"Answer: {response.Text}");
+            foreach (var citation in response.Citations)
+            {
+                _output.WriteLine($"  Citation: [{citation.SourceType}] {citation.Label} -> {citation.Reference}");
+            }
 
-        await vectorStore.UpsertAsync(chunks, vectors);
-
-        var response = await orchestrator.GetResponseAsync(new[]
-        {
-            new ChatMessage { Role = ChatRole.User, Content = "When was the Acme Corporation founded?" },
-        });
-
-        _output.WriteLine($"Answer: {response.Text}");
-        foreach (var citation in response.Citations)
-        {
-            _output.WriteLine($"  Citation: [{citation.SourceType}] {citation.Label} -> {citation.Reference}");
+            Assert.False(string.IsNullOrWhiteSpace(response.Text));
+            Assert.NotEmpty(response.Citations);
+            Assert.Contains("1999", response.Text);
         }
-
-        Assert.False(string.IsNullOrWhiteSpace(response.Text));
-        Assert.NotEmpty(response.Citations);
-        Assert.Contains("1999", response.Text);
+        finally
+        {
+            await vectorStore.DeleteCollectionAsync();
+        }
     }
 
     private static ServiceProvider BuildProvider(string chatModel)
@@ -95,7 +102,7 @@ public class RagEndToEndIntegrationTests
                 ["VectorStore:Host"] = "localhost",
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"rag_test_{Guid.NewGuid():N}",
-                ["VectorStore:VectorSize"] = "768",
+                ["VectorStore:VectorSize"] = "1024",
                 ["Llm:ProviderKind"] = "OpenAiCompatible",
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,

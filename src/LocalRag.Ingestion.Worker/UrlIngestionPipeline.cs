@@ -183,7 +183,7 @@ public sealed class UrlIngestionPipeline
         IsDue(state, currentUrl, now, _recheckInterval);
 
     private static bool IsPermanentUrlFailure(Exception exception) =>
-        exception is InvalidDataException or UriFormatException or FormatException ||
+        exception is DocumentExtractionException or InvalidDataException or UriFormatException or FormatException or NotSupportedException ||
         exception is HttpRequestException { StatusCode: { } statusCode } &&
         statusCode >= HttpStatusCode.BadRequest &&
         statusCode < HttpStatusCode.InternalServerError &&
@@ -237,7 +237,17 @@ public sealed class UrlIngestionPipeline
 
         // Validators and content hash belong to the previously indexed URL, so a changed URL
         // is fetched unconditionally and indexed as a new source.
-        await ProcessAsync(mapping, scope, urlRow, urlChanged ? null : existing, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ProcessAsync(mapping, scope, urlRow, urlChanged ? null : existing, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DocumentExtractionException exception) when (urlChanged && exception.Reason == ExtractionFailureReason.NoExtractableText)
+        {
+            // The row state now records the new (empty) URL, so a later run cannot see the change:
+            // remove the previous URL's chunks before reporting the failure.
+            await DeleteUrlVectorsIfUnusedAsync(mapping, scope, previousUrl!, urlRow.Key, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
 
         if (urlChanged)
         {
@@ -303,23 +313,7 @@ public sealed class UrlIngestionPipeline
         var hash = Convert.ToHexString(SHA256.HashData(bytes));
         var contentChanged = existing?.ContentHash != hash;
 
-        if (contentChanged)
-        {
-            var parser = _parsers.GetParser(IngestionContentKind.Url, bytes);
-            var text = await parser.ExtractTextAsync(bytes, cancellationToken).ConfigureAwait(false);
-
-            await _chunkEmbedder.IngestAsync(
-                $"{mapping.TableName}-{urlRow.Key}",
-                urlRow.Url,
-                CitationSourceType.Url,
-                IngestionLabeling.BuildLabel(mapping, urlRow.Key),
-                hash,
-                text,
-                cancellationToken,
-                scope).ConfigureAwait(false);
-        }
-
-        await _syncState.SetUrlRowStateAsync(new UrlRowSyncState
+        Task SaveStateAsync() => _syncState.SetUrlRowStateAsync(new UrlRowSyncState
         {
             MappingScope = scope,
             TableName = mapping.TableName,
@@ -330,7 +324,36 @@ public sealed class UrlIngestionPipeline
             LastModifiedUtc = responseLastModified ?? existing?.LastModifiedUtc,
             LastCheckedUtc = checkedUtc,
             LastSyncedUtc = contentChanged ? checkedUtc : existing?.LastSyncedUtc ?? checkedUtc,
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+        if (contentChanged)
+        {
+            IReadOnlyList<DocumentSection> sections;
+            try
+            {
+                sections = await _parsers.ExtractSectionsAsync(IngestionContentKind.Url, bytes, cancellationToken).ConfigureAwait(false);
+            }
+            catch (DocumentExtractionException exception) when (exception.Reason == ExtractionFailureReason.NoExtractableText)
+            {
+                // Every row sharing this URL now sees an empty representation: remove its chunks and
+                // record the hash so the page is not refetched until it changes or is due again.
+                await _chunkEmbedder.DeleteBySourceAsync(urlRow.Url, cancellationToken, scope).ConfigureAwait(false);
+                await SaveStateAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            await _chunkEmbedder.IngestAsync(
+                $"{mapping.TableName}-{urlRow.Key}",
+                urlRow.Url,
+                CitationSourceType.Url,
+                IngestionLabeling.BuildLabel(mapping, urlRow.Key),
+                hash,
+                sections,
+                cancellationToken,
+                scope).ConfigureAwait(false);
+        }
+
+        await SaveStateAsync().ConfigureAwait(false);
     }
 
     private async Task<byte[]> ReadContentAsync(string url, HttpContent content, CancellationToken cancellationToken)

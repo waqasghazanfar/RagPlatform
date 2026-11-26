@@ -1,19 +1,31 @@
 using Microsoft.EntityFrameworkCore;
+using LocalRag.Shared;
 
 namespace LocalRag.SyncState;
 
 public sealed class EfSyncStateStore : ISyncStateStore
 {
     private readonly IDbContextFactory<SyncStateDbContext> _factory;
+    private readonly IIndexGenerationStore _generations;
+    private readonly IndexGenerationContext _generationContext;
 
-    public EfSyncStateStore(IDbContextFactory<SyncStateDbContext> factory) => _factory = factory;
+    public EfSyncStateStore(
+        IDbContextFactory<SyncStateDbContext> factory,
+        IIndexGenerationStore generations,
+        IndexGenerationContext generationContext)
+    {
+        _factory = factory;
+        _generations = generations;
+        _generationContext = generationContext;
+    }
 
     public async Task<long?> GetLastChangeVersionAsync(
         string tableName,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var state = await db.TableSyncStates.FindAsync([tableName], cancellationToken).ConfigureAwait(false);
+        var state = await db.TableSyncStates.FindAsync([generation, tableName], cancellationToken).ConfigureAwait(false);
         return state?.LastChangeVersion;
     }
 
@@ -22,11 +34,12 @@ public sealed class EfSyncStateStore : ISyncStateStore
         long version,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var state = await db.TableSyncStates.FindAsync([tableName], cancellationToken).ConfigureAwait(false);
+        var state = await db.TableSyncStates.FindAsync([generation, tableName], cancellationToken).ConfigureAwait(false);
         if (state is null)
         {
-            state = new TableSyncState { TableName = tableName };
+            state = new TableSyncState { IndexGeneration = generation, TableName = tableName };
             db.TableSyncStates.Add(state);
         }
 
@@ -38,16 +51,19 @@ public sealed class EfSyncStateStore : ISyncStateStore
         string url,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await db.UrlSyncStates.FindAsync([url], cancellationToken).ConfigureAwait(false);
+        return await db.UrlSyncStates.FindAsync([generation, url], cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        var existing = await db.UrlSyncStates.FindAsync([state.Url], cancellationToken).ConfigureAwait(false);
+        var existing = await db.UrlSyncStates.FindAsync([generation, state.Url], cancellationToken).ConfigureAwait(false);
         if (existing is null)
         {
+            state.IndexGeneration = generation;
             db.UrlSyncStates.Add(state);
         }
         else
@@ -68,20 +84,23 @@ public sealed class EfSyncStateStore : ISyncStateStore
         string rowKey,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.UrlRowSyncStates
-            .FindAsync([mappingScope, tableName, rowKey], cancellationToken)
+            .FindAsync([generation, mappingScope, tableName, rowKey], cancellationToken)
             .ConfigureAwait(false);
     }
 
     public async Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var existing = await db.UrlRowSyncStates
-            .FindAsync([state.MappingScope, state.TableName, state.RowKey], cancellationToken)
+            .FindAsync([generation, state.MappingScope, state.TableName, state.RowKey], cancellationToken)
             .ConfigureAwait(false);
         if (existing is null)
         {
+            state.IndexGeneration = generation;
             db.UrlRowSyncStates.Add(state);
         }
         else
@@ -92,9 +111,34 @@ public sealed class EfSyncStateStore : ISyncStateStore
             existing.ContentHash = state.ContentHash;
             existing.LastCheckedUtc = state.LastCheckedUtc;
             existing.LastSyncedUtc = state.LastSyncedUtc;
+            existing.ConsecutiveMissingCount = state.ConsecutiveMissingCount;
+            existing.ExtractionError = state.ExtractionError;
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> GetUrlRowKeysCheckedBeforeAsync(
+        string mappingScope,
+        string tableName,
+        DateTimeOffset checkedBeforeUtc,
+        int maxCount,
+        CancellationToken cancellationToken = default)
+    {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.UrlRowSyncStates
+            .AsNoTracking()
+            .Where(e => e.IndexGeneration == generation
+                && e.MappingScope == mappingScope
+                && e.TableName == tableName
+                && (e.LastCheckedUtc == null || e.LastCheckedUtc < checkedBeforeUtc))
+            .OrderBy(e => e.LastCheckedUtc)
+            .ThenBy(e => e.RowKey)
+            .Select(e => e.RowKey)
+            .Take(maxCount)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async Task DeleteUrlRowStateAsync(
@@ -103,9 +147,11 @@ public sealed class EfSyncStateStore : ISyncStateStore
         string rowKey,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await db.UrlRowSyncStates
-            .Where(e => e.MappingScope == mappingScope && e.TableName == tableName && e.RowKey == rowKey)
+            .Where(e => e.IndexGeneration == generation
+                && e.MappingScope == mappingScope && e.TableName == tableName && e.RowKey == rowKey)
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -117,10 +163,12 @@ public sealed class EfSyncStateStore : ISyncStateStore
         string excludingRowKey,
         CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.UrlRowSyncStates
             .AnyAsync(
-                e => e.MappingScope == mappingScope
+                e => e.IndexGeneration == generation
+                    && e.MappingScope == mappingScope
                     && e.Url == url
                     && !(e.TableName == excludingTableName && e.RowKey == excludingRowKey),
                 cancellationToken)
@@ -130,10 +178,18 @@ public sealed class EfSyncStateStore : ISyncStateStore
     public async Task ClearAllAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await db.IngestionWorkItems.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await db.SqlKeylessRecords.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         db.TableSyncStates.RemoveRange(db.TableSyncStates);
         db.UrlSyncStates.RemoveRange(db.UrlSyncStates);
         db.UrlRowSyncStates.RemoveRange(db.UrlRowSyncStates);
         db.DocumentIngestionStatuses.RemoveRange(db.DocumentIngestionStatuses);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    private async Task<long> GetGenerationAsync(CancellationToken cancellationToken) =>
+        _generationContext.Current ??
+        await _generations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
 }

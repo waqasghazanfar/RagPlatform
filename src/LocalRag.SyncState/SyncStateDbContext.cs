@@ -25,6 +25,8 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<DocumentIngestionStatus> DocumentIngestionStatuses => Set<DocumentIngestionStatus>();
 
+    public DbSet<SqlKeylessRecord> SqlKeylessRecords => Set<SqlKeylessRecord>();
+
     public DbSet<Conversation> Conversations => Set<Conversation>();
 
     public DbSet<ConversationMessage> ConversationMessages => Set<ConversationMessage>();
@@ -35,26 +37,28 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
     {
         modelBuilder.Entity<TableSyncState>(entity =>
         {
-            entity.HasKey(e => e.TableName);
+            entity.HasKey(e => new { e.IndexGeneration, e.TableName });
             entity.Property(e => e.TableName).HasMaxLength(256);
         });
 
         modelBuilder.Entity<UrlSyncState>(entity =>
         {
-            entity.HasKey(e => e.Url);
+            entity.HasKey(e => new { e.IndexGeneration, e.Url });
             entity.Property(e => e.Url).HasMaxLength(2048);
         });
 
         modelBuilder.Entity<UrlRowSyncState>(entity =>
         {
-            entity.HasKey(e => new { e.MappingScope, e.TableName, e.RowKey });
+            entity.HasKey(e => new { e.IndexGeneration, e.MappingScope, e.TableName, e.RowKey });
             entity.Property(e => e.MappingScope).HasMaxLength(256);
             entity.Property(e => e.TableName).HasMaxLength(256);
             entity.Property(e => e.RowKey).HasMaxLength(512);
             entity.Property(e => e.Url).HasMaxLength(2048);
             entity.Property(e => e.ETag).HasMaxLength(512);
             entity.Property(e => e.ContentHash).HasMaxLength(128);
-            entity.HasIndex(e => new { e.MappingScope, e.Url });
+            entity.Property(e => e.ExtractionError).HasMaxLength(2048);
+            entity.HasIndex(e => new { e.IndexGeneration, e.MappingScope, e.Url });
+            entity.HasIndex(e => new { e.IndexGeneration, e.MappingScope, e.TableName, e.LastCheckedUtc });
         });
 
         modelBuilder.Entity<AdminSetting>(entity =>
@@ -80,23 +84,30 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.Operation).HasConversion<string>().HasMaxLength(24);
             entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(e => e.LastError).HasMaxLength(2048);
-            entity.HasIndex(e => new { e.MappingId, e.SourceKey })
+            entity.HasIndex(e => new { e.IndexGeneration, e.MappingId, e.SourceKey })
                 .IsUnique()
                 .HasFilter("\"Status\" = 'Pending'");
-            entity.HasIndex(e => new { e.Status, e.NotBeforeUtc, e.Id });
-            entity.HasIndex(e => new { e.Status, e.UpdatedUtc, e.Id });
-            entity.HasIndex(e => e.ClaimedUntilUtc);
+            entity.HasIndex(e => new { e.IndexGeneration, e.Status, e.NotBeforeUtc, e.Id });
+            entity.HasIndex(e => new { e.IndexGeneration, e.Status, e.UpdatedUtc, e.Id });
+            entity.HasIndex(e => new { e.IndexGeneration, e.ClaimedUntilUtc });
         });
 
         modelBuilder.Entity<DocumentIngestionStatus>(entity =>
         {
-            entity.HasKey(e => new { e.TableName, e.DocumentKey });
+            entity.HasKey(e => new { e.IndexGeneration, e.TableName, e.DocumentKey });
             entity.Property(e => e.TableName).HasMaxLength(256);
             entity.Property(e => e.DocumentKey).HasMaxLength(512);
             entity.Property(e => e.SourceVersion).HasMaxLength(128);
             entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(e => e.LastError).HasMaxLength(2048);
-            entity.HasIndex(e => new { e.Status, e.UpdatedUtc });
+            entity.HasIndex(e => new { e.IndexGeneration, e.Status, e.UpdatedUtc });
+        });
+
+        modelBuilder.Entity<SqlKeylessRecord>(entity =>
+        {
+            entity.HasKey(e => new { e.IndexGeneration, e.TableName, e.RecordKey });
+            entity.Property(e => e.TableName).HasMaxLength(256);
+            entity.Property(e => e.RecordKey).HasMaxLength(64);
         });
 
         modelBuilder.Entity<Conversation>(entity =>

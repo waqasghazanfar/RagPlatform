@@ -191,6 +191,37 @@ public sealed class UrlIngestionPipelineTests
     }
 
     [Fact]
+    public async Task ProcessQueuedAsync_UrlChangeToEmptyPageDeletesOldAndNewUrlVectors()
+    {
+        const string oldUrl = "https://example.test/old";
+        const string newUrl = "https://example.test/new-empty";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", oldUrl, "hash-old", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var handler = new CallbackHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body> </body></html>", Encoding.UTF8, "text/html"),
+        }));
+        using var http = new HttpClient(handler);
+        var vectorStore = new RecordingVectorStore();
+        var pipeline = CreatePipeline([new UrlRow("doc-1", newUrl)], syncState, http, vectorStore);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = UrlVersion(newUrl),
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.PermanentFailure);
+        Assert.Empty(vectorStore.UpsertedChunks);
+        Assert.Equal(
+            new[] { newUrl, oldUrl },
+            vectorStore.Deletes.Where(delete => delete.ExceptVersion is null).Select(delete => delete.SourceKey));
+        Assert.Equal(newUrl, State(syncState, "doc-1").Url);
+    }
+
+    [Fact]
     public async Task ProcessQueuedAsync_NotModifiedWithoutStoredHashIsTransientFailure()
     {
         const string url = "https://example.test/no-hash";
@@ -230,6 +261,41 @@ public sealed class UrlIngestionPipelineTests
 
         Assert.False(result.Succeeded);
         Assert.True(result.PermanentFailure);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_EmptyPageIsPermanentFailure_RemovesChunksAndIsNotRefailedUntilChanged()
+    {
+        const string url = "https://example.test/empty";
+        var handler = new CallbackHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html><body>   </body></html>", Encoding.UTF8, "text/html"),
+        }));
+        using var http = new HttpClient(handler);
+        var syncState = new FakeSyncStateStore();
+        var vectorStore = new RecordingVectorStore();
+        var pipeline = CreatePipeline([new UrlRow("doc-1", url)], syncState, http, vectorStore);
+        var workItem = new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = UrlVersion(url),
+            Operation = IngestionWorkOperation.Upsert,
+        };
+
+        var first = await pipeline.ProcessQueuedAsync(CreateMapping(), workItem);
+
+        Assert.False(first.Succeeded);
+        Assert.True(first.PermanentFailure);
+        Assert.Contains(nameof(ExtractionFailureReason.NoExtractableText), first.Error, StringComparison.Ordinal);
+        Assert.Empty(vectorStore.UpsertedChunks);
+        Assert.Contains(vectorStore.Deletes, delete => delete.SourceKey == url && delete.ExceptVersion is null && delete.Scope == Scope);
+        Assert.NotNull(State(syncState, "doc-1").ContentHash);
+
+        State(syncState, "doc-1").LastCheckedUtc = DateTimeOffset.UtcNow.AddDays(-2);
+        var recheck = await pipeline.ProcessQueuedAsync(CreateMapping(), workItem);
+
+        Assert.True(recheck.Succeeded);
     }
 
     [Fact]
@@ -455,7 +521,9 @@ public sealed class UrlIngestionPipelineTests
             string sourceKey,
             string? exceptVersion = null,
             CancellationToken cancellationToken = default,
-            string? sourceScope = null)
+            string? sourceScope = null,
+            string? partKey = null,
+            string? exceptReplacementToken = null)
         {
             Deletes.Add((sourceKey, exceptVersion, sourceScope));
             return Task.CompletedTask;
@@ -504,6 +572,20 @@ public sealed class UrlIngestionPipelineTests
             RowStates[(state.MappingScope, state.TableName, state.RowKey)] = state;
             return Task.CompletedTask;
         }
+
+        public Task<IReadOnlyList<string>> GetUrlRowKeysCheckedBeforeAsync(
+            string mappingScope,
+            string tableName,
+            DateTimeOffset checkedBeforeUtc,
+            int maxCount,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(RowStates.Values
+                .Where(state => state.MappingScope == mappingScope && state.TableName == tableName &&
+                    (state.LastCheckedUtc is null || state.LastCheckedUtc < checkedBeforeUtc))
+                .OrderBy(state => state.LastCheckedUtc)
+                .Select(state => state.RowKey)
+                .Take(maxCount)
+                .ToList());
 
         public Task DeleteUrlRowStateAsync(
             string mappingScope,
@@ -570,6 +652,10 @@ public sealed class UrlIngestionPipelineTests
             IReadOnlyList<string> keys,
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(Array.Empty<TextRow>());
+
 
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName,

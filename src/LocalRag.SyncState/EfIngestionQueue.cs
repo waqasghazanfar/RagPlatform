@@ -1,8 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using LocalRag.Shared;
 
 namespace LocalRag.SyncState;
 
-public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> contextFactory)
+public sealed class EfIngestionQueue(
+    IDbContextFactory<SyncStateDbContext> contextFactory,
+    IIndexGenerationStore generations,
+    IndexGenerationContext generationContext)
     : IIngestionQueue
 {
     private const int MaximumErrorLength = 2048;
@@ -23,14 +27,15 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
             throw new ArgumentOutOfRangeException(nameof(operation));
         }
 
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO "IngestionWorkItems"
-                ("MappingId", "SourceKey", "SourceVersion", "Operation", "Status", "Attempts", "NotBeforeUtc", "ClaimedUntilUtc", "ClaimToken", "LastError", "CreatedUtc", "UpdatedUtc")
+                ("IndexGeneration", "MappingId", "SourceKey", "SourceVersion", "Operation", "Status", "Attempts", "NotBeforeUtc", "ClaimedUntilUtc", "ClaimToken", "LastError", "CreatedUtc", "UpdatedUtc")
             VALUES
-                ({mappingId}, {sourceKey}, {sourceVersion}, {operation.ToString()}, 'Pending', 0, {now}, NULL, NULL, NULL, {now}, {now})
-            ON CONFLICT ("MappingId", "SourceKey") WHERE "Status" = 'Pending'
+                ({indexGeneration}, {mappingId}, {sourceKey}, {sourceVersion}, {operation.ToString()}, 'Pending', 0, {now}, NULL, NULL, NULL, {now}, {now})
+            ON CONFLICT ("IndexGeneration", "MappingId", "SourceKey") WHERE "Status" = 'Pending'
             DO UPDATE SET
                 "SourceVersion" = EXCLUDED."SourceVersion",
                 "Operation" = EXCLUDED."Operation",
@@ -55,6 +60,7 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
             throw new ArgumentOutOfRangeException(nameof(claimDuration), "Claim duration must be positive and no longer than one hour.");
         }
 
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         var claimedUntil = now.Add(claimDuration);
         var claimToken = Guid.NewGuid();
@@ -65,16 +71,17 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
                 WITH candidates AS (
                     SELECT item."Id"
                     FROM "IngestionWorkItems" AS item
-                    WHERE
+                    WHERE item."IndexGeneration" = {indexGeneration} AND (
                         (item."Status" = 'Pending'
                             AND item."NotBeforeUtc" <= {now}
                             AND NOT EXISTS (
                                 SELECT 1
                                 FROM "IngestionWorkItems" AS active
-                                WHERE active."MappingId" = item."MappingId"
+                                WHERE active."IndexGeneration" = item."IndexGeneration"
+                                    AND active."MappingId" = item."MappingId"
                                     AND active."SourceKey" = item."SourceKey"
                                     AND active."Status" = 'Claimed'))
-                        OR (item."Status" = 'Claimed' AND item."ClaimedUntilUtc" <= {now})
+                        OR (item."Status" = 'Claimed' AND item."ClaimedUntilUtc" <= {now}))
                     ORDER BY item."Id"
                     LIMIT {maxCount}
                     FOR UPDATE SKIP LOCKED
@@ -168,14 +175,18 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
     public async Task<IngestionQueueMetrics> GetMetricsAsync(
         CancellationToken cancellationToken = default)
     {
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
-        var pendingCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.Pending, cancellationToken).ConfigureAwait(false);
-        var claimedCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.Claimed, cancellationToken).ConfigureAwait(false);
-        var deadLetteredCount = await db.IngestionWorkItems.CountAsync(item => item.Status == IngestionWorkItemStatus.DeadLettered, cancellationToken).ConfigureAwait(false);
+        var pendingCount = await db.IngestionWorkItems.CountAsync(
+            item => item.IndexGeneration == indexGeneration && item.Status == IngestionWorkItemStatus.Pending, cancellationToken).ConfigureAwait(false);
+        var claimedCount = await db.IngestionWorkItems.CountAsync(
+            item => item.IndexGeneration == indexGeneration && item.Status == IngestionWorkItemStatus.Claimed, cancellationToken).ConfigureAwait(false);
+        var deadLetteredCount = await db.IngestionWorkItems.CountAsync(
+            item => item.IndexGeneration == indexGeneration && item.Status == IngestionWorkItemStatus.DeadLettered, cancellationToken).ConfigureAwait(false);
         var oldest = await db.IngestionWorkItems
             .AsNoTracking()
-            .Where(item => item.Status == IngestionWorkItemStatus.Pending)
+            .Where(item => item.IndexGeneration == indexGeneration && item.Status == IngestionWorkItemStatus.Pending)
             .OrderBy(item => item.CreatedUtc)
             .Select(item => (DateTimeOffset?)item.CreatedUtc)
             .FirstOrDefaultAsync(cancellationToken)
@@ -199,10 +210,11 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
             throw new ArgumentOutOfRangeException(nameof(maxCount), $"Result count must be between 1 and {MaximumClaimCount}.");
         }
 
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.IngestionWorkItems
             .AsNoTracking()
-            .Where(item => item.Status == IngestionWorkItemStatus.DeadLettered)
+            .Where(item => item.IndexGeneration == indexGeneration && item.Status == IngestionWorkItemStatus.DeadLettered)
             .OrderByDescending(item => item.UpdatedUtc)
             .ThenByDescending(item => item.Id)
             .Take(maxCount)
@@ -238,11 +250,13 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
         long id,
         CancellationToken cancellationToken = default)
     {
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var item = await db.IngestionWorkItems
             .AsNoTracking()
             .SingleOrDefaultAsync(
-                candidate => candidate.Id == id && candidate.Status == IngestionWorkItemStatus.DeadLettered,
+                candidate => candidate.Id == id && candidate.IndexGeneration == indexGeneration &&
+                             candidate.Status == IngestionWorkItemStatus.DeadLettered,
                 cancellationToken)
             .ConfigureAwait(false);
         if (item is null)
@@ -253,6 +267,7 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
         var superseded = await db.IngestionWorkItems
             .AsNoTracking()
             .AnyAsync(other => other.Id != item.Id &&
+                               other.IndexGeneration == indexGeneration &&
                                other.MappingId == item.MappingId &&
                                other.SourceKey == item.SourceKey &&
                                (other.Status == IngestionWorkItemStatus.Pending ||
@@ -338,4 +353,8 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
     private static string BoundError(string error) => error.Length <= MaximumErrorLength
         ? error
         : error[..MaximumErrorLength];
+
+    private async Task<long> GetGenerationAsync(CancellationToken cancellationToken) =>
+        generationContext.Current ??
+        await generations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
 }

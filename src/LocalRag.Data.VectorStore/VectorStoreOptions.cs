@@ -26,10 +26,10 @@ public sealed class VectorStoreOptions
     public string CollectionName { get; init; } = "localrag";
 
     /// <summary>
-    /// Dimensionality of the embedding vectors. This must match the embedding
-    /// model configured in Phase 2 (e.g. 768 for <c>nomic-embed-text</c>).
+    /// Dimensionality of the embedding vectors. This must match the configured
+    /// embedding model (1024 for <c>bge-m3</c>, chosen by the ML.0 evaluation).
     /// </summary>
-    public ulong VectorSize { get; init; } = 768;
+    public ulong VectorSize { get; init; } = 1024;
 
     /// <summary>Distance metric used for similarity search.</summary>
     public Distance Distance { get; init; } = Distance.Cosine;

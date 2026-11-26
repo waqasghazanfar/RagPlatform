@@ -26,6 +26,18 @@ public sealed class PdfDocumentParser : IDocumentParser
     public async Task<string> ExtractTextAsync(byte[] content, CancellationToken cancellationToken = default)
     {
         var text = new StringBuilder();
+        foreach (var section in await ExtractSectionsAsync(content, cancellationToken).ConfigureAwait(false))
+        {
+            text.AppendLine(section.Text);
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>Returns one section per page that has native or OCR text, numbered from 1.</summary>
+    public async Task<IReadOnlyList<DocumentSection>> ExtractSectionsAsync(byte[] content, CancellationToken cancellationToken = default)
+    {
+        var sections = new List<DocumentSection>();
 
         using (var document = PdfDocument.Open(content))
         {
@@ -35,7 +47,7 @@ public sealed class PdfDocumentParser : IDocumentParser
 
                 if (!string.IsNullOrWhiteSpace(page.Text))
                 {
-                    text.AppendLine(page.Text);
+                    sections.Add(new DocumentSection(page.Text, page.Number));
                     continue;
                 }
 
@@ -53,11 +65,11 @@ public sealed class PdfDocumentParser : IDocumentParser
                     "OCR for page {PageNumber} completed with mean confidence {Confidence:P0}.",
                     page.Number, ocrResult.Confidence);
 
-                text.AppendLine(ocrResult.Text);
+                sections.Add(new DocumentSection(ocrResult.Text, page.Number, FromOcr: true));
             }
         }
 
-        return text.ToString();
+        return sections;
     }
 
     private async Task<OcrResult> RunOcrOnPageAsync(byte[] pdfContent, int pageNumber, CancellationToken cancellationToken)

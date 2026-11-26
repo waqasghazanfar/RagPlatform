@@ -23,4 +23,9 @@ public sealed class Citation
 
     /// <summary>Resolvable reference: row id, doc chunk id, or URL depending on <see cref="SourceType"/>.</summary>
     public required string Reference { get; init; }
+
+    /// <summary>True when <paramref name="reference"/> is an absolute HTTP(S) address that is safe to render as a link.</summary>
+    public static bool IsWebLink(string? reference) =>
+        Uri.TryCreate(reference, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 }

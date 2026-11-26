@@ -39,18 +39,25 @@ public class ChatOrchestratorIntegrationTests
 
         using var provider = BuildServiceProvider(model);
         var vectorStore = provider.GetRequiredService<IVectorStore>();
-        await vectorStore.EnsureCollectionAsync();
-        var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
-
-        var response = await orchestrator.GetResponseAsync(new[]
+        try
         {
-            new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
-        });
+            await vectorStore.EnsureCollectionAsync();
+            var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
 
-        _output.WriteLine($"Ollama answer: {response.Text}");
-        _output.WriteLine($"Citations: {response.Citations.Count}");
+            var response = await orchestrator.GetResponseAsync(new[]
+            {
+                new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
+            });
 
-        Assert.False(string.IsNullOrWhiteSpace(response.Text));
+            _output.WriteLine($"Ollama answer: {response.Text}");
+            _output.WriteLine($"Citations: {response.Citations.Count}");
+
+            Assert.False(string.IsNullOrWhiteSpace(response.Text));
+        }
+        finally
+        {
+            await vectorStore.DeleteCollectionAsync();
+        }
     }
 
     [SkippableFact]
@@ -68,29 +75,36 @@ public class ChatOrchestratorIntegrationTests
 
         using var provider = BuildServiceProvider(model);
         var vectorStore = provider.GetRequiredService<IVectorStore>();
-        await vectorStore.EnsureCollectionAsync();
-        var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
-        var text = new System.Text.StringBuilder();
-        IReadOnlyList<Citation>? citations = null;
+        try
+        {
+            await vectorStore.EnsureCollectionAsync();
+            var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
+            var text = new System.Text.StringBuilder();
+            IReadOnlyList<Citation>? citations = null;
 
-        await foreach (var update in orchestrator.StreamResponseAsync(new[]
-        {
-            new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
-        }))
-        {
-            if (update.Text is not null)
+            await foreach (var update in orchestrator.StreamResponseAsync(new[]
             {
-                text.Append(update.Text);
+                new ChatMessage { Role = ChatRole.User, Content = "Reply with exactly the word: hello" },
+            }))
+            {
+                if (update.Text is not null)
+                {
+                    text.Append(update.Text);
+                }
+
+                if (update.Citations is not null)
+                {
+                    citations = update.Citations;
+                }
             }
 
-            if (update.Citations is not null)
-            {
-                citations = update.Citations;
-            }
+            Assert.False(string.IsNullOrWhiteSpace(text.ToString()));
+            Assert.NotNull(citations);
         }
-
-        Assert.False(string.IsNullOrWhiteSpace(text.ToString()));
-        Assert.NotNull(citations);
+        finally
+        {
+            await vectorStore.DeleteCollectionAsync();
+        }
     }
 
     private static ServiceProvider BuildServiceProvider(string model)
@@ -101,11 +115,11 @@ public class ChatOrchestratorIntegrationTests
                 ["VectorStore:Host"] = "localhost",
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"chat_test_{Guid.NewGuid():N}",
-                ["VectorStore:VectorSize"] = "768",
+                ["VectorStore:VectorSize"] = "1024",
                 ["Llm:ProviderKind"] = "OpenAiCompatible",
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = model,
-                ["Llm:EmbeddingModelId"] = "nomic-embed-text",
+                ["Llm:EmbeddingModelId"] = "bge-m3",
                 ["Llm:ReasoningEffort"] = "none",
                 ["SystemInstruction:InstructionText"] = "You are a helpful assistant.",
             })

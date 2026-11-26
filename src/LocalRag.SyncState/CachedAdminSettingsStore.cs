@@ -14,12 +14,23 @@ public sealed class CachedAdminSettingsStore(
         LocalCacheExpiration = TimeSpan.FromSeconds(30),
     };
 
-    public async Task<string?> GetAsync(string key, CancellationToken cancellationToken = default) =>
-        await cache.GetOrCreateAsync(
+    public async Task<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    {
+        if (key is AdminSettingKeys.ActiveUserSqlConnectionString
+            or AdminSettingKeys.PendingUserSqlConnectionString
+            or AdminSettingKeys.AppliedSqlConnectionRequest
+            or AdminSettingKeys.PendingSourceSelection
+            or AdminSettingKeys.IngestionSources)
+        {
+            return await inner.GetAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await cache.GetOrCreateAsync(
             GetCacheKey(key),
             token => new ValueTask<string?>(inner.GetAsync(key, token)),
             CacheOptions,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
 
     public async Task SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
@@ -39,8 +50,13 @@ public sealed class CachedAdminSettingsStore(
         {
             return secretProtector.Unprotect(encrypted);
         }
-        catch (CryptographicException)
+        catch (CryptographicException exception)
         {
+            if (key is AdminSettingKeys.ActiveUserSqlConnectionString or AdminSettingKeys.PendingUserSqlConnectionString)
+            {
+                throw new InvalidOperationException("The saved SQL connection could not be decrypted.", exception);
+            }
+
             return null;
         }
     }

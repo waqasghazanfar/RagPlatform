@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Net;
 using LocalRag.Data.Sql;
 using LocalRag.Data.VectorStore;
 using LocalRag.Documents.Parsing;
@@ -8,6 +9,7 @@ using LocalRag.SyncState;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using OpenAI;
@@ -47,6 +49,9 @@ public static class ServiceCollectionExtensions
         services.AddSyncState(
             configuration["State:ConnectionString"] ?? "",
             configuration["State:PasswordFile"]);
+        services.Replace(ServiceDescriptor.Singleton<ISqlConnectionStringProvider>(sp => new DbSqlConnectionStringProvider(
+            sp.GetRequiredService<IAdminSettingsStore>(),
+            new ConfiguredSqlConnectionStringProvider(sp.GetRequiredService<IOptions<SqlRepositoryOptions>>()).ConnectionString)));
         services.AddDocumentParsing();
         services.AddVectorStore(configuration);
 
@@ -113,6 +118,27 @@ public static class ServiceCollectionExtensions
             options.EmbeddingBatchSize));
         services.AddSingleton<BlobIngestionPipeline>();
         services.AddSingleton<UrlIngestionPipeline>();
+        services.AddSingleton<IValidateOptions<IngestionOptions>, IngestionOptionsValidator>();
+        services.AddOptions<IngestionOptions>().ValidateOnStart();
+        services.AddSingleton<FileSourceRegistry>();
+        services.AddHttpClient(FileDownloader.HttpClientName)
+            .ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                // Redirects are followed by FileDownloader, only to allowed hosts; no cookies are kept between files.
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                AutomaticDecompression = DecompressionMethods.All,
+            })
+            .AddStandardResilienceHandler(options =>
+            {
+                options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(100);
+                options.TotalRequestTimeout.Timeout = TimeSpan.FromMinutes(5);
+                options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(200);
+            });
+        services.AddSingleton<FileDownloader>();
+        services.AddSingleton<FileLinkIngestionPipeline>();
+        services.AddSingleton<SqlRecordIngestionPipeline>();
         services.AddSingleton<IIngestionWorkItemProcessor, RoutedIngestionWorkItemProcessor>();
         services.AddSingleton<IngestionQueueProcessor>();
         services.AddSingleton<IngestionDetectorRunner>();

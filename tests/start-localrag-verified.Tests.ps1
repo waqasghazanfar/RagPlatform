@@ -6,7 +6,7 @@ Describe 'Verified LocalRag launcher' {
 			ChatVram = 800
 			EmbeddingVram = 200
 			ChatModel = 'qwen3:8b'
-			EmbeddingModel = 'nomic-embed-text:latest'
+			EmbeddingModel = 'bge-m3:latest'
 			Offline = $false
 			OriginalPath = $env:PATH
 		}
@@ -56,8 +56,8 @@ Describe 'Verified LocalRag launcher' {
 		$arguments | Should Match '--Llm:ProviderKind=OpenAiCompatible'
 		$arguments | Should Match '--Llm:Endpoint=http://127\.0\.0\.1:21436/v1'
 		$arguments | Should Match '--Llm:ModelId=qwen3:8b'
-		$arguments | Should Match '--Llm:EmbeddingModelId=nomic-embed-text'
-		$arguments | Should Match '--Ingestion:EmbeddingModel=nomic-embed-text'
+		$arguments | Should Match '--Llm:EmbeddingModelId=bge-m3'
+		$arguments | Should Match '--Ingestion:EmbeddingModel=bge-m3'
 	}
 
 	It 'starts the worker with the verified endpoint and embedding model' {
@@ -65,7 +65,7 @@ Describe 'Verified LocalRag launcher' {
 		$arguments = Get-Content -Raw $env:LOCALRAG_TEST_ARG_FILE
 		$arguments | Should Match 'LocalRag.Ingestion.Worker.csproj'
 		$arguments | Should Match '--Ingestion:OllamaEndpoint=http://127\.0\.0\.1:21436'
-		$arguments | Should Match '--Ingestion:EmbeddingModel=nomic-embed-text'
+		$arguments | Should Match '--Ingestion:EmbeddingModel=bge-m3'
 	}
 
 	It 'uses the same custom models for verification and application startup' {
@@ -87,7 +87,7 @@ Describe 'Verified LocalRag launcher' {
 
 	It 'does not launch either service after a GPU residency failure' {
 		$global:VerifiedLauncherFixture.EmbeddingVram = 0
-		{ & $launcher -Service Web } | Should Throw "Model 'nomic-embed-text' is running without GPU memory; GPU execution is required."
+		{ & $launcher -Service Web } | Should Throw "Model 'bge-m3' is running without GPU memory; GPU execution is required."
 		Test-Path $env:LOCALRAG_TEST_ARG_FILE | Should Be $false
 	}
 

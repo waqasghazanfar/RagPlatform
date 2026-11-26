@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Like the web project: `dotnet run` uses the project folder as content root, so
+         appsettings*.json and relative paths in them (for example Sql:PasswordFile) resolve. -->
+    <RunWorkingDirectory>$(MSBuildProjectDirectory)</RunWorkingDirectory>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,6 +17,10 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     <PackageReference Include="OpenAI" />
     <PackageReference Include="Tesseract.Data.English" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LocalRag.Ingestion.Worker.Tests" />
   </ItemGroup>
 
   <ItemGroup>

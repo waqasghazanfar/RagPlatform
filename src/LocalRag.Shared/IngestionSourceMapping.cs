@@ -11,7 +11,20 @@ public enum IngestionContentKind
     Url,
     Excel,
     Csv,
-    Image
+    Image,
+
+    /// <summary>A text, HTML or XML column (char, nchar, varchar, nvarchar, text, ntext or xml); markup is stripped.</summary>
+    Text,
+
+    /// <summary>
+    /// A string column holding a file path or link (relative path, backslash or prefixed network path, or URL),
+    /// resolved against the configured file source named by <see cref="IngestionSourceMapping.FileSource"/> and
+    /// downloaded over HTTP(S). The file's format is detected from its content.
+    /// </summary>
+    FileLink,
+
+    /// <summary>A SQL record assembled from several selected scalar columns.</summary>
+    SqlRecord
 }
 
 /// <summary>
@@ -26,14 +39,36 @@ public sealed class IngestionSourceMapping
 
     public required string KeyColumn { get; init; }
 
-    /// <summary>Column holding the VARBINARY blob or the URL string, depending on <see cref="ContentKind"/>.</summary>
+    /// <summary>Column holding the VARBINARY blob, the URL string or the text, depending on <see cref="ContentKind"/>.</summary>
     public required string SourceColumn { get; init; }
 
     public required IngestionContentKind ContentKind { get; init; }
 
     /// <summary>
     /// Template used to build a human-readable citation label, e.g. "{TableName} #{KeyValue}".
-    /// Placeholders are resolved by the ingestion pipeline at chunk-build time.
+    /// Placeholders are resolved by the ingestion pipeline at chunk-build time; file-link mappings
+    /// also support <c>{FileName}</c>.
     /// </summary>
     public required string CitationLabelTemplate { get; init; }
+
+    /// <summary>
+    /// For <see cref="IngestionContentKind.FileLink"/> mappings: the id of the <c>Ingestion:FileSources</c>
+    /// entry (base URL, allowed hosts, authentication) that resolves and downloads the linked files.
+    /// </summary>
+    public string? FileSource { get; init; }
+
+    /// <summary>Catalog-selected fields for a <see cref="IngestionContentKind.SqlRecord"/> mapping.</summary>
+    public IReadOnlyList<string> RecordColumns { get; init; } = Array.Empty<string>();
+
+    public string? SchemaName { get; init; }
+
+    public string? ObjectName { get; init; }
+
+    public string? RecordKeyColumn { get; init; }
+
+    /// <summary>Catalog primary-key columns, in column order, for encoded record keys.</summary>
+    public IReadOnlyList<string> RecordKeyColumns { get; init; } = Array.Empty<string>();
+
+    /// <summary>Use content identities and full scans when a table has no suitable primary key.</summary>
+    public bool IsKeylessRecord { get; init; }
 }

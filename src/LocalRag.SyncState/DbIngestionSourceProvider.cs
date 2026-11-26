@@ -6,7 +6,7 @@ namespace LocalRag.SyncState;
 /// <summary>
 /// Reads <see cref="IngestionSourceMapping"/> records from the admin settings
 /// database (JSON under <see cref="AdminSettingKeys.IngestionSources"/>), falling
-/// back to the statically-configured list when unset or malformed.
+/// back to the statically-configured list only when unset.
 /// </summary>
 public sealed class DbIngestionSourceProvider : IIngestionSourceProvider
 {
@@ -30,11 +30,12 @@ public sealed class DbIngestionSourceProvider : IIngestionSourceProvider
 
         try
         {
-            return JsonSerializer.Deserialize<List<IngestionSourceMapping>>(json) ?? _fallback;
+            return JsonSerializer.Deserialize<List<IngestionSourceMapping>>(json)
+                ?? throw new InvalidOperationException("The saved ingestion source selection is null.");
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-            return _fallback;
+            throw new InvalidOperationException("The saved ingestion source selection is invalid.", exception);
         }
     }
 }

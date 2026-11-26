@@ -22,6 +22,17 @@ public interface ISyncStateStore
 
     Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Row keys of a mapping whose last check is older than <paramref name="checkedBeforeUtc"/>, oldest first,
+    /// so linked files are rechecked even when their records do not change.
+    /// </summary>
+    Task<IReadOnlyList<string>> GetUrlRowKeysCheckedBeforeAsync(
+        string mappingScope,
+        string tableName,
+        DateTimeOffset checkedBeforeUtc,
+        int maxCount,
+        CancellationToken cancellationToken = default);
+
     Task DeleteUrlRowStateAsync(
         string mappingScope,
         string tableName,

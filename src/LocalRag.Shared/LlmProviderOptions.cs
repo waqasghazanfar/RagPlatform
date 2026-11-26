@@ -22,7 +22,7 @@ public sealed class LlmProviderOptions
     // Legacy flat keys remain supported as fallbacks for existing deployments.
     public string Endpoint { get; init; } = "";
     public string ModelId { get; init; } = "";
-    public string EmbeddingModelId { get; init; } = "nomic-embed-text";
+    public string EmbeddingModelId { get; init; } = "bge-m3";
     public string? ApiKey { get; init; }
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromMinutes(5);
 

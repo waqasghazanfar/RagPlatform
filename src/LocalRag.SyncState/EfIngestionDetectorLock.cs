@@ -1,9 +1,13 @@
 using System.Data;
+using LocalRag.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace LocalRag.SyncState;
 
-public sealed class EfIngestionDetectorLock(IDbContextFactory<SyncStateDbContext> contextFactory)
+public sealed class EfIngestionDetectorLock(
+    IDbContextFactory<SyncStateDbContext> contextFactory,
+    IIndexGenerationStore generations,
+    IndexGenerationContext generationContext)
     : IIngestionDetectorLock
 {
     private const long LockId = 0x4C6F63616C526167;
@@ -27,7 +31,9 @@ public sealed class EfIngestionDetectorLock(IDbContextFactory<SyncStateDbContext
                 ?? throw new InvalidOperationException("PostgreSQL returned no advisory-lock result."));
             if (acquired)
             {
-                return new AdvisoryLockLease(db, LockId);
+                var generation = generationContext.Current ??
+                    await generations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+                return new AdvisoryLockLease(db, LockId, generation);
             }
 
             await db.DisposeAsync().ConfigureAwait(false);
@@ -40,9 +46,9 @@ public sealed class EfIngestionDetectorLock(IDbContextFactory<SyncStateDbContext
         }
     }
 
-    private sealed class AdvisoryLockLease(SyncStateDbContext db, long lockId) : IIngestionDetectionStore
+    private sealed class AdvisoryLockLease(SyncStateDbContext db, long lockId, long indexGeneration) : IIngestionDetectionStore
     {
-        private readonly EfIngestionDetectionStore _store = new(db.Database.GetDbConnection());
+        private readonly EfIngestionDetectionStore _store = new(db.Database.GetDbConnection(), indexGeneration);
 
         public Task EnqueueBatchAsync(IReadOnlyList<DetectedIngestionWorkItem> items, CancellationToken cancellationToken = default) =>
             _store.EnqueueBatchAsync(items, cancellationToken);

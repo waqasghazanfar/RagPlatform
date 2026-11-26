@@ -27,7 +27,7 @@ else
             @foreach (var entry in _entries)
             {
                 <div class="chat-message @(entry.IsUser ? "user" : "assistant")">
-                    <div class="chat-bubble">@entry.Text</div>
+                    <div class="chat-bubble" dir="auto" lang="@ScriptLanguageDetector.Detect(entry.Text)">@entry.Text</div>
 
                     @if (!entry.IsUser && entry.Citations.Count > 0)
                     {
@@ -36,14 +36,14 @@ else
                             <ul>
                                 @foreach (var citation in entry.Citations)
                                 {
-                                    <li>
-                                        @if (citation.SourceType == CitationSourceType.Url)
+                                    <li dir="auto" lang="@ScriptLanguageDetector.Detect(citation.Label)">
+                                        @if (Citation.IsWebLink(citation.Reference))
                                         {
-                                            <a href="@citation.Reference" target="_blank" rel="noopener">@citation.Label</a>
+                                            <a href="@citation.Reference" target="_blank" rel="noopener"><bdi>@citation.Label</bdi></a>
                                         }
                                         else
                                         {
-                                            <span title="@citation.Reference">@citation.Label</span>
+                                            <bdi title="@citation.Reference">@citation.Label</bdi>
                                         }
                                     </li>
                                 }
@@ -62,8 +62,8 @@ else
         </div>
 
         <div class="chat-input">
-            <input @bind="_draft" @bind:event="oninput" @onkeydown="OnKeyDownAsync"
-                   placeholder="Ask a question..." disabled="@_isBusy" />
+            <input @bind="_draft" @bind:event="oninput" @onkeydown="OnKeyDownAsync" dir="auto"
+                   lang="@ScriptLanguageDetector.Detect(_draft)" placeholder="Ask a question..." disabled="@_isBusy" />
             <button class="btn btn-primary" @onclick="SendAsync" disabled="@_isBusy">Send</button>
             @if (_isBusy)
             {

@@ -18,6 +18,8 @@ public sealed class IngestionWorkItem
 {
     public long Id { get; set; }
 
+    public long IndexGeneration { get; set; }
+
     public required string MappingId { get; set; }
 
     public required string SourceKey { get; set; }

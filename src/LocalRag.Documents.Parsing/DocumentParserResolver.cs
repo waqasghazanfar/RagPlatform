@@ -1,6 +1,13 @@
+using System.Xml;
+using ClosedXML.Excel.Exceptions;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Exceptions;
+using UglyToad.PdfPig.Fonts;
 
 namespace LocalRag.Documents.Parsing;
 
@@ -31,6 +38,7 @@ public sealed class DocumentParserResolver
             [IngestionContentKind.Excel] = excelParser,
             [IngestionContentKind.Csv] = csvParser,
             [IngestionContentKind.Image] = imageParser,
+            [IngestionContentKind.Text] = htmlParser,
         };
     }
 
@@ -48,8 +56,74 @@ public sealed class DocumentParserResolver
     public IDocumentParser GetParser(IngestionContentKind hint, byte[] content)
     {
         ArgumentNullException.ThrowIfNull(content);
-        var format = DocumentFormatDetector.Detect(content);
+        return Resolve(hint, DocumentFormatDetector.Detect(content));
+    }
 
+    /// <summary>
+    /// The ingestion entry point: detects the format from the bytes, extracts the text with the
+    /// matching parser, and turns encrypted, unreadable or empty content into a
+    /// <see cref="DocumentExtractionException"/> with a reason, so no document is silently
+    /// "indexed" with zero chunks. Unsupported formats throw <see cref="UnsupportedDocumentFormatException"/>.
+    /// </summary>
+    public async Task<string> ExtractTextAsync(
+        IngestionContentKind hint,
+        byte[] content,
+        CancellationToken cancellationToken = default)
+    {
+        var sections = await ExtractSectionsAsync(hint, content, cancellationToken).ConfigureAwait(false);
+        return string.Join(Environment.NewLine, sections.Select(section => section.Text));
+    }
+
+    /// <summary>
+    /// Same contract as <see cref="ExtractTextAsync"/>, returning the document's pages or sheets
+    /// so chunks can cite them. Sections without letters or digits (blank pages) are dropped.
+    /// </summary>
+    public async Task<IReadOnlyList<DocumentSection>> ExtractSectionsAsync(
+        IngestionContentKind hint,
+        byte[] content,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var format = DocumentFormatDetector.Detect(content);
+        if (format == DocumentFormat.Ole2 && DocumentFormatDetector.IsEncryptedOfficeDocument(content))
+        {
+            throw new DocumentExtractionException(
+                ExtractionFailureReason.Encrypted, format, hint, "The Office document is password-protected");
+        }
+
+        var parser = Resolve(hint, format);
+        IReadOnlyList<DocumentSection> sections;
+        try
+        {
+            sections = await parser.ExtractSectionsAsync(content, cancellationToken).ConfigureAwait(false);
+        }
+        catch (PdfDocumentEncryptedException exception)
+        {
+            throw new DocumentExtractionException(
+                ExtractionFailureReason.Encrypted, format, hint, "The PDF is password-protected", exception);
+        }
+        catch (Exception exception) when (IsCorruptContent(exception))
+        {
+            throw new DocumentExtractionException(
+                ExtractionFailureReason.Corrupt,
+                format,
+                hint,
+                $"The content could not be read ({exception.GetType().Name})",
+                exception);
+        }
+
+        var searchable = sections.Where(section => section.Text.Any(char.IsLetterOrDigit)).ToArray();
+        if (searchable.Length == 0)
+        {
+            throw new DocumentExtractionException(
+                ExtractionFailureReason.NoExtractableText, format, hint, "No text could be extracted, including by OCR");
+        }
+
+        return searchable;
+    }
+
+    private IDocumentParser Resolve(IngestionContentKind hint, DocumentFormat format)
+    {
         if (IsCompatible(hint, format))
         {
             return GetParser(hint);
@@ -69,6 +143,20 @@ public sealed class DocumentParserResolver
         return GetParser(detectedKind.Value);
     }
 
+    // Library exceptions that mean the bytes are malformed; anything else (for example an OCR
+    // engine fault) propagates unchanged and is classified by the pipeline.
+    private static bool IsCorruptContent(Exception exception) =>
+        exception is PdfDocumentFormatException
+            or PdfDocumentStackDepthException
+            or CorruptCompressedDataException
+            or OpenXmlPackageException
+            or InvalidMCContentException
+            or ClosedXMLException
+            or FileFormatException
+            or InvalidDataException
+            or XmlException
+            or FormatException;
+
     private static bool IsCompatible(IngestionContentKind hint, DocumentFormat format) => hint switch
     {
         IngestionContentKind.PdfBlob => format == DocumentFormat.Pdf,
@@ -76,6 +164,7 @@ public sealed class DocumentParserResolver
         IngestionContentKind.Excel => format == DocumentFormat.Xlsx,
         IngestionContentKind.Csv => format == DocumentFormat.Text,
         IngestionContentKind.Url => format is DocumentFormat.Html or DocumentFormat.Text,
+        IngestionContentKind.Text => format is DocumentFormat.Html or DocumentFormat.Text,
         IngestionContentKind.Image => IsImage(format),
         _ => false,
     };

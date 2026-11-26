@@ -139,6 +139,21 @@ public class OrchestrationUnitTests
     }
 
     [Fact]
+    public void BuildSystemPrompt_AddsGroundingClauseOnlyWhenNothingWasRetrieved()
+    {
+        var empty = ChatOrchestrator.BuildSystemPrompt("Base.", "", sqlToolsAvailable: false);
+        var emptyWithSql = ChatOrchestrator.BuildSystemPrompt("Base.", " ", sqlToolsAvailable: true);
+        var retrieved = ChatOrchestrator.BuildSystemPrompt("Base.", "[1] Doc: fact", sqlToolsAvailable: false);
+
+        Assert.EndsWith(ChatOrchestrator.NoContextInstruction, empty, StringComparison.Ordinal);
+        Assert.EndsWith(ChatOrchestrator.NoContextWithSqlInstruction, emptyWithSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("No knowledge-base passages", retrieved, StringComparison.Ordinal);
+        Assert.Contains("[1] Doc: fact", retrieved, StringComparison.Ordinal);
+        Assert.All([empty, emptyWithSql, retrieved], prompt =>
+            Assert.Contains(ChatOrchestrator.AnswerLanguageInstruction, prompt, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ShouldRequireSqlTool_ForOrderQuestionsAndContextualFollowUps()
     {
         Assert.True(ChatOrchestrator.ShouldRequireSqlTool(new[]
@@ -191,7 +206,7 @@ public class OrchestrationUnitTests
     }
 
     [Fact]
-    public void AddOrchestration_DoesNotRegisterSqlTools_WhenConnectionStringIsEmpty()
+    public async Task AddOrchestration_ResolvesNoSqlConnection_WhenNeitherConfiguredNorSaved()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -207,8 +222,10 @@ public class OrchestrationUnitTests
         services.AddOrchestration(configuration);
         using var provider = services.BuildServiceProvider();
 
-        Assert.Null(provider.GetService<SqlPlugin>());
-        Assert.Empty(ChatOrchestrator.GetSqlFunctions(Kernel.CreateBuilder().Build()));
+        var connectionStrings = provider.GetRequiredService<ISqlConnectionStringProvider>();
+
+        Assert.IsType<LocalRag.SyncState.DbSqlConnectionStringProvider>(connectionStrings);
+        Assert.Null(await connectionStrings.GetConnectionStringAsync());
     }
 
     [Fact]
@@ -301,7 +318,7 @@ public class OrchestrationUnitTests
         var embeddingBuilder = Kernel.CreateBuilder();
 #pragma warning disable SKEXP0010
         embeddingBuilder.AddOpenAIEmbeddingGenerator(
-            "nomic-embed-text",
+            "bge-m3",
             openAiClient,
             dimensions: null);
 #pragma warning restore SKEXP0010

@@ -9,6 +9,168 @@ namespace LocalRag.SyncState.Tests;
 public sealed class PostgreSqlStateTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
 {
     [Fact]
+    public async Task IndexGeneration_AdvancesAtomicallyAndRejectsStaleWriters()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var generations = provider.GetRequiredService<IIndexGenerationStore>();
+        var current = await generations.GetCurrentAsync();
+
+        Assert.Equal(current + 1, await generations.AdvanceAsync(current));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => generations.AdvanceAsync(current));
+    }
+
+    [Fact]
+    public async Task StaleGeneration_CannotExposeQueueOrRecordStateAfterReset()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var generations = provider.GetRequiredService<IIndexGenerationStore>();
+        var generationContext = provider.GetRequiredService<IndexGenerationContext>();
+        var statuses = provider.GetRequiredService<IDocumentIngestionStatusStore>();
+        var scans = provider.GetRequiredService<ISqlRecordScanStore>();
+        var keyless = provider.GetRequiredService<ISqlKeylessRecordStore>();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var syncState = provider.GetRequiredService<ISyncStateStore>();
+        var current = await generations.GetCurrentAsync();
+        var table = $"Generation-{Guid.NewGuid():N}";
+
+        using (generationContext.Enter(current))
+        {
+            await statuses.MarkIndexedAsync(table, "row", "same-content");
+            await keyless.SaveAsync(table, "hash", "{\"value\":\"stale\"}", Guid.NewGuid());
+            await queue.EnqueueAsync(table, "row", "old", IngestionWorkOperation.Upsert);
+        }
+
+        var next = await generations.AdvanceAsync(current);
+        await syncState.ClearAllAsync();
+
+        using (generationContext.Enter(current))
+        {
+            await statuses.MarkIndexedAsync(table, "row", "same-content");
+            await keyless.SaveAsync(table, "hash", "{\"value\":\"stale\"}", Guid.NewGuid());
+            await queue.EnqueueAsync(table, "row", "late", IngestionWorkOperation.Upsert);
+        }
+
+        using (generationContext.Enter(next))
+        {
+            Assert.Null(await scans.GetIndexedVersionAsync(table, "row"));
+            Assert.Null(await keyless.GetAsync(table, "hash"));
+            Assert.Empty(await queue.ClaimAsync(10, TimeSpan.FromMinutes(1)));
+        }
+    }
+
+    [Fact]
+    public async Task LifecycleLock_ExcludesResetsWhileWorkRunsAndExcludesWorkDuringReset()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        var lifecycle = provider.GetRequiredService<IIngestionLifecycleLock>();
+        await using (var first = await lifecycle.TryAcquireWorkAsync())
+        await using (var second = await lifecycle.TryAcquireWorkAsync())
+        {
+            Assert.NotNull(first);
+            Assert.NotNull(second);
+            Assert.Null(await lifecycle.TryAcquireResetAsync());
+        }
+
+        await using (var reset = await lifecycle.TryAcquireResetAsync())
+        {
+            Assert.NotNull(reset);
+            Assert.Null(await lifecycle.TryAcquireWorkAsync());
+            Assert.Null(await lifecycle.TryAcquireResetAsync());
+        }
+
+        await using var after = await lifecycle.TryAcquireWorkAsync();
+        Assert.NotNull(after);
+    }
+
+    [Fact]
+    public async Task KeylessRecords_TrackScansRejectCollisionsAndClearOnReset()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var store = provider.GetRequiredService<ISqlKeylessRecordStore>();
+        var state = provider.GetRequiredService<ISyncStateStore>();
+        var table = $"Keyless-{Guid.NewGuid():N}";
+        var first = Guid.NewGuid();
+        var next = Guid.NewGuid();
+        await store.SaveAsync(table, "a", "{\"v\":\"one\"}", first);
+        await store.SaveAsync(table, "b", "{\"v\":\"two\"}", first);
+        await store.SaveAsync(table, "a", "{\"v\":\"one\"}", next);
+
+        Assert.Equal("{\"v\":\"one\"}", await store.GetAsync(table, "a"));
+        Assert.Equal(["b"], await store.GetMissingKeysAsync(table, next, null, 2));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(table, "a", "different", next));
+        await store.RemoveMissingAsync(table, next, ["a", "b"]);
+        Assert.NotNull(await store.GetAsync(table, "a"));
+        Assert.Null(await store.GetAsync(table, "b"));
+
+        await state.ClearAllAsync();
+        Assert.Null(await store.GetAsync(table, "a"));
+    }
+
+    [Fact]
+    public async Task SqlRecordScanStore_PagesTrackedKeysAndReturnsOnlyIndexedVersions()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var statuses = provider.GetRequiredService<IDocumentIngestionStatusStore>();
+        var scans = provider.GetRequiredService<ISqlRecordScanStore>();
+        var table = $"Scan-{Guid.NewGuid():N}";
+        try
+        {
+            await statuses.MarkIndexedAsync(table, "b", "hash-b");
+            await statuses.MarkIndexedAsync(table, "a", "hash-a");
+            await statuses.RecordFailureAsync(table, "c", "bad", "failed", 1);
+            Assert.Equal(["a", "b"], await scans.GetKnownKeysAsync(table, null, 2));
+            Assert.Equal(["c"], await scans.GetKnownKeysAsync(table, "b", 2));
+            Assert.Equal("hash-a", await scans.GetIndexedVersionAsync(table, "a"));
+            Assert.Null(await scans.GetIndexedVersionAsync(table, "c"));
+        }
+        finally
+        {
+            await statuses.DeleteAsync(table, "a");
+            await statuses.DeleteAsync(table, "b");
+            await statuses.DeleteAsync(table, "c");
+        }
+    }
+
+    [Fact]
+    public async Task ClearAll_RemovesPendingQueueAlongWithCheckpoints()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var state = provider.GetRequiredService<ISyncStateStore>();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var table = $"Reset-{Guid.NewGuid():N}";
+        await state.SetLastChangeVersionAsync(table, 42);
+        await queue.EnqueueAsync(table, "key", "1", IngestionWorkOperation.Upsert);
+
+        await state.ClearAllAsync();
+
+        Assert.Null(await state.GetLastChangeVersionAsync(table));
+        Assert.Equal(0, (await queue.GetMetricsAsync()).PendingCount);
+    }
+
+    [Fact]
     public async Task Initializer_AppliesPostgreSqlMigrationAndStoresDataProtectionKeys()
     {
         var services = new ServiceCollection();
@@ -69,6 +231,41 @@ public sealed class PostgreSqlStateTests(PostgreSqlFixture fixture) : IClassFixt
         Assert.Equal("before", await settings.GetAsync(cacheKey));
         await settings.SetAsync(cacheKey, "after");
         Assert.Equal("after", await settings.GetAsync(cacheKey));
+    }
+
+    [Fact]
+    public async Task EfSyncStateStore_TracksMissingFilesAndListsRowsDueForRecheck()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var store = provider.GetRequiredService<ISyncStateStore>();
+        var scope = $"mapping:{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        UrlRowSyncState Row(string key, DateTimeOffset checkedUtc, string rowScope, int missing = 0) => new()
+        {
+            MappingScope = rowScope,
+            TableName = "CaseFiles",
+            RowKey = key,
+            Url = $"https://legacy.example/files/{key}.pdf",
+            LastCheckedUtc = checkedUtc,
+            LastSyncedUtc = checkedUtc,
+            ConsecutiveMissingCount = missing,
+        };
+        await store.SetUrlRowStateAsync(Row("oldest", now.AddDays(-3), scope, missing: 1));
+        await store.SetUrlRowStateAsync(Row("older", now.AddDays(-2), scope));
+        await store.SetUrlRowStateAsync(Row("stale-but-capped", now.AddHours(-30), scope));
+        await store.SetUrlRowStateAsync(Row("fresh", now, scope));
+        await store.SetUrlRowStateAsync(Row("other-mapping", now.AddDays(-5), $"mapping:{Guid.NewGuid():N}"));
+        var updated = Row("older", now.AddDays(-2), scope, missing: 2);
+        await store.SetUrlRowStateAsync(updated);
+
+        var due = await store.GetUrlRowKeysCheckedBeforeAsync(scope, "CaseFiles", now.AddDays(-1), maxCount: 2);
+
+        Assert.Equal(["oldest", "older"], due);
+        Assert.Equal(2, (await store.GetUrlRowStateAsync(scope, "CaseFiles", "older"))!.ConsecutiveMissingCount);
     }
 
     [Fact]

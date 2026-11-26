@@ -14,6 +14,9 @@ public static class ServiceCollectionExtensions
         services.AddOptions<RagPluginOptions>()
             .Bind(configuration.GetSection(RagPluginOptions.SectionName))
             .Validate(options => options.TopK is > 0 and <= 20, "Rag:TopK must be between 1 and 20.")
+            .Validate(
+                options => options.ScoreThreshold is null || float.IsFinite(options.ScoreThreshold.Value),
+                "Rag:ScoreThreshold must be a finite number, or empty to disable it.")
             .ValidateOnStart();
         services.AddSingleton<RagPlugin>();
 

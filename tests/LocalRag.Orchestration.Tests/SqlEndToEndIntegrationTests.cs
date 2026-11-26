@@ -19,7 +19,7 @@ namespace LocalRag.Orchestration.Tests;
 public class SqlEndToEndIntegrationTests
 {
     private const string OllamaEndpoint = "http://localhost:11434";
-    private const string EmbeddingModel = "nomic-embed-text";
+    private const string EmbeddingModel = "bge-m3";
 
     private readonly ITestOutputHelper _output;
 
@@ -40,23 +40,30 @@ public class SqlEndToEndIntegrationTests
 
         using var provider = BuildProvider(chatModel);
         var vectorStore = provider.GetRequiredService<IVectorStore>();
-        await vectorStore.EnsureCollectionAsync();
-
-        var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
-
-        var response = await orchestrator.GetResponseAsync(new[]
+        try
         {
-            new ChatMessage { Role = ChatRole.User, Content = "What is the status of order 123?" },
-        });
+            await vectorStore.EnsureCollectionAsync();
 
-        _output.WriteLine($"Answer: {response.Text}");
-        foreach (var citation in response.Citations)
-        {
-            _output.WriteLine($"  Citation: [{citation.SourceType}] {citation.Label} -> {citation.Reference}");
+            var orchestrator = provider.GetRequiredService<IChatOrchestrator>();
+
+            var response = await orchestrator.GetResponseAsync(new[]
+            {
+                new ChatMessage { Role = ChatRole.User, Content = "What is the status of order 123?" },
+            });
+
+            _output.WriteLine($"Answer: {response.Text}");
+            foreach (var citation in response.Citations)
+            {
+                _output.WriteLine($"  Citation: [{citation.SourceType}] {citation.Label} -> {citation.Reference}");
+            }
+
+            Assert.False(string.IsNullOrWhiteSpace(response.Text));
+            Assert.Contains(response.Citations, c => c.SourceType == CitationSourceType.SqlRow && c.Reference == "123");
         }
-
-        Assert.False(string.IsNullOrWhiteSpace(response.Text));
-        Assert.Contains(response.Citations, c => c.SourceType == CitationSourceType.SqlRow && c.Reference == "123");
+        finally
+        {
+            await vectorStore.DeleteCollectionAsync();
+        }
     }
 
     private static ServiceProvider BuildProvider(string chatModel)
@@ -67,7 +74,7 @@ public class SqlEndToEndIntegrationTests
                 ["VectorStore:Host"] = "localhost",
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"sql_test_{Guid.NewGuid():N}",
-                ["VectorStore:VectorSize"] = "768",
+                ["VectorStore:VectorSize"] = "1024",
                 ["Llm:ProviderKind"] = "OpenAiCompatible",
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = chatModel,
@@ -168,6 +175,10 @@ public class SqlEndToEndIntegrationTests
         public Task<IReadOnlyList<BlobRow>> GetBlobRowsAsync(
             string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(Array.Empty<TextRow>());
+
 
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName, string keyColumn, string sourceColumn, CancellationToken cancellationToken = default) =>

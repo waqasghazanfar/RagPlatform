@@ -1,8 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using LocalRag.Shared;
 
 namespace LocalRag.SyncState;
 
-public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDbContext> contextFactory)
+public sealed class EfDocumentIngestionStatusStore(
+    IDbContextFactory<SyncStateDbContext> contextFactory,
+    IIndexGenerationStore generations,
+    IndexGenerationContext generationContext)
     : IDocumentIngestionStatusStore
 {
     private const int MaximumErrorLength = 2048;
@@ -10,8 +14,10 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
 
     public async Task<DocumentIngestionStatusCounts> GetCountsAsync(CancellationToken cancellationToken = default)
     {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.DocumentIngestionStatuses
+            .Where(status => status.IndexGeneration == generation)
             .GroupBy(_ => 1)
             .Select(group => new DocumentIngestionStatusCounts
             {
@@ -28,11 +34,13 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
         CancellationToken cancellationToken = default)
     {
         ValidateMaxCount(maxCount);
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.DocumentIngestionStatuses
             .AsNoTracking()
-            .Where(status => status.Status == DocumentIngestionStatusCode.Failed ||
-                             status.Status == DocumentIngestionStatusCode.DeadLettered)
+            .Where(status => status.IndexGeneration == generation &&
+                             (status.Status == DocumentIngestionStatusCode.Failed ||
+                              status.Status == DocumentIngestionStatusCode.DeadLettered))
             .OrderByDescending(status => status.UpdatedUtc)
             .ThenBy(status => status.TableName)
             .ThenBy(status => status.DocumentKey)
@@ -50,10 +58,12 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumAttempts);
         ValidateMaxCount(maxCount);
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         return await db.DocumentIngestionStatuses
             .AsNoTracking()
-            .Where(status => status.TableName == tableName &&
+            .Where(status => status.IndexGeneration == generation &&
+                             status.TableName == tableName &&
                              status.Status == DocumentIngestionStatusCode.Failed &&
                              status.Attempts < maximumAttempts)
             .OrderBy(status => status.DocumentKey)
@@ -76,15 +86,17 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumAttempts);
         ArgumentNullException.ThrowIfNull(error);
 
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var status = await db.DocumentIngestionStatuses
-            .FindAsync([tableName, documentKey], cancellationToken)
+            .FindAsync([generation, tableName, documentKey], cancellationToken)
             .ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         if (status is null)
         {
             status = new DocumentIngestionStatus
             {
+                IndexGeneration = generation,
                 TableName = tableName,
                 DocumentKey = documentKey,
                 SourceVersion = sourceVersion,
@@ -120,15 +132,17 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
         ArgumentException.ThrowIfNullOrWhiteSpace(documentKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceVersion);
 
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var status = await db.DocumentIngestionStatuses
-            .FindAsync([tableName, documentKey], cancellationToken)
+            .FindAsync([generation, tableName, documentKey], cancellationToken)
             .ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
         if (status is null)
         {
             status = new DocumentIngestionStatus
             {
+                IndexGeneration = generation,
                 TableName = tableName,
                 DocumentKey = documentKey,
                 SourceVersion = sourceVersion,
@@ -160,9 +174,10 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(documentKey);
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var status = await db.DocumentIngestionStatuses
-            .FindAsync([tableName, documentKey], cancellationToken)
+            .FindAsync([generation, tableName, documentKey], cancellationToken)
             .ConfigureAwait(false);
         if (status is not null)
         {
@@ -175,9 +190,10 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tableName);
         ArgumentException.ThrowIfNullOrWhiteSpace(documentKey);
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         var status = await db.DocumentIngestionStatuses
-            .FindAsync([tableName, documentKey], cancellationToken)
+            .FindAsync([generation, tableName, documentKey], cancellationToken)
             .ConfigureAwait(false);
         if (status is null || status.Status == DocumentIngestionStatusCode.Indexed)
         {
@@ -200,4 +216,8 @@ public sealed class EfDocumentIngestionStatusStore(IDbContextFactory<SyncStateDb
             throw new ArgumentOutOfRangeException(nameof(maxCount), $"The query limit must be between 1 and {MaximumQueryCount}.");
         }
     }
+
+    private async Task<long> GetGenerationAsync(CancellationToken cancellationToken) =>
+        generationContext.Current ??
+        await generations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
 }

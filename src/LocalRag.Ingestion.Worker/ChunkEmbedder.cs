@@ -34,7 +34,7 @@ public sealed class ChunkEmbedder
         _embeddingBatchSize = embeddingBatchSize;
     }
 
-    public async Task IngestAsync(
+    public Task IngestAsync(
         string chunkIdPrefix,
         string sourceKey,
         CitationSourceType sourceType,
@@ -42,40 +42,91 @@ public sealed class ChunkEmbedder
         string sourceVersion,
         string text,
         CancellationToken cancellationToken = default,
-        string? sourceScope = null)
+        string? sourceScope = null,
+        string? recordHeader = null,
+        string? partKey = null,
+        IReadOnlyDictionary<string, string>? record = null) =>
+        IngestAsync(chunkIdPrefix, sourceKey, sourceType, label, sourceVersion, [new DocumentSection(text)], cancellationToken, sourceScope, recordHeader: recordHeader, partKey: partKey, record: record);
+
+    /// <summary>
+    /// Chunks each section separately, so no chunk spans two pages or sheets, and labels every
+    /// chunk with its section's locator. <paramref name="url"/> is stored with each chunk when the
+    /// source opens at an address other than its key (a file linked from a record). The optional
+    /// record header is included only in the embedding input, not in the stored chunk text.
+    /// </summary>
+    public async Task IngestAsync(
+        string chunkIdPrefix,
+        string sourceKey,
+        CitationSourceType sourceType,
+        string label,
+        string sourceVersion,
+        IReadOnlyList<DocumentSection> sections,
+        CancellationToken cancellationToken = default,
+        string? sourceScope = null,
+        string? url = null,
+        string? recordHeader = null,
+        string? partKey = null,
+        IReadOnlyDictionary<string, string>? record = null)
     {
-        var chunks = _chunker.Chunk(text);
+        if (partKey is not null && (string.IsNullOrWhiteSpace(partKey) || string.IsNullOrWhiteSpace(sourceScope)))
+        {
+            throw new ArgumentException("A part key must be non-empty and must have a non-empty source scope.", nameof(partKey));
+        }
+
+        var chunks = sections
+            .SelectMany(section =>
+            {
+                var sectionLabel = IngestionLabeling.WithLocator(label, section);
+                return _chunker.Chunk(section.Text).Select(text => (Text: text, Label: sectionLabel));
+            })
+            .ToList();
         if (chunks.Count == 0)
         {
-            await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken, sourceScope).ConfigureAwait(false);
+            await _vectorStore.DeleteBySourceAsync(sourceKey, partKey is null ? sourceVersion : null, cancellationToken, sourceScope, partKey).ConfigureAwait(false);
             return;
         }
 
+        var replacementToken = partKey is null ? null : Guid.NewGuid().ToString("N");
         for (var batchStart = 0; batchStart < chunks.Count; batchStart += _embeddingBatchSize)
         {
             var batch = chunks.Skip(batchStart).Take(_embeddingBatchSize).ToArray();
-            var embeddings = await _embedder.EmbedAsync(batch, cancellationToken).ConfigureAwait(false);
+            var embeddings = await _embedder.EmbedAsync(
+                batch.Select(chunk => string.IsNullOrWhiteSpace(recordHeader)
+                    ? chunk.Text
+                    : $"{recordHeader}\n{chunk.Text}").ToArray(),
+                cancellationToken).ConfigureAwait(false);
             var metadata = batch.Select((chunk, index) => new ChunkMetadata
             {
                 ChunkId = $"{chunkIdPrefix}-{batchStart + index}",
                 SourceType = sourceType,
                 SourceKey = sourceKey,
                 SourceScope = sourceScope,
+                PartKey = partKey,
+                ReplacementToken = replacementToken,
+                Record = record,
                 SourceVersion = sourceVersion,
                 Position = batchStart + index,
-                Text = chunk,
-                Label = label,
+                Text = chunk.Text,
+                Label = chunk.Label,
+                Url = url,
             }).ToList();
 
             await _vectorStore.UpsertAsync(metadata, embeddings, cancellationToken).ConfigureAwait(false);
         }
 
-        await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken, sourceScope).ConfigureAwait(false);
+        await _vectorStore.DeleteBySourceAsync(
+            sourceKey,
+            partKey is null ? sourceVersion : null,
+            cancellationToken,
+            sourceScope,
+            partKey,
+            replacementToken).ConfigureAwait(false);
     }
 
     public Task DeleteBySourceAsync(
         string sourceKey,
         CancellationToken cancellationToken = default,
-        string? sourceScope = null) =>
-        _vectorStore.DeleteBySourceAsync(sourceKey, cancellationToken: cancellationToken, sourceScope: sourceScope);
+        string? sourceScope = null,
+        string? partKey = null) =>
+        _vectorStore.DeleteBySourceAsync(sourceKey, cancellationToken: cancellationToken, sourceScope: sourceScope, partKey: partKey);
 }

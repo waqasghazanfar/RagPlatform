@@ -1,6 +1,6 @@
 # LocalRag - Simple Progress Tracker
 
-**Last updated:** 2026-11-25
+**Last updated:** 2026-11-26
 
 Start at **Step 1** and follow the steps in order. A blocked item does not
 prevent work on another item that does not depend on it.
@@ -19,17 +19,27 @@ prevent work on another item that does not depend on it.
 
 - 🟢 The solution builds with .NET 10; the chat UI, local model connection,
   vector store, document parsers, and basic ingestion are implemented.
-- 🟢 The Release build passes with warnings treated as errors. The latest
-  local unit-test run passed 183 tests; 14 opt-in integration tests were skipped.
-- 🟢 Eight isolated Qdrant integration tests and one isolated queue-lock
-  integration test passed.
+- 🟢 The Release build passes with warnings treated as errors. The previous
+  full local run (2026-11-26) passed 374 unit tests (two opt-in evaluations skipped),
+  the five model integration tests, nine Qdrant integration tests, eight
+  AdventureWorks SQL Server integration tests (including file links), and 30
+  Pester script tests.
+- 🟢 After view support and reset fencing, the solution build passed with zero
+  warnings/errors; focused runs passed 18 vector-store tests, 14 PostgreSQL
+  state tests, and all 14 opt-in AdventureWorks SQL Server integration tests.
+- 🟢 Both opt-in model evaluations pass: the 18-question chat suite (100% SQL
+  routing, 3/3 refusals, 9.9-11.9 s median on CPU) and the English/Urdu/Arabic
+  embedding suite for the chosen `bge-m3` model.
+- 🟢 End to end on the AdventureWorks test database: a persistent index built
+  from scratch (kept in the `localrag_adventureworks` collection and state
+  database), updated through change tracking, and chat answers with SQL and
+  document citations in English and Arabic.
 - 🟢 Vector point IDs include the source-mapping identity. Because nothing has
-  been released, old development vectors are deleted rather than migrated; this
-  work has not been committed.
+  been released, old development vectors are deleted rather than migrated.
 
 ## Step-by-step plan
 
-### 1. 🟡 Get a clean, repeatable build and test run
+### 1. 🟢 Get a clean, repeatable build and test run
 
 - [x] 🟢 Fix the orchestration nullable warning; the orchestration project
       rebuilds with CI warnings treated as errors.
@@ -38,61 +48,217 @@ prevent work on another item that does not depend on it.
 - [x] 🟢 Rerun the PostgreSQL tests; the sync-state suite passed all 38 tests.
 - [x] 🟢 Run the eight Qdrant integration tests and the queue-lock integration
       test against isolated services.
-- [ ] 🔴 Run the five model integration tests with `qwen3:8b` and
-      `nomic-embed-text`. Model download failed because the registry certificate
-      is untrusted; the container runtime also has only 1.9 GB of memory.
-- [ ] 🔴 Run the separately opted-in model quality evaluation when its
-      configured models and sufficient resources are available.
+- [x] 🟢 Run the five model integration tests with `qwen3:8b` and the
+      embedding model, with `LOCALRAG_REQUIRE_INTEGRATION=1` (2026-11-26, host
+      Ollama 0.40.17 on CPU; rerun after the embedding switch to `bge-m3`).
+      The tests and evaluations now delete the Qdrant collections they create;
+      132 leftover test collections from earlier runs were removed.
+- [x] 🟢 Run the separately opted-in model quality evaluation. The first run
+      missed one SQL route because Ollama ignores `tool_choice`; the
+      orchestrator now holds back text on order questions until a SQL tool call
+      is seen and retries once with a reminder. Later runs passed every gate.
+      A code review also found that a SQL citation was silently dropped when
+      any text was streamed before the tool ran (an `AsyncLocal` scope lost
+      across `yield`); the scope is now re-attached at every step.
 
-**Next action:** Restore trusted access to the model registry and provide
-sufficient inference memory, then rerun the model tests. Independent work in
-Step 2 can proceed while these are blocked.
+**Note:** these runs used the CPU. GPU execution is still tracked in Step 6.
+The lock file `src/LocalRag.Web/packages.lock.json` changes when restored with
+SDK 10.0.404 instead of the pinned 10.0.100; do not commit that change. A
+local, git-ignored `src/LocalRag.Web/appsettings.Development.json` on the dev
+machine still selected the removed `mistral` model, which broke every chat turn
+when the web app ran in Development; that override was removed.
 
-### 2. 🟡 Finish safe source identity
+### 2. 🟢 Finish safe source identity
 
 - [x] 🟢 Verify matching row keys in different source mappings do not
       overwrite or delete each other's new vectors, including updates and replay.
 - [x] 🟢 Delete existing development vectors instead of migrating them
-      (pre-release decision). This machine has no Qdrant instance or Docker
-      volumes, so there were no old vectors to remove. Any other development
-      environment must delete its `localrag` collection and reset sync state
-      before indexing again.
-- [ ] ⚪ Build the first index from scratch after the embedding model is chosen
-      (Step 5) and the model services work (Step 1).
+      (pre-release decision). The dev machine's `localrag` collection was empty
+      and has been deleted so it is recreated with 1024-dimension vectors. Any
+      other development environment must delete its `localrag` collection and
+      reset sync state before indexing again; the app now refuses to start
+      against a collection with the wrong vector size.
+- [x] 🟢 Build the first AdventureWorks test index from scratch
+      (2026-11-26): from an empty state database
+      and collection, `--init` plus one worker run indexed all 907 rows into
+      786 vectors in about 4 minutes on CPU, with no errors, one attempt per
+      row, every point carrying its mapping scope and no duplicate chunk
+      positions. Further cycles added nothing. **Reset Vector Store** (the
+      Admin rebuild path) then rebuilt it with exactly the same 786 point IDs.
+      The index persists in the `localrag_adventureworks` collection and the
+      state database of the new loopback PostgreSQL
+      (`.\docker\start-dev-postgres.ps1`).
+  - [x] 🟢 Fixed while verifying it through the web app: the worker and web
+        app both bound port 5000 on the host (the worker now uses 5081), the
+        web launch profile was invalid JSON so profile selection only worked
+        by accident (now explicit `AdventureWorks` launch profiles), the chat
+        page was not interactive outside Development (`blazor.server.js`
+        returned 404), and the SQL tool reported totals in the server's
+        currency (pounds on this machine) and would use a Hijri calendar on
+        an `ar-SA` server (now culture-invariant).
+- [x] 🟢 Build the primary-source index from scratch: **AdventureWorks is the
+      primary source for now** (user decision, 2026-11-26). Its existing index
+      satisfies this milestone; it is not an index of a different real source.
+      Rechecked: 907 indexed rows, 786 vectors, no failed or pending work, all
+      vectors scoped and no duplicate positions; SQL and retrieval checks
+      passed. The default host launch profiles now use AdventureWorks.
+      Future non-AdventureWorks source onboarding remains blocked in Step 4.
 
 ### 3. 🟢 Finish reliable ingestion
 
 - [x] 🟢 Track each URL row's previous URL so changes and deletes remove stale
-      vectors correctly (`UrlRowSyncState`, migration `AddUrlRowSyncStates`;
-      unit-tested, uncommitted).
+      vectors correctly (`UrlRowSyncState`, migration `AddUrlRowSyncStates`).
 - [x] 🟢 Test queue processing after worker interruption and lock loss
       (shutdown, timeouts, unexpected errors, lost claims; unit-tested).
       Detecting a lost advisory lock *during* processing is part of crash
       recovery (SI.8).
 - [x] 🟢 Complete queue-backed `All` mode (`QueuedAllIngestionRunner`: admin
       commands → detector → queue processor each cycle; legacy inline
-      `IngestionRunner` removed; unit-tested).
+      `IngestionRunner` removed).
 - [x] 🟢 Finish retry/dead-letter operations: Admin page **Requeue** (closed
       as superseded when newer work exists) and **Discard** (keeps the last
       error); PostgreSQL-tested.
 
-### 4. 🔴 Connect real sources
+### 4. 🟡 Connect sources (AdventureWorks primary for now)
 
-- [ ] 🔴 Obtain the SQL schema, sample records, file base URL, and the legacy
-      file service's connection method.
-- [ ] ⚪ Replace placeholder SQL functions with reviewed, bounded queries.
-- [ ] ⚪ Implement source mappings for SQL text and file paths; test changes,
-      removals, downloads, and citations using representative data.
-- [ ] ⚪ Wire the saved SQL connection settings to the components that need them.
+- [x] 🟢 **Current primary source: Microsoft AdventureWorks2022 sample.**
+      `.\docker\start-adventureworks.ps1 -AcceptEula` runs SQL Server 2022
+      Developer on `127.0.0.1:14333`, restores the database at SQL Server 2012
+      compatibility, enables change tracking on four tables and creates a
+      read-only login. See
+      [Getting started](./getting-started.md#4a-test-with-the-adventureworks-sample-database).
+- [x] 🟢 The ingestion database is configuration: `Sql:ConnectionString`
+      (optionally without its password plus `Sql:PasswordFile`) and
+      `Ingestion:Sources`, so any database can be set per process. The
+      `AdventureWorks` profile (`--launch-profile AdventureWorks`) is a ready
+      example. A successfully applied Admin connection overrides configured and
+      legacy values; applying it requires a confirmed index and state reset.
+- [x] 🟢 SQL text, HTML and XML columns can be ingested (content kind `Text`,
+      schema-qualified tables). Tested end to end: product descriptions in six
+      languages, reviews, catalog and résumé XML; incremental updates are
+      re-indexed through change tracking.
+- [x] 🟢 SQL tools query AdventureWorks sales orders (status, customer, total);
+      chat answered "order 43659" with the SQL citation.
+- [x] 🟢 Testing on a real SQL Server found and fixed two bugs: change-tracking
+      rows could never be read (column order) and integer keys failed.
+- [x] 🟢 Schema-independent ingestion: after configuring a SQL Server
+      connection, discover its tables and columns, allow selecting a whole
+      table or individual columns, and generate bounded ingestion queries
+      from the selection (RF.1-RF.3). This must not require application code
+      tailored to each customer's schema. The Admin page now supports selecting
+      all or multiple columns as one mapping per table. Composite keys and
+      content-identity scans for tables without suitable keys are supported.
+      Tables and views are catalogued; views and tables without change tracking
+      use full scans. Reset/connection/selection changes use generation-scoped
+      Qdrant collections and sync state, preventing late writes from an old
+      worker run from appearing in the active index, even after lock-session
+      loss. The opt-in AdventureWorks SQL Server suite passed, including the
+      view catalog and keyless scan integration test.
+  - [x] 🟢 Browse the visible SQL Server tables and columns in Admin, including
+        data types, primary-key flags and change-tracking status. Catalog reads
+        are paged and use the effective configured connection; verified against
+        AdventureWorks and in the browser.
+  - [x] 🟢 Select all or multiple individual columns as one record mapping.
+        An isolated browser test indexed all 16 Department rows with all four
+        columns and ProductReview rows with both selected columns.
+  - [x] 🟢 Connection and selection changes validate the staged request, switch
+        to a new Qdrant index generation, clear generation-scoped sync state,
+        and activate the Admin connection or selected mappings. Shared/exclusive
+        PostgreSQL advisory locks coordinate cooperating workers; pending
+        commands pause detection and queue processing. Old work can finish only
+        against its captured, inactive generation, so a lost lock session no
+        longer lets its Qdrant writes contaminate the rebuilt index. Keep all
+        workers updated and follow the single-worker procedure (stop additional
+        workers and run one worker in `All` mode), since staged-setting
+        publication is not atomic with the generation switch.
+  - [x] 🟢 Tables without change tracking use full scans; composite keys work,
+        and tables without suitable keys use content hashes. Unsupported column
+        types are rejected explicitly. Isolated browser/worker tests verified
+        updates and deletes for composite and keyless test tables; duplicate
+        selected keyless rows share one identity.
+- [ ] 🔴 Validate a future non-AdventureWorks deployment with its own
+      representative schema and samples; file-service URL and authentication
+      are needed only if that deployment has linked files. These are deployment
+      inputs, not prerequisites for implementing generic ingestion.
+- [ ] ⚪ If a future deployment needs live structured order lookups, replace
+      the separate AdventureWorks-specific SQL functions with reviewed,
+      bounded queries for that use case. These functions are not the generic
+      ingestion mechanism and are not required to index selected columns.
+- [x] 🟢 **File-path mappings (RF.4-RF.6, file part of RF.7).** Content kind
+      `FileLink`: a column holding a file link (relative, backslash, UNC or
+      drive path, or an allowed absolute URL) is resolved against a configured
+      file source (`Ingestion:FileSources:{id}`: base URL, allowed hosts,
+      prefixes to strip, authentication `None`, `Basic` or `Header` over HTTPS)
+      and downloaded with redirects checked by hand, a size cap and conditional
+      requests. Each record keeps its own chunks with the file's URL, so the
+      chat citation opens the file; Urdu and Arabic file names work. Login
+      pages, denied access, invalid links and missing files fail with a reason
+      and are never indexed; a link change replaces the record's chunks, and a
+      file missing on two consecutive checks is removed. Change tracking finds
+      record changes and deletes; indexed files are rechecked every
+      `UrlRecheckInterval`. Tested with a real SQL Server table and an HTTPS
+      file server with Basic authentication, and end to end in the worker and
+      chat (English and Urdu answers citing the linked files).
+- [ ] 🟡 Multi-column records: several text and file columns per record,
+      metadata columns and a record header for embedding (RF.1, RF-D2); the
+      Windows and forms-login modes wait for RF.0 🔴; test with representative
+      data 🔴.
+  - [x] 🟢 The chunk embedder accepts an optional record header and adds it to
+        every embedding input without changing the stored chunk text. No
+        existing ingestion pipeline supplies it yet.
+  - [x] 🟢 The vector-store layer supports part-scoped IDs and deletion, plus
+        record metadata limited to 2 KiB of UTF-8 JSON. Qdrant tests verify
+        part, row and mapping isolation; the previous non-part ID encoding is
+        unchanged. Part replacement also removes stale chunks when the same
+        source version is replayed with shorter content. `SqlRecord` supplies
+        one combined record part; per-file parts and record metadata remain open.
+  - [ ] 🟡 Implement per-file processing and supply record metadata and rendered
+        headers; selected scalar columns already form one `SqlRecord` part.
+- [x] 🟢 Retrieval relevance threshold (SR.8): passages below
+      `Rag:ScoreThreshold` (0.45, calibrated for `bge-m3`) are no longer sent to
+      the model or cited. Before, every answer cited the top three passages,
+      including order lookups; now order-number and out-of-scope questions cite
+      no documents, and every relevant English, Urdu, Arabic and cross-language
+      passage in the evaluation set is kept. Both model evaluations gate it.
 
-### 5. ⚪ Improve document and language support
+### 5. 🟡 Improve document and language support
 
-- [ ] ⚪ Add content-based format detection and clear extraction failures.
-- [ ] ⚪ Improve document structure and page/sheet citations; test scanned
+- [x] 🟢 Add content-based format detection and clear extraction failures.
+      Every BLOB and URL goes through one extraction entry point. Failures are
+      permanent and start with a reason: `Encrypted` (PDF or Office password),
+      `Corrupt`, unsupported format, or `NoExtractableText` (nothing searchable,
+      including after OCR), so an empty document is no longer marked indexed.
+      Its earlier chunks are removed.
+- [ ] 🟡 Improve document structure and page/sheet citations; test scanned
       documents and handwriting with representative samples.
-- [ ] ⚪ Evaluate English, Urdu, and Arabic retrieval, then choose the
-      embedding model before the initial full index.
-- [ ] ⚪ Add multilingual OCR and right-to-left UI support.
+  - [x] 🟢 PDFs are split by page and Excel workbooks by sheet; chunks never
+        cross a page or sheet, and each chunk's citation label names its
+        location, for example `Document #7, page 4 (OCR)` or
+        `Document #9, sheet 'Q1'`. The source list still shows one citation per
+        document; the model sees every chunk's page.
+  - [ ] ⚪ Word headings/tables, spreadsheet row ranges and the structured
+        extraction contract (DF.1, DF.5, DF.11).
+  - [ ] 🔴 Test scanned documents and handwriting with representative samples.
+- [x] 🟢 Evaluate English, Urdu, and Arabic retrieval, then choose the
+      embedding model before the initial full index. **Chosen: `bge-m3`**
+      (1024 dimensions, digest-pinned). On a self-made 30-document,
+      60-question set it found the right document first for every same- and
+      cross-language question; `qwen3-embedding:0.6b` was close (cross-language
+      MRR 0.90) and `nomic-embed-text` failed cross-language retrieval
+      (recall@5 0.03). Re-confirm with real documents. Run it with
+      `tests\run-embedding-evaluation.ps1`.
+- [ ] 🟡 Add multilingual OCR and right-to-left UI support.
+  - [x] 🟢 Right-to-left chat UI: messages, input and citations use
+        `dir="auto"` and a detected `lang`; bundled Noto Nastaliq Urdu and Noto
+        Naskh Arabic fonts (no CDN). Verified in a browser.
+  - [x] 🟢 The model is told to answer in the question's language and, when
+        nothing is retrieved, not to answer from general knowledge or invent
+        sources (it previously invented an Arabic answer with a fake link).
+  - [ ] ⚪ Urdu and Arabic OCR (Tesseract `urd`/`ara` models, pinned and
+        tested); the accuracy check needs real scans 🔴.
+  - [ ] ⚪ Urdu answer quality: one Urdu answer from `qwen3:8b` looped on a
+        repeated phrase; add Urdu/Arabic questions to the chat evaluation and
+        measure before relying on Urdu answers.
 
 ### 6. ⚪ Prepare for the target workload
 
@@ -104,12 +270,20 @@ Step 2 can proceed while these are blocked.
 - [ ] ⚪ Consider Kubernetes and additional model providers only after the
       preceding deployment and load tests.
 
+**Next actions:** AdventureWorks is the current primary source. A future
+deployment's representative data and, if applicable, file-service details are
+needed to validate that deployment. Work that can start now: multi-column source
+records with record headers (RF.1, RF-D2), Urdu and Arabic
+questions in the chat evaluation, pinned `urd`/`ara` Tesseract models, the
+remaining DF.1/DF.11 structure, and Step 6's GPU readiness checks (G.1-G.3) and
+retrieval work (SR.3 alias re-index).
+
 ## More detail
 
 - [Development plan](./01-development-plan.md) - technical tasks and historical decisions.
 - [Solution design](./solution-design.md) - architecture and known limitations.
 - [Getting started](./getting-started.md) - developer setup.
 
-The latest committed checkpoint is `6d118e5`; the current development and
-documentation changes are uncommitted. Older tracker history is available in
-Git. Update this checklist when a task is completed or its blocker changes.
+The 2026-11-26 implementation above is committed locally. Older tracker history
+is available in Git. Update this checklist when a task is completed or its
+blocker changes.

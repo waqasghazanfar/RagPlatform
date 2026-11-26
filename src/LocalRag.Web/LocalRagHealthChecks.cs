@@ -67,13 +67,19 @@ public sealed class LlmEndpointHealthCheck(
     }
 }
 
-public sealed class SqlServerHealthCheck(IOptions<SqlRepositoryOptions> options) : IHealthCheck
+public sealed class SqlServerHealthCheck(ISqlConnectionStringProvider connectionStrings) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = new SqlConnection(options.Value.ConnectionString);
+        var connectionString = await connectionStrings.GetConnectionStringAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return HealthCheckResult.Healthy("SQL Server is not configured; SQL tools are disabled.");
+        }
+
+        await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         return HealthCheckResult.Healthy();
     }

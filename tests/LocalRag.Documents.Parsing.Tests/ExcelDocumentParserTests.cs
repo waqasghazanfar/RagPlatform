@@ -20,6 +20,24 @@ public class ExcelDocumentParserTests
         Assert.Contains("| Bob | 25 |", text);
     }
 
+    [Fact]
+    public async Task ExtractSectionsAsync_ReturnsOneNamedSectionPerUsedSheet()
+    {
+        using var workbook = new XLWorkbook();
+        workbook.Worksheets.Add("Q1").Cell(1, 1).Value = "Revenue";
+        workbook.Worksheets.Add("Empty");
+        workbook.Worksheets.Add("Q2").Cell(1, 1).Value = "Costs";
+        using var stream = new MemoryStream();
+        workbook.SaveAs(stream);
+
+        var sections = await new ExcelDocumentParser().ExtractSectionsAsync(stream.ToArray());
+
+        Assert.Equal(new[] { "Q1", "Q2" }, sections.Select(section => section.SheetName));
+        Assert.Contains("Revenue", sections[0].Text);
+        Assert.Contains("Costs", sections[1].Text);
+        Assert.All(sections, section => Assert.Null(section.PageNumber));
+    }
+
     private static byte[] CreateWorkbook()
     {
         using var workbook = new XLWorkbook();

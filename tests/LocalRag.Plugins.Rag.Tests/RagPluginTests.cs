@@ -1,6 +1,8 @@
 using LocalRag.Data.VectorStore;
 using LocalRag.Shared;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -61,6 +63,32 @@ public class RagPluginTests
     }
 
     [Fact]
+    public void BuildCitation_UsesTheChunkUrlForFilesLinkedFromRecords()
+    {
+        var chunk = new ChunkMetadata
+        {
+            ChunkId = "CaseFiles-44-0",
+            SourceType = CitationSourceType.Document,
+            SourceKey = "44",
+            Text = "text",
+            Label = "Case #44 (Case 44.pdf), page 2",
+            Url = "https://legacy.example/files/2019/Case%2044.pdf",
+        };
+
+        Assert.Equal("https://legacy.example/files/2019/Case%2044.pdf", RagPlugin.BuildCitation(chunk).Reference);
+    }
+
+    [Theory]
+    [InlineData("https://legacy.example/files/a.pdf", true)]
+    [InlineData("http://intranet/page", true)]
+    [InlineData("javascript:alert(1)", false)]
+    [InlineData("file:///c:/secret.pdf", false)]
+    [InlineData("doc1.pdf", false)]
+    [InlineData(null, false)]
+    public void IsWebLink_OnlyAcceptsHttpAndHttpsAddresses(string? reference, bool expected) =>
+        Assert.Equal(expected, Citation.IsWebLink(reference));
+
+    [Fact]
     public async Task SearchAsync_ReturnsEmptyResult_ForBlankQuery()
     {
         var plugin = CreatePlugin(new FakeVectorStore());
@@ -82,6 +110,49 @@ public class RagPluginTests
 
         Assert.Equal("question", queryEmbeddings.Query);
         Assert.Equal(new[] { 7f, 8f }, store.LastQueryVector);
+    }
+
+    [Fact]
+    public async Task SearchAsync_PassesConfiguredScoreThresholdToTheStore()
+    {
+        var store = new FakeVectorStore();
+        var plugin = new RagPlugin(store, new FakeEmbeddingGenerator(), Options.Create(new RagPluginOptions { ScoreThreshold = 0.6f }));
+
+        await plugin.SearchAsync("question");
+
+        Assert.Equal(0.6f, store.LastFilter?.ScoreThreshold);
+    }
+
+    [Fact]
+    public async Task SearchAsync_OmitsTheThreshold_WhenConfigurationLeavesItEmpty()
+    {
+        var store = new FakeVectorStore();
+        using var provider = BuildServices(new Dictionary<string, string?> { ["Rag:ScoreThreshold"] = "" }, store);
+
+        await provider.GetRequiredService<RagPlugin>().SearchAsync("question");
+
+        Assert.Null(store.LastFilter);
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    public void AddRagPlugin_RejectsNonFiniteScoreThreshold(string value)
+    {
+        using var provider = BuildServices(new Dictionary<string, string?> { ["Rag:ScoreThreshold"] = value }, new FakeVectorStore());
+
+        var exception = Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<RagPluginOptions>>().Value);
+
+        Assert.Contains("Rag:ScoreThreshold", exception.Message);
+    }
+
+    private static ServiceProvider BuildServices(Dictionary<string, string?> settings, FakeVectorStore store)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IVectorStore>(store);
+        services.AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(new FakeEmbeddingGenerator());
+        services.AddRagPlugin(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        return services.BuildServiceProvider();
     }
 
     private sealed class FakeQueryEmbeddingProvider : IQueryEmbeddingProvider
@@ -117,6 +188,8 @@ public class RagPluginTests
 
         public float[]? LastQueryVector { get; private set; }
 
+        public VectorSearchFilter? LastFilter { get; private set; }
+
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -130,7 +203,9 @@ public class RagPluginTests
             string sourceKey,
             string? exceptVersion = null,
             CancellationToken cancellationToken = default,
-            string? sourceScope = null) => Task.CompletedTask;
+            string? sourceScope = null,
+            string? partKey = null,
+            string? exceptReplacementToken = null) => Task.CompletedTask;
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,
@@ -139,6 +214,7 @@ public class RagPluginTests
             CancellationToken cancellationToken = default)
         {
             LastQueryVector = queryVector;
+            LastFilter = filter;
             return Task.FromResult(_results);
         }
 

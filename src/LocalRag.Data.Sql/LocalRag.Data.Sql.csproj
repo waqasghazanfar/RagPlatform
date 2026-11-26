@@ -11,4 +11,9 @@
     <ProjectReference Include="..\LocalRag.Shared\LocalRag.Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- SQL repository tests (unit and opt-in AdventureWorks integration) live with the worker tests. -->
+    <InternalsVisibleTo Include="LocalRag.Ingestion.Worker.Tests" />
+  </ItemGroup>
+
 </Project>

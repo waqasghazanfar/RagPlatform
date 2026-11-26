@@ -16,7 +16,7 @@ An **on-premises Retrieval-Augmented Generation (RAG)** system that lets users a
 
 The system must respond via a web chat interface **with citations** back to source (SQL row, document, or URL), and must support **configurable system instructions** via an admin UI.
 
-**Current implementation caveat:** item 3 is a target input requirement, not a feature currently delivered. The worker currently handles full URLs as HTML; it does not resolve SQL file paths against a configured base URL or authenticate to download linked documents. See the [implemented baseline](#30-implemented-baseline-source-reviewed-2026-11-25).
+**Implementation status:** item 3 is partly delivered (2026-11-26). A `FileLink` mapping resolves the file path stored in a SQL column against a configured file source's base URL and downloads the file with `None`, `Basic` or header-token authentication. Selected scalar columns can be indexed together; multi-part records and Windows and forms-login authentication are not implemented yet. See the [implemented baseline](#30-implemented-baseline-source-reviewed-2026-11-25) and section 5.3.
 
 ---
 
@@ -41,7 +41,7 @@ The web chat obtains retrieved context directly through the chat orchestrator be
 
 The worker's default `All` role runs admin commands, the detector and the queue processor each cycle through the PostgreSQL queue. It reads configured SQL BLOB mappings and full URLs, parses the supported content, chunks and embeds it, and writes points to Qdrant. URL ingestion is currently full-URL HTML handling, not path resolution or authenticated retrieval of linked PDFs/Word files. The implemented parser set includes PDF (native text with Tesseract OCR fallback), Word body paragraphs, HTML, Excel, CSV, and images. The Admin UI exposes only PDF BLOB, Word BLOB, and URL mapping choices.
 
-Important current limitations: the SQL connection string saved in the Admin UI is not wired into the worker or SQL-plugin configuration; New scoped vector point IDs and deletion filters distinguish source mappings. Because nothing has been released, collections containing older point IDs are deleted and rebuilt rather than migrated. URL deletion and replacement are reconciled per row, but shared-URL edge cases remain (see the scale-out section). Authentication, authorization, and document-level ACL enforcement are absent. The SQL plugin still contains placeholder `Orders` functions. Do not treat this proof of concept as safe for protected production content.
+Important current limitations: the SQL connection is configuration (`Sql:ConnectionString`, optional `Sql:PasswordFile`); a connection string saved on the unauthenticated Admin page is used only by a process with none configured, so leave it unset where a process must not be redirected to another database; New scoped vector point IDs and deletion filters distinguish source mappings. Because nothing has been released, collections containing older point IDs are deleted and rebuilt rather than migrated. URL deletion and replacement are reconciled per row, but shared-URL edge cases remain (see the scale-out section). Authentication, authorization, and document-level ACL enforcement are absent. The SQL plugin's order functions query the Microsoft AdventureWorks2022 sample schema, the primary source for now (user decision, 2026-11-26); text, HTML, XML and single file-link columns can be ingested. A future non-AdventureWorks source still needs discovery and its own index. Do not treat this proof of concept as safe for protected production content.
 
 ```mermaid
 flowchart LR
@@ -126,7 +126,7 @@ graph TB
 | **PostgreSQL for shared state** | EF Core migrations run from the one-shot init command; PostgreSQL stores sync state, admin settings, pending commands, per-document ingestion status, conversations and shared Data Protection keys. Conversation history expires after 90 days of inactivity. SQLite is retained only as a read-only legacy import format. |
 | **Separate Ingestion Worker container** | Keeps heavy parsing/embedding workload isolated from the web app's request/response cycle; avoids blocking chat latency. |
 | **Content-based format detection; managed .NET extractors for born-digital files; Apache Tika sidecar for OCR and legacy formats; vision-language model for handwriting** (PROPOSED, section 5.1) | Any file reached through a path column (text or scanned PDF, Word, Excel, CSV, images, handwriting) must end indexed or failed with a reason. Managed libraries keep page/sheet structure and avoid native code in the worker; Tika (Apache-2.0, Tesseract included) isolates OCR and native crashes in a stateless, horizontally scalable sidecar. Tesseract cannot read handwriting, so only handwritten or low-quality pages go to a vision-language model on the inference tier. |
-| **One multilingual embedding model; normalization; right-to-left UI** (PROPOSED, section 5.2) | Content and questions are in English, Urdu and Arabic, including cross-language questions. A single multilingual model in one collection avoids a translation step. |
+| **One multilingual embedding model (`bge-m3`, decided 2026-11-26); normalization; right-to-left UI** (embedding implemented; normalization and RTL PROPOSED, section 5.2) | Content and questions are in English, Urdu and Arabic, including cross-language questions. A single multilingual model in one collection avoids a translation step. |
 | **The SQL record is the unit of indexing; any table or column; files by URL** (PROPOSED, section 5.3) | Content can be in any table or column, and each file must stay linked to its record. Mappings are picked from the live catalog (no typed SQL), and every chunk carries the record's identity and selected fields, which are also embedded as a short header, so record details find file content. |
 | **Blazor Server** for UI | .NET-native, real-time streaming of chat responses, no separate frontend framework/build pipeline needed. Scale-out needs sticky sessions plus persisted conversations (section 9.4). |
 | **GPU-capable local model serving** | Use a pinned runtime/build that supports the target GPU (including Intel Arc on the development host) and exposes an OpenAI-compatible endpoint. The runtime must automatically use an available GPU for supported inference workloads; CPU-only operation is permitted only on a host without a GPU. In the scale-out design it is one interchangeable model server behind an OpenAI-compatible gateway (section 9.4). |
@@ -149,16 +149,20 @@ sequenceDiagram
     UI->>Orchestrator: Invoke chat (system instructions + history)
     Orchestrator->>Embed: Embed latest user query
     Embed-->>Orchestrator: Query vector
-    Orchestrator->>Qdrant: Similarity search
-    Qdrant-->>Orchestrator: Top-k chunks + metadata
-    Orchestrator->>ChatModel: /v1 chat completion (retrieved context + SQL tools)
+    Orchestrator->>Qdrant: Similarity search (top-k, Rag:ScoreThreshold)
+    Qdrant-->>Orchestrator: Up to k chunks above the threshold + metadata
+    Orchestrator->>ChatModel: /v1 chat completion (retrieved context + SQL tools if a SQL connection string is available)
     alt Model requests a bounded SQL tool
         ChatModel-->>Orchestrator: Tool-call request
         Orchestrator->>SQL: Invoke named SQL function
         SQL-->>Orchestrator: Structured result rows
         Orchestrator->>ChatModel: Continue with tool result
         ChatModel-->>Orchestrator: Answer stream
-    else No tool call
+    else Order question answered without a tool call
+        Note over Orchestrator: Draft held back and discarded (Ollama ignores tool_choice)
+        Orchestrator->>ChatModel: Retry once: system reminder, temperature 0
+        ChatModel-->>Orchestrator: Tool call or answer stream
+    else No tool call needed
         ChatModel-->>Orchestrator: Answer stream
     end
     Orchestrator-->>UI: Answer + citations
@@ -179,7 +183,7 @@ Treat database paths as untrusted: validate and resolve them within the configur
 
 SQL Change Tracking can detect row/path changes, but a file can change without its SQL row changing. Recheck web-served content on a schedule using server validators such as ETag or Last-Modified when available, or a content hash after download; reconcile removed or changed paths and stale vectors. Advance sync state only after successful processing and vector updates.
 
-**Implementation status:** This is the target design, not current behavior. The existing URL pipeline reads full URLs from SQL and passes downloaded content to the HTML parser; configured base URL resolution, legacy-service authentication where needed, PDF/Word retrieval, and synchronization remain to be implemented. See [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---proposed).
+**Implementation status:** SQL text, HTML and XML columns are implemented (content kind `Text`, change tracking, markup stripped, `NULL`/empty values skipped; verified against AdventureWorks on 2026-11-26), with one column per mapping rather than the multi-part record of section 5.3. Web-served files are implemented for one file-link column per mapping (content kind `FileLink`, 2026-11-26): the link is resolved and validated against the mapping's file source, downloaded with redirects checked by hand, a size cap, conditional requests and `None`/`Basic`/`Header` authentication, extracted by detected format, and indexed under the record key with the file's URL for citations. Change tracking reports record changes and deletes; indexed files are rechecked conditionally every `Ingestion:UrlRecheckInterval`, and a file missing on two consecutive checks is removed. The older `Url` content kind still reads full URLs from SQL as web pages. Windows and forms-login authentication, record metadata and headers, and views without change tracking remain. See [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---partly-implemented).
 
 ```mermaid
 sequenceDiagram
@@ -230,7 +234,9 @@ sequenceDiagram
     end
 ```
 
-### 5.1 Document format coverage (PROPOSED)
+### 5.1 Document format coverage (PROPOSED; detection and failure reasons partly implemented)
+
+**Implemented subset (2026-11-26):** content-based detection routes every BLOB and URL through `DocumentParserResolver.ExtractSectionsAsync`. Password-protected PDFs and Office files fail with `Encrypted`, malformed files with `Corrupt`, formats without a parser (for example legacy OLE2 `.doc`/`.xls`) with `UnsupportedDocumentFormatException`, and extraction or OCR that yields no letters or digits with `NoExtractableText`; the stored error starts with the reason. All of these are permanent (dead-lettered after one attempt, not retried). On `NoExtractableText` the source's earlier chunks are deleted, and a URL's content hash is recorded so an empty page is not refetched until it changes or is due again. Parsers return sections: one per PDF page (flagged when OCR'd) and one per Excel sheet; chunks never cross a section, and each chunk's label carries its locator (`…, page 4 (OCR)`, `…, sheet 'Q1'`). The locator lives in the label only, so no payload fields or re-index were needed. `TooLarge`, `Timeout`, `OcrFailed`, `EngineUnavailable`, row ranges, Word headings and the structured `ExtractedDocument` contract remain proposed.
 
 **Requirement (2026-11-20):** the target system ingests any document reached through a file path (the legacy web application, PA16), a URL or a legacy BLOB column: text-layer PDF, image-based (scanned) PDF, Word, Excel and CSV, plus plain text, images, handwriting and common legacy formats, in English, Urdu and Arabic. Text and HTML stored directly in SQL columns are ingested as well. This is not the current source capability; see the implementation status in section 3.0. Plan: [Document Format Coverage (DF)](./01-development-plan.md#document-format-coverage-df---proposed).
 
@@ -289,19 +295,20 @@ flowchart TD
 
 **Scale:** OCR is the only expensive step (roughly 1-3 s per page per core). Tika is stateless and scales with replicas; in the scale-out design the processors route OCR work through a separate lane with its own concurrency limit (section 9.4), and section 9.6 holds the capacity estimate. Handwriting OCR runs on a vision model pool in the inference tier at lower priority than chat (section 9.3).
 
-### 5.2 Languages: English, Urdu, Arabic (PROPOSED)
+### 5.2 Languages: English, Urdu, Arabic (PARTLY IMPLEMENTED)
 
-**Requirement (2026-11-20):** documents and questions are in English, Urdu and Arabic, and a question in one language may need a document in another. This is a target requirement; the current model/UI have not been validated for multilingual and RTL requirements. Plan: [Multilingual (ML)](./01-development-plan.md#multilingual-ml---english-urdu-arabic---proposed).
+**Requirement (2026-11-20):** documents and questions are in English, Urdu and Arabic, and a question in one language may need a document in another. The multilingual embedding model, answer-language prompt and right-to-left chat UI are implemented (2026-11-26); normalization, token-based chunking, language tags, multilingual OCR and Urdu answer quality remain open. Plan: [Multilingual (ML)](./01-development-plan.md#multilingual-ml---english-urdu-arabic---proposed).
 
-- **Embedding:** one multilingual model for all languages in one collection, with no translation step. POC default `qwen3-embedding:0.6b` (1024 dimensions), confirmed by the ML.0 evaluation against `bge-m3` and the current English-centric `nomic-embed-text`. It must be chosen before real content is indexed, because changing it means a full re-index.
+- **Embedding - DECIDED for the POC (2026-11-26): `bge-m3`** (1024 dimensions, F16, MIT; digest pinned by the model pull scripts). One multilingual model for all languages in one collection, with no translation step. The ML.0 evaluation on a self-made 30-document, 60-question set gave `bge-m3` recall@5 = 1.00 and MRR = 1.00 for English, Urdu, Arabic and all cross-language directions; `qwen3-embedding:0.6b` also reached recall@5 = 1.00 but cross-language MRR 0.90, and `nomic-embed-text` failed cross-language retrieval (recall@5 = 0.03). `bge-m3` also used the fewest tokens per word for Urdu (1.32) and Arabic (1.92) and was fastest on the dev CPU. It needs no query or document prefix. An existing collection with a different vector size now fails fast instead of being mixed. Real documents and questions must re-confirm the choice before production; changing it later means a full re-index.
 - **Normalization:** Unicode NFKC and removal of tatweel and zero-width characters (keeping the zero-width non-joiner) at ingestion and query time. Letter variants (ی/ي, ک/ك, ہ/ه) and Arabic-Indic digits are folded only for keyword matching; stored text and citations stay as in the source.
 - **Chunking by tokens, not words:** Urdu and Arabic produce more tokens per word, so chunk size is budgeted in estimated tokens to stay within the section 9.6 assumptions and the embedding model's input limit.
 - **Language tag:** each chunk records `en`, `ur`, `ar` or `mixed` for diagnostics and optional filtering; it is never used for authorization.
-- **Answers:** the model answers in the question's language and quotes sources in their own language.
-- **UI:** right-to-left rendering with `dir="auto"` per message, and locally bundled Noto Nastaliq Urdu and Noto Naskh Arabic fonts (no CDN).
-- **OCR:** Tesseract `eng+urd+ara`; Urdu Nastaliq scans are a known weak spot and escalate to the vision model (section 5.1).
+- **Answers (prompt implemented 2026-11-26):** the system prompt asks the model to answer in the question's language and quote sources in their own language, and, when nothing is retrieved, not to answer from general knowledge or invent sources. `qwen3:8b` Urdu fluency is not yet acceptable: one empty-context Urdu answer looped on a repeated phrase until the output cap (intermittent; see ML.6).
+- **Relevance threshold (implemented 2026-11-26):** passages scoring below `Rag:ScoreThreshold` (0.45 for `bge-m3` cosine) are dropped by Qdrant, so a question with no related document (for example an order lookup answered by SQL) no longer cites unrelated passages. The value was calibrated so every same- and cross-language target in the ML.0 set is kept (lowest 0.469) while order-number questions (at most 0.412) are rejected; it is model-specific and is re-checked by the embedding evaluation (SR.8).
+- **UI (implemented 2026-11-26 for the chat page):** right-to-left rendering with `dir="auto"` per message, input and citation, `<bdi>` isolation for citation labels, a `lang` attribute from a script detector (Urdu-only letters distinguish Urdu from Arabic), and locally bundled Noto Nastaliq Urdu and Noto Naskh Arabic fonts (SIL OFL, no CDN) with taller Urdu line height.
+- **OCR (PROPOSED):** Tesseract `eng+urd+ara`; Urdu Nastaliq scans are a known weak spot and escalate to the vision model (section 5.1). The current engine is English-only.
 
-### 5.3 Source records: any table, text columns and linked files (PROPOSED)
+### 5.3 Source records: any table, text columns and linked files (PARTLY IMPLEMENTED)
 
 **Requirement (2026-11-20):**
 - Content can be in any table and column, and the names are not known in advance.
@@ -309,7 +316,44 @@ flowchart TD
 - Files are downloaded by URL: a configured base URL plus the file link in the SQL record. The files may sit on network drives or any server.
 - Each file stays linked to its SQL record in the vector store.
 
-Plan: [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---proposed).
+**Clarification (2026-11-26):** After a user configures a SQL Server connection,
+they should be able to select a whole table or individual columns; ingestion
+must construct its own bounded queries from those selections without code
+tailored to a particular schema. Whole-table selection must identify supported
+columns and explicitly report unsupported types or missing keys rather than
+silently omit them. The system validates and quotes catalog identifiers and
+parameterizes values; it does not execute free-form SQL generated by an LLM.
+This generic ingestion requirement is separate from the current named
+AdventureWorks order-lookup tools, which are schema-specific live queries.
+The Admin page can browse visible SQL Server tables and their columns, including
+types, primary-key membership and change-tracking status. A user can select
+multiple columns or all columns and stage one record mapping per table. A
+confirmed rebuild clears the selected collection, queue and checkpoints before
+activating the selection; a staged connection is validated before the same
+reset and clears the selection. Cooperative workers sharing one state database
+use PostgreSQL advisory locks to coordinate resets and active ingestion. Each
+worker run captures a persisted index generation, and Qdrant reads and writes
+are routed to that generation's collection. A reset creates a new collection
+and atomically advances the active generation, so writes from work that began
+under the old generation cannot appear in the rebuilt index even if its lock
+session is lost. Sync state is generation-scoped as well. Keep all workers on
+the updated version and use one `All` worker for Admin connection/selection
+changes; publishing staged settings is separate from the generation switch, so
+concurrent command publication is not yet a supported operating mode.
+Supported single and composite primary keys identify rows; otherwise full
+scans use a content hash, coalescing identical selected rows and storing their
+selected values in PostgreSQL. Tables without change tracking and views use
+full scans. Unsupported selected types are rejected explicitly. SQL Server is
+the only supported database engine today.
+
+Plan: [Source Records and Web Files (RF)](./01-development-plan.md#source-records-and-web-files-rf---partly-implemented).
+
+**Implemented (2026-11-26):** a paged table/view and column catalog browser, selected scalar columns combined into one `SqlRecord` part, supported composite keys, and hash-based full scans for tables without change tracking or a suitable primary key and for views. Reset, connection and selection changes advance a persisted index generation; generation-scoped Qdrant collections fence late writes from earlier work, and sync state is generation-scoped. For file links: link resolution, the base-URL and allowed-host checks, checked redirects, login-page detection, `None`/`Basic`/`Header` authentication, per-record chunks carrying the file's URL (citations open the file), link-change, delete and missing-file rules, and conditional rechecks. **Not yet:** several file parts per record, record metadata and embedded record headers, Windows and forms login, and the shared extraction cache (a file linked from several records is downloaded once per record). Staged configuration publication still uses the documented single-`All`-worker procedure. Selected binary values are represented as hex, not extracted as files; selected values and records have explicit size limits.
+
+The chunk embedder accepts an optional header for embedding only. The vector
+store supports part-scoped IDs and deletes and up to 2 KiB of record metadata
+(serialized UTF-8 JSON). Existing ingestion pipelines do not yet supply these
+fields, render record headers, or process multi-part records.
 
 ```mermaid
 flowchart LR
@@ -329,7 +373,7 @@ flowchart LR
     Chunk --> Q[("Qdrant points<br/>source_key = mapping + row key<br/>part_key = text:col / file:col<br/>record fields, file name, page, ACL")]
 ```
 
-- **Any table or column, safely.** The admin picks tables, views and columns from the live SQL catalog. Names are validated against the catalog and quoted, and no free-form SQL or `WHERE` clause can be entered; a filtered or joined source is a view created by the DBA. Tables without change tracking and views use a modified-date column or a scheduled full scan with row hashes.
+- **Any table or column, safely.** The admin picks tables, views and columns from the live SQL catalog. Names are validated against the catalog and quoted, and no free-form SQL or `WHERE` clause can be entered; a filtered or joined source is a view created by the DBA. Tables without change tracking and views currently use full scans with row hashes.
 - **One record, several parts.** A row becomes one source record whose parts are its text/HTML columns and its linked files. Every chunk carries `source_key` (mapping plus row key) and `part_key`, so a change to one column, a new file link or a deleted row updates exactly the affected points.
 - **Linking file and record.** Selected record columns are stored in each chunk's payload and rendered into a short header that is embedded with the chunk (not stored in the chunk text). A question about a case number or title therefore finds content inside the record's files. Citations show the record label, the file name and the page, and link to the file and the record in the legacy application, where the user's own login applies.
 - **Files by URL only.** Links are normalized (configured prefixes such as `\\fileserver\docs\` removed, backslashes turned into slashes, each segment URL-encoded once, so Urdu and Arabic file names work), joined to the file source's base URL, and must stay under that base URL and an allowed host. Redirects are checked, and a login page is detected and reported, never indexed. Several file sources (servers) can be configured.
@@ -372,7 +416,7 @@ LocalRag.sln
 - **LocalRag.Orchestration** � Owns `Kernel` construction, OpenAI-compatible connector registration (Ollama `/v1`), plugin registration, prompt/system-instruction injection.
 - **LocalRag.Plugins.Rag** � `SearchKnowledgeBase`-style SK function; calls `LocalRag.Data.VectorStore`; builds `Citation` objects.
 - **LocalRag.Plugins.Sql** � Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) � **never** free-form SQL generation.
-- **LocalRag.Ingestion.Worker** � Polls SQL BLOBs and mapped file paths; the planned file fetcher resolves paths against a configured base URL, then downloads, parses, chunks and embeds files, updates Qdrant, and tracks sync state in PostgreSQL.
+- **LocalRag.Ingestion.Worker** � Polls SQL BLOBs, text columns and file-link columns; file links are resolved against a configured file source's base URL and downloaded, then files are parsed, chunked and embedded, Qdrant is updated, and sync state is tracked in PostgreSQL.
 - **LocalRag.Data.Sql** � Repository layer; Change Tracking queries (`CHANGETABLE(CHANGES ...)`); VARBINARY BLOB extraction and mapped file-path retrieval.
 - **LocalRag.Data.VectorStore** � Qdrant collection management, upsert, filtered similarity search.
 - **LocalRag.Documents.Parsing** � PdfPig (PDF), DocumentFormat.OpenXml (Word), HtmlAgilityPack (HTML), token-aware chunker today. After DF (section 5.1): content-based format detection, a structured extraction contract with page/sheet/row locators and failure reasons, ExcelDataReader (Excel), CsvHelper (CSV/TSV), and a Tika HTTP client for OCR and legacy formats.
@@ -472,7 +516,7 @@ Access control is built in four layers:
 
 - SQL Server 2012 has **no Row-Level Security** (introduced in SQL Server 2016), so scoping must be enforced in bounded repository functions before protected data is exposed. The POC `Orders` functions are placeholders; the real schema and user-scope predicates remain prerequisites before production use.
 - Each function receives the `UserSecurityContext` from a server-side accessor, using the same `AsyncLocal` pattern as `SqlCitationCollector`. The context is **never** a `[KernelFunction]` parameter the model can set. The function applies mandatory scope predicates, for example `WHERE OrderId = @Id AND RegionId IN @AllowedRegions`.
-- Only `Sql.*` functions are offered. Recognized order-data requests require a SQL tool call; other requests use automatic selection. The auto-invocation filter stops after three rounds and audits function/argument names only. This POC behavior does not replace the planned per-role function policy.
+- Only `Sql.*` functions are offered, and only while a SQL connection string is available (configured, or saved on the Admin page when nothing is configured). Recognized order-data requests require a SQL tool call; other requests use automatic selection. Because Ollama ignores `tool_choice`, the orchestrator verifies the requirement itself: text is held back until a tool call is observed, and an answer produced without one is discarded and retried once with a system reminder at temperature 0 (if the retry also skips the tool, its answer is returned and a warning is logged). SQL citations are collected in a per-turn `AsyncLocal` scope; because the streaming orchestrator resumes on its consumer's execution context after each `yield`, it re-attaches that scope before every model stream step, so a citation is never lost when text precedes the tool call. The auto-invocation filter stops after three rounds and audits function/argument names only. This POC behavior does not replace the planned per-role function policy.
 
 **Other leakage paths**
 
@@ -587,7 +631,7 @@ The current design is a correct single-node design. These are the issues that st
 | 10 | Ingestion | **(defect)** `CHANGE_TRACKING_MIN_VALID_VERSION` is not checked, and there is no initial snapshot mode. | `GetChangedRowsAsync` | If the worker is down longer than the change-tracking retention period, changes are silently lost. |
 | 11 | Ingestion | The URL pipeline downloads every file on every cycle to compare hashes. | `UrlIngestionPipeline.RunAsync` | Traffic grows as O(all files) every 5 minutes, putting continuous load on the legacy web app. |
 | 12 | Ingestion | Each document's chunks are embedded in one unbounded request. | `OllamaTextEmbedder.EmbedAsync` | Large documents cause timeouts and memory spikes. |
-| 13 | Retrieval | Single-node Qdrant, no payload indexes, a fixed collection, and a vector size fixed per deployment (configurable, default 768) with no re-index path. Reset deletes the live collection. | `QdrantVectorStore`, compose | ACL and source filters degrade as the corpus grows, there is no high availability, and changing the embedding model requires downtime. |
+| 13 | Retrieval | Single-node Qdrant, no payload indexes, a fixed collection, and a vector size fixed per deployment (configurable, default 1024 for `bge-m3`; an existing collection with a different size now fails fast) with no re-index path. Reset deletes the live collection. | `QdrantVectorStore`, compose | ACL and source filters degrade as the corpus grows, there is no high availability, and changing the embedding model requires downtime. |
 | 14 | Source | The SQL plugin queries the production SQL Server 2012 OLTP database for every tool call, with no command timeout, row cap or cancellation (Dapper is called without `CommandDefinition`). | `SqlServerRepository` | Chat load becomes production database load, and long queries hold connections after the user has gone. |
 | 15 | Cross-cutting | No health checks, OpenTelemetry, resilience policies or capacity metrics. | all hosts | There are no autoscaling signals and failures are hard to diagnose. |
 
@@ -937,7 +981,7 @@ Plan: [01-development-plan.md](./01-development-plan.md#scalability---proposed).
 >
 > **POC (2026-11-20):** the design is accepted for the proof of concept. Items below marked **POC assumption** are covered by the working assumptions PA1-PA20 in [01-development-plan.md](./01-development-plan.md#poc-delivery---readiness-and-coding-order-agreed-2026-11-20) and must still be confirmed before production. That section also lists which stages each open item blocks.
 
-- [x] **Embedding model - POC assumption (PA6, revised 2026-11-20 for English, Urdu and Arabic):** a multilingual model, default `qwen3-embedding:0.6b` (1024 dimensions), chosen by the ML.0 evaluation against `bge-m3` and `nomic-embed-text` before real content is indexed (section 5.2). Later changes go through the alias re-index (section 9.4).
+- [x] **Embedding model - DECIDED for the POC (2026-11-26): `bge-m3`** (1024 dimensions), selected by the ML.0 evaluation over `qwen3-embedding:0.6b` and `nomic-embed-text` before real content is indexed (section 5.2). This replaces the earlier PA6 default `qwen3-embedding:0.6b`. Later changes go through the alias re-index (section 9.4).
 - [x] **LLM gateway - POC assumption (PA11):** the open-source LiteLLM proxy; a YARP-based service only if LiteLLM fails a requirement.
 - [x] **POC identity provider - POC assumption (PA8):** a Keycloak development realm over OIDC. The production IdP below remains open.
 - [x] **Chat model - DECIDED (2026-11-20): `qwen3:8b`** (Q4_K_M, digest `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41`). The 2026-11-20 Gate 3 evidence was collected on CPU (Core Ultra 9 285H, 32 GB RAM; Arc iGPU unused by the then-current Ollama build): 8K context, 100% order-SQL routing on the 18-question set, no SQL calls for RAG-only/out-of-scope questions, and 11.1 s median end-to-end latency. This CPU run is historical baseline evidence; the required GPU execution policy is tracked by G.1-G.3.
@@ -951,11 +995,12 @@ Plan: [01-development-plan.md](./01-development-plan.md#scalability---proposed).
   - The LLM `HttpClient` timeout becomes configurable; the 100 s default is too short for CPU inference.
   - Implementation: Stage 2 of the same plan.
 - [x] **Runtime - DECIDED (2026-11-20): .NET 10 LTS** (Stage 1 of the same plan).
-- [ ] Embedding model choice for production (POC: `qwen3-embedding:0.6b` subject to ML.0, PA6).
+- [ ] Embedding model choice for production (POC: `bge-m3`, chosen by ML.0 on self-made data; re-confirm with real documents and questions).
 - [x] **Content languages - DECIDED (2026-11-20):** English, Urdu and Arabic, including cross-language questions (section 5.2).
 - [ ] Urdu script style in scanned documents: mostly Nastaliq (calligraphic, harder for OCR) or Naskh? **POC assumption PA19:** a mix, sized for the worst case (Nastaliq). DF.0 measures both, and ST.3 records the actual share.
 - [x] **Tables and columns - ANSWERED (2026-11-20):** content can be in any table, view or column, so nothing is hard-coded. The admin selects them from the live catalog, and HTML is stripped (section 5.3, PA20). Still needed for RF.0: DBA access to the catalog and a few sample rows, and change tracking enabled on the largest tables where possible.
-- [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables � confirm DBA access to enable this.
+- [ ] Change Tracking must be enabled on relevant SQL Server 2012 tables � confirm DBA access to enable this. (The AdventureWorks test database enables it on its mapped tables in `docker/adventureworks/setup-adventureworks.sql`; the read-only login needs `VIEW CHANGE TRACKING` on each table.)
+- [x] **Primary SQL source for now - DECIDED (2026-11-26):** Microsoft AdventureWorks2022 sample on SQL Server 2022 Developer at compatibility level 110, in a local container (`docker/start-adventureworks.ps1`). A future non-AdventureWorks source remains a separate integration.
 - [ ] The legacy web application's (or file servers') base URL(s) and the authentication mechanism for a non-interactive worker service account. **POC assumption PA18:** None, Windows, Basic or a header token are supported; RF.0 identifies the mechanism by requesting one file URL without credentials. The supported document types are covered by DF.
 - [x] **Scalability targets - DECIDED (2026-11-20):** 1,000 peak concurrent users; 3 s response time; about 200,000 documents; 1% daily change. Capacity model in section 9.6.
 - [x] **Platform - DECIDED (2026-11-20):** phase 1 Docker (Compose) only, phase 2 on-premises Kubernetes (section 9.7).

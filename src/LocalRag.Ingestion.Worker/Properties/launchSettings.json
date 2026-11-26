@@ -1,0 +1,17 @@
+{
+  "profiles": {
+    "AdventureWorks": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "applicationUrl": "http://127.0.0.1:5081",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "AdventureWorks"
+      }
+    },
+    "LocalRag.Ingestion.Worker": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "applicationUrl": "http://127.0.0.1:5081"
+    }
+  }
+}

@@ -47,6 +47,14 @@ public interface ISqlRepository
         IReadOnlyList<string> keys,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Returns a text, HTML or XML column's value for the given row keys.</summary>
+    Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Returns all (key, URL) pairs from a table's URL column.</summary>
     Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
         string tableName,

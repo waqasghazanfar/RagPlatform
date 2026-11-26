@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Runtime.CompilerServices;
 using LocalRag.Data.Sql;
 using LocalRag.Shared;
 using LocalRag.SyncState;
@@ -11,6 +13,143 @@ namespace LocalRag.Ingestion.Worker.Tests;
 
 public sealed class IngestionDetectorRunnerTests
 {
+    [Fact]
+    public async Task RunOnceAsync_DefersDetectionUntilPendingCommandIsProcessed()
+    {
+        var commands = new IngestionQueueProcessorTests.TestPendingCommands { Pending = true };
+        var sql = new FakeSqlRepository(currentVersion: 0, minimumValidVersion: 0, snapshotKeys: ["1"]);
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(sql, queue, new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            commands: commands);
+
+        await runner.RunOnceAsync();
+        Assert.Equal(0, sql.CurrentVersionCalls);
+
+        commands.Pending = false;
+        await runner.RunOnceAsync();
+        Assert.True(sql.CurrentVersionCalls > 0);
+    }
+
+    [Fact]
+    public async Task KeylessScan_SkipsIndexedValuesAndDeletesMissingAfterSuccessfulScan()
+    {
+        var current = new Dictionary<string, string?> { ["Text"] = "unchanged" };
+        var changed = new Dictionary<string, string?> { ["Text"] = "new" };
+        var oldScan = Guid.NewGuid();
+        var store = new FakeKeylessStore();
+        await store.SaveAsync("dbo.T", "old", "old", oldScan);
+        var currentKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(current))));
+        var reader = new FakeKeylessReader([current, changed]);
+        var indexed = new IndexedRecordScanStore(new Dictionary<string, string> { [currentKey] = "scan:" + currentKey });
+        var queue = new FakeDetectionStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.T", SchemaName = "dbo", ObjectName = "T", KeyColumn = "__content_hash__",
+            IsKeylessRecord = true, SourceColumn = "record", RecordColumns = ["Text"],
+            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+        };
+        var runner = CreateRunner(new FakeSqlRepository(0, null), queue, new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            mapping: mapping, scanStore: indexed, recordReader: reader, keylessStore: store);
+
+        await runner.RunOnceAsync();
+
+        var items = queue.Batches.SelectMany(batch => batch).ToArray();
+        Assert.Single(items, item => item.Operation == IngestionWorkOperation.Upsert);
+        Assert.Equal("old", Assert.Single(items, item => item.Operation == IngestionWorkOperation.Delete).SourceKey);
+        Assert.Null(await store.GetAsync("dbo.T", "old"));
+    }
+
+    [Fact]
+    public async Task KeylessScan_DoesNotReconcileDeletesAfterReadFailure()
+    {
+        var store = new FakeKeylessStore();
+        await store.SaveAsync("dbo.T", "old", "old", Guid.NewGuid());
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.T", SchemaName = "dbo", ObjectName = "T", KeyColumn = "__content_hash__",
+            IsKeylessRecord = true, SourceColumn = "record", RecordColumns = ["Text"],
+            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+        };
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(new FakeSqlRepository(0, null), queue, new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            mapping: mapping, scanStore: new IndexedRecordScanStore([]),
+            recordReader: new FakeKeylessReader([], fail: true), keylessStore: store);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => runner.RunOnceAsync());
+        Assert.Equal("old", await store.GetAsync("dbo.T", "old"));
+        Assert.DoesNotContain(queue.Batches.SelectMany(batch => batch), item => item.Operation == IngestionWorkOperation.Delete);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_FullScanQueuesRowsAndReconcilesDeletedKeys()
+    {
+        var sql = new FakeSqlRepository(currentVersion: 0, minimumValidVersion: null, snapshotKeys: ["1", "3"]);
+        var queue = new FakeDetectionStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "Documents", SchemaName = "dbo", ObjectName = "Documents", KeyColumn = "Id", SourceColumn = "record",
+            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+        };
+        var runner = CreateRunner(sql, queue, new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            mapping: mapping, scanStore: new FakeRecordScanStore(["1", "2"]),
+            recordReader: new FakeKeylessReader([]));
+
+        await runner.RunOnceAsync();
+
+        var items = queue.Batches.SelectMany(batch => batch).ToArray();
+        Assert.Equal(["1", "3"], items.Where(item => item.Operation == IngestionWorkOperation.Upsert).Select(item => item.SourceKey));
+        Assert.Equal("2", Assert.Single(items, item => item.Operation == IngestionWorkOperation.Delete).SourceKey);
+        Assert.All(items, item => Assert.Equal(IngestionDetectorRunner.FullScanVersion, item.SourceVersion));
+        Assert.Equal(0, sql.CurrentVersionCalls);
+    }
+
+    [Fact]
+    public async Task FullScan_DoesNotRequeueAnUnchangedIndexedRecord()
+    {
+        var record = new Dictionary<string, string?> { ["Text"] = "unchanged" };
+        var version = "scan:" + Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(record)));
+        var queue = new FakeDetectionStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.T", SchemaName = "dbo", ObjectName = "T", KeyColumn = "Id",
+            SourceColumn = "record", RecordColumns = ["Text"], ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+        var runner = CreateRunner(new FakeSqlRepository(0, null, snapshotKeys: ["1"]), queue,
+            new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            mapping: mapping, scanStore: new IndexedRecordScanStore(new Dictionary<string, string> { ["1"] = version }),
+            recordReader: new FakeKeylessReader([record]));
+
+        await runner.RunOnceAsync();
+
+        Assert.Empty(queue.Batches);
+    }
+
+    [Fact]
+    public async Task FullScan_QueuesOversizedRecordsForExplicitPerRecordFailure()
+    {
+        var queue = new FakeDetectionStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.T", SchemaName = "dbo", ObjectName = "T", KeyColumn = "Id",
+            SourceColumn = "record", RecordColumns = ["Text"], ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+        var runner = CreateRunner(new FakeSqlRepository(0, null, snapshotKeys: ["1"]), queue,
+            new FakeSyncStateStore(null),
+            new IngestionOptions { ChangePageSize = 2, SnapshotRowsPerMinute = IngestionOptions.MaximumSnapshotRowsPerMinute },
+            mapping: mapping, scanStore: new IndexedRecordScanStore([]), recordReader: new OversizedRecordReader());
+
+        await runner.RunOnceAsync();
+
+        Assert.Equal("1", Assert.Single(Assert.Single(queue.Batches)).SourceKey);
+    }
+
     [Fact]
     public async Task RunOnceAsync_EnqueuesSnapshotAndCommitsFinalBatchWithWatermark()
     {
@@ -125,6 +264,64 @@ public sealed class IngestionDetectorRunnerTests
     }
 
     [Fact]
+    public async Task RunOnceAsync_QueuesRechecksForLinkedFilesNotCheckedWithinTheInterval()
+    {
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "CaseFiles",
+            KeyColumn = "CaseId",
+            SourceColumn = "FilePath",
+            ContentKind = IngestionContentKind.FileLink,
+            FileSource = "legacy",
+            CitationLabelTemplate = "Case #{KeyValue}",
+        };
+        var states = new[]
+        {
+            CreateRowState(mapping, "stale", "https://legacy.example/files/a.pdf", DateTimeOffset.UtcNow.AddDays(-2)),
+            CreateRowState(mapping, "fresh", "https://legacy.example/files/b.pdf", DateTimeOffset.UtcNow),
+        };
+        var sql = new FakeSqlRepository(currentVersion: 12, minimumValidVersion: 5);
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(sql, queue, new FakeSyncStateStore(12, states), new IngestionOptions(), mapping: mapping);
+
+        await runner.RunOnceAsync();
+
+        var item = Assert.Single(Assert.Single(queue.Batches));
+        Assert.Equal("stale", item.SourceKey);
+        Assert.StartsWith(IngestionDetectorRunner.FileRecheckVersionPrefix, item.SourceVersion);
+        Assert.Equal(IngestionWorkOperation.Upsert, item.Operation);
+        Assert.Equal(1, sql.CurrentVersionCalls);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_SplitsLargeRecheckSetsIntoQueueSizedBatches()
+    {
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "CaseFiles",
+            KeyColumn = "CaseId",
+            SourceColumn = "FilePath",
+            ContentKind = IngestionContentKind.FileLink,
+            FileSource = "legacy",
+            CitationLabelTemplate = "Case #{KeyValue}",
+        };
+        var states = Enumerable.Range(1, 1200)
+            .Select(key => CreateRowState(mapping, key.ToString("D4"), $"https://legacy.example/files/{key}.pdf", DateTimeOffset.UtcNow.AddDays(-2)))
+            .ToArray();
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(
+            new FakeSqlRepository(currentVersion: 12, minimumValidVersion: 5),
+            queue,
+            new FakeSyncStateStore(12, states),
+            new IngestionOptions { UrlMaxChecksPerCycle = IngestionOptions.MaximumUrlChecksPerCycle },
+            mapping: mapping);
+
+        await runner.RunOnceAsync();
+
+        Assert.Equal([500, 500], queue.Batches.Select(batch => batch.Count));
+    }
+
+    [Fact]
     public async Task RunOnceAsync_DoesNotQuerySqlWhenAnotherDetectorOwnsLease()
     {
         var sql = new FakeSqlRepository(currentVersion: 0, minimumValidVersion: 0);
@@ -165,13 +362,113 @@ public sealed class IngestionDetectorRunnerTests
         FakeSyncStateStore syncState,
         IngestionOptions options,
         bool lockAcquired = true,
-        IngestionSourceMapping? mapping = null) => new(
+        IngestionSourceMapping? mapping = null,
+        ISqlRecordScanStore? scanStore = null,
+        ISqlRecordReader? recordReader = null,
+        ISqlKeylessRecordStore? keylessStore = null,
+        IPendingCommandStore? commands = null) => new(
             new FakeSourceProvider(mapping),
             sql,
             syncState,
             new FakeDetectorLock(lockAcquired, detectionStore),
             Options.Create(options),
-            NullLogger<IngestionDetectorRunner>.Instance);
+            NullLogger<IngestionDetectorRunner>.Instance,
+            scanStore,
+            recordReader: recordReader,
+            keylessStore: keylessStore,
+            commands: commands);
+
+    private sealed class IndexedRecordScanStore(Dictionary<string, string> versions) : ISqlRecordScanStore
+    {
+        public Task<string?> GetIndexedVersionAsync(string table, string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult(versions.GetValueOrDefault(key));
+
+        public Task<IReadOnlyList<string>> GetKnownKeysAsync(
+            string table, string? afterKey, int pageSize, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
+    }
+
+    private sealed class OversizedRecordReader : ISqlRecordReader
+    {
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
+            string schema, string table, IReadOnlyDictionary<string, string> keyValues,
+            IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            throw new InvalidDataException("Too large.");
+
+        public IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ScanKeylessAsync(
+            string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class FakeKeylessReader(IReadOnlyList<Dictionary<string, string?>> records, bool fail = false) : ISqlRecordReader
+    {
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
+            string schema, string table, IReadOnlyDictionary<string, string> keyValues,
+            IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, string?>?>(records.FirstOrDefault());
+
+        public async IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ScanKeylessAsync(
+            string schema, string table, IReadOnlyList<string> columns,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            foreach (var record in records)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return record;
+            }
+
+            if (fail)
+            {
+                throw new InvalidDataException("Test scan failure.");
+            }
+        }
+    }
+
+    private sealed class FakeKeylessStore : ISqlKeylessRecordStore
+    {
+        private readonly Dictionary<string, (string Payload, Guid ScanId)> _records = [];
+
+        public Task SaveAsync(string table, string key, string payload, Guid scanId, CancellationToken cancellationToken = default)
+        {
+            _records[key] = (payload, scanId);
+            return Task.CompletedTask;
+        }
+
+        public Task<string?> GetAsync(string table, string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_records.TryGetValue(key, out var value) ? value.Payload : null);
+
+        public Task<IReadOnlyList<string>> GetMissingKeysAsync(
+            string table, Guid scanId, string? after, int pageSize, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(_records.Where(item => item.Value.ScanId != scanId &&
+                    (after is null || string.CompareOrdinal(item.Key, after) > 0))
+                .OrderBy(item => item.Key, StringComparer.Ordinal).Take(pageSize).Select(item => item.Key).ToArray());
+
+        public Task RemoveMissingAsync(string table, Guid scanId, IReadOnlyList<string> keys, CancellationToken cancellationToken = default)
+        {
+            foreach (var key in keys)
+            {
+                if (_records.TryGetValue(key, out var value) && value.ScanId != scanId)
+                {
+                    _records.Remove(key);
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeRecordScanStore(string[] keys) : ISqlRecordScanStore
+    {
+        public Task<string?> GetIndexedVersionAsync(string table, string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<IReadOnlyList<string>> GetKnownKeysAsync(
+            string table, string? afterKey, int pageSize, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(keys
+                .Where(key => afterKey is null || string.CompareOrdinal(key, afterKey) > 0)
+                .OrderBy(key => key, StringComparer.Ordinal).Take(pageSize).ToArray());
+    }
 
     private sealed class FakeSourceProvider(IngestionSourceMapping? mapping) : IIngestionSourceProvider
     {
@@ -251,6 +548,20 @@ public sealed class IngestionDetectorRunnerTests
 
         public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+
+        public Task<IReadOnlyList<string>> GetUrlRowKeysCheckedBeforeAsync(
+            string mappingScope,
+            string tableName,
+            DateTimeOffset checkedBeforeUtc,
+            int maxCount,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(_rowStates
+                .Where(state => state.MappingScope == mappingScope && state.TableName == tableName &&
+                    (state.LastCheckedUtc is null || state.LastCheckedUtc < checkedBeforeUtc))
+                .OrderBy(state => state.LastCheckedUtc)
+                .Select(state => state.RowKey)
+                .Take(maxCount)
+                .ToList());
 
         public Task DeleteUrlRowStateAsync(
             string mappingScope,
@@ -337,6 +648,12 @@ public sealed class IngestionDetectorRunnerTests
             IReadOnlyList<string> keys,
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(sourceColumn == keyColumn
+                ? keys.Where(key => _snapshotKeys.Contains(key)).Select(key => new TextRow(key, key)).ToArray()
+                : []);
+
 
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName,

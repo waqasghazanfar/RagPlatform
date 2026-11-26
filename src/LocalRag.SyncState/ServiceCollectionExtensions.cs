@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using LocalRag.Shared;
 
 namespace LocalRag.SyncState;
 
@@ -44,10 +45,15 @@ public static class ServiceCollectionExtensions
         services.AddHybridCache();
 
         services.AddSingleton<ISyncStateStore, EfSyncStateStore>();
+        services.AddSingleton<IIndexGenerationStore, EfIndexGenerationStore>();
+        services.AddSingleton<IndexGenerationContext>();
         services.AddSingleton<IIngestionQueue, EfIngestionQueue>();
         services.AddSingleton<IIngestionDetectorLock, EfIngestionDetectorLock>();
         services.AddSingleton<IIngestionProcessorLock, EfIngestionProcessorLock>();
+        services.AddSingleton<IIngestionLifecycleLock, EfIngestionLifecycleLock>();
         services.AddSingleton<IDocumentIngestionStatusStore, EfDocumentIngestionStatusStore>();
+        services.AddSingleton<ISqlRecordScanStore, EfSqlRecordScanStore>();
+        services.AddSingleton<ISqlKeylessRecordStore, EfSqlKeylessRecordStore>();
         services.AddSingleton<IStateDatabaseInitializer, EfStateDatabaseInitializer>();
         services.AddSingleton<ISqliteStateImporter, SqliteStateImporter>();
         services.AddSingleton<IConversationStore, EfConversationStore>();

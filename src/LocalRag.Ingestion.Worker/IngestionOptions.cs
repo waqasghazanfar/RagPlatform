@@ -19,6 +19,9 @@ public sealed class IngestionOptions
     public const int MaximumUrlChecksPerCycle = 1000;
     public const long DefaultMaxUrlResponseBytes = 20 * 1024 * 1024;
     public const long MaximumUrlResponseBytes = 100 * 1024 * 1024;
+    public const long DefaultMaxFileBytes = 100 * 1024 * 1024;
+    public const long MaximumFileBytes = 512 * 1024 * 1024;
+    public const int DefaultFileMissingDeleteAfter = 2;
 
     public IngestionWorkerRole Role { get; init; } = IngestionWorkerRole.All;
 
@@ -57,6 +60,21 @@ public sealed class IngestionOptions
 
     /// <summary>Maximum response body size accepted from a URL.</summary>
     public long MaxUrlResponseBytes { get; init; } = DefaultMaxUrlResponseBytes;
+
+    /// <summary>Maximum size of a file downloaded for a file-link mapping.</summary>
+    public long MaxFileBytes { get; init; } = DefaultMaxFileBytes;
+
+    /// <summary>Upper bound for one file download, including redirects and reading the body.</summary>
+    public TimeSpan FileDownloadTimeout { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Consecutive checks that must find a linked file missing (404/410) before its record's chunks are deleted,
+    /// so a brief outage does not remove content. Rechecks happen every <see cref="UrlRecheckInterval"/>.
+    /// </summary>
+    public int FileMissingDeleteAfter { get; init; } = DefaultFileMissingDeleteAfter;
+
+    /// <summary>Web servers that file-link mappings download from, by id (see <see cref="FileSourceOptions"/>).</summary>
+    public Dictionary<string, FileSourceOptions> FileSources { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<IngestionSourceMapping> Sources { get; init; } = Array.Empty<IngestionSourceMapping>();
 }

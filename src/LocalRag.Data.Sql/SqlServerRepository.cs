@@ -1,4 +1,5 @@
 using Dapper;
+using LocalRag.Shared;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
 
@@ -11,12 +12,19 @@ namespace LocalRag.Data.Sql;
 public sealed class SqlServerRepository : ISqlRepository
 {
     private readonly SqlRepositoryOptions _options;
+    private readonly ISqlConnectionStringProvider _connectionStrings;
 
     private int CommandTimeoutSeconds => _options.CommandTimeoutSeconds;
 
     public SqlServerRepository(IOptions<SqlRepositoryOptions> options)
+        : this(options, new ConfiguredSqlConnectionStringProvider(options))
+    {
+    }
+
+    public SqlServerRepository(IOptions<SqlRepositoryOptions> options, ISqlConnectionStringProvider connectionStrings)
     {
         _options = options.Value;
+        _connectionStrings = connectionStrings;
         if (_options.CommandTimeoutSeconds <= 0)
         {
             throw new ArgumentOutOfRangeException(
@@ -25,11 +33,25 @@ public sealed class SqlServerRepository : ISqlRepository
         }
     }
 
+    // POC order lookups against the AdventureWorks sample schema (the test database until the
+    // real schema is supplied). Status codes follow the AdventureWorks documentation.
+    private const string OrderSelect =
+        "SELECT h.SalesOrderID AS OrderId, " +
+        "COALESCE(s.Name, p.FirstName + N' ' + p.LastName, N'Unknown customer') AS CustomerName, " +
+        "h.OrderDate, " +
+        "CASE h.Status WHEN 1 THEN N'In process' WHEN 2 THEN N'Approved' WHEN 3 THEN N'Backordered' " +
+        "WHEN 4 THEN N'Rejected' WHEN 5 THEN N'Shipped' WHEN 6 THEN N'Cancelled' ELSE N'Unknown' END AS Status, " +
+        "h.TotalDue AS TotalAmount " +
+        "FROM Sales.SalesOrderHeader AS h " +
+        "JOIN Sales.Customer AS c ON c.CustomerID = h.CustomerID " +
+        "LEFT JOIN Sales.Store AS s ON s.BusinessEntityID = c.StoreID " +
+        "LEFT JOIN Person.Person AS p ON p.BusinessEntityID = c.PersonID ";
+
     public async Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
-            "SELECT OrderId, CustomerName, OrderDate, Status, TotalAmount FROM Orders WHERE OrderId = @OrderId",
+            OrderSelect + "WHERE h.SalesOrderID = @OrderId",
             new { OrderId = orderId },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
@@ -40,10 +62,11 @@ public sealed class SqlServerRepository : ISqlRepository
         string customerName,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
-            "SELECT TOP 20 OrderId, CustomerName, OrderDate, Status, TotalAmount FROM Orders WHERE CustomerName LIKE @Pattern",
-            new { Pattern = "%" + customerName + "%" },
+            "SELECT TOP 20 * FROM (" + OrderSelect + ") AS o WHERE o.CustomerName LIKE @Pattern ESCAPE N'\\' " +
+            "ORDER BY o.OrderDate DESC, o.OrderId DESC",
+            new { Pattern = "%" + EscapeLike(customerName) + "%" },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         var rows = await connection.QueryAsync<OrderRecord>(command).ConfigureAwait(false);
@@ -51,9 +74,13 @@ public sealed class SqlServerRepository : ISqlRepository
         return rows.ToList();
     }
 
+    // The search text is a literal, not a pattern: wildcard characters from the model are escaped.
+    private static string EscapeLike(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[");
+
     public async Task<long> GetCurrentChangeVersionAsync(CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
             "SELECT CHANGE_TRACKING_CURRENT_VERSION();",
             commandTimeout: CommandTimeoutSeconds,
@@ -65,10 +92,10 @@ public sealed class SqlServerRepository : ISqlRepository
         string tableName,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
             "SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(@TableName));",
-            new { TableName = tableName },
+            new { TableName = SqlIdentifier.QuoteObject(tableName) },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         return await connection.ExecuteScalarAsync<long?>(command).ConfigureAwait(false);
@@ -88,10 +115,10 @@ public sealed class SqlServerRepository : ISqlRepository
                 $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
         }
 
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var quotedKey = SqlIdentifier.Quote(keyColumn);
         var sql =
-            $"SELECT TOP (@PageSize) {quotedKey} FROM {SqlIdentifier.Quote(tableName)} " +
+            $"SELECT TOP (@PageSize) CAST({quotedKey} AS nvarchar(1024)) FROM {SqlIdentifier.QuoteObject(tableName)} " +
             $"WHERE (@AfterKey IS NULL OR {quotedKey} > @AfterKey) ORDER BY {quotedKey}";
         var command = new CommandDefinition(
             sql,
@@ -118,12 +145,13 @@ public sealed class SqlServerRepository : ISqlRepository
                 $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
         }
 
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var quotedKey = SqlIdentifier.Quote(keyColumn);
+        // Columns follow ChangedRow's constructor order: Dapper binds positional records by position.
         var sql =
-            $"SELECT TOP (@PageSize) CT.SYS_CHANGE_VERSION AS Version, " +
-            $"CT.SYS_CHANGE_OPERATION AS Operation, CT.{quotedKey} AS [Key] " +
-            $"FROM CHANGETABLE(CHANGES {SqlIdentifier.Quote(tableName)}, @Version) AS CT " +
+            $"SELECT TOP (@PageSize) CAST(CT.{quotedKey} AS nvarchar(1024)) AS [Key], " +
+            $"CT.SYS_CHANGE_VERSION AS Version, CT.SYS_CHANGE_OPERATION AS Operation " +
+            $"FROM CHANGETABLE(CHANGES {SqlIdentifier.QuoteObject(tableName)}, @Version) AS CT " +
             $"WHERE CT.SYS_CHANGE_VERSION <= @CurrentVersion " +
             $"AND (@AfterVersion IS NULL OR CT.SYS_CHANGE_VERSION > @AfterVersion " +
             $"OR (CT.SYS_CHANGE_VERSION = @AfterVersion AND CT.{quotedKey} > @AfterKey)) " +
@@ -165,10 +193,10 @@ public sealed class SqlServerRepository : ISqlRepository
                 $"A BLOB query cannot contain more than {SqlRepositoryOptions.MaximumBlobBatchSize} keys.");
         }
 
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var sql =
-            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Content " +
-            $"FROM {SqlIdentifier.Quote(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} IN @Keys";
+            $"SELECT CAST({SqlIdentifier.Quote(keyColumn)} AS nvarchar(1024)) AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Content " +
+            $"FROM {SqlIdentifier.QuoteObject(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} IN @Keys";
 
         var command = new CommandDefinition(
             sql,
@@ -180,16 +208,53 @@ public sealed class SqlServerRepository : ISqlRepository
         return rows.ToList();
     }
 
+    public async Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+        string tableName,
+        string keyColumn,
+        string sourceColumn,
+        IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default)
+    {
+        if (keys.Count == 0)
+        {
+            return Array.Empty<TextRow>();
+        }
+
+        if (keys.Count > SqlRepositoryOptions.MaximumBlobBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(keys),
+                $"A text query cannot contain more than {SqlRepositoryOptions.MaximumBlobBatchSize} keys.");
+        }
+
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
+        // nvarchar(max) reads char, nchar, varchar, nvarchar, text, ntext and xml alike; SqlClient
+        // decodes non-Unicode columns with the column collation's code page.
+        var sql =
+            $"SELECT CAST({SqlIdentifier.Quote(keyColumn)} AS nvarchar(1024)) AS [Key], " +
+            $"CAST({SqlIdentifier.Quote(sourceColumn)} AS nvarchar(max)) AS [Text] " +
+            $"FROM {SqlIdentifier.QuoteObject(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} IN @Keys";
+
+        var command = new CommandDefinition(
+            sql,
+            new { Keys = keys },
+            commandTimeout: CommandTimeoutSeconds,
+            cancellationToken: cancellationToken);
+        var rows = await connection.QueryAsync<TextRow>(command).ConfigureAwait(false);
+
+        return rows.ToList();
+    }
+
     public async Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
         string tableName,
         string keyColumn,
         string sourceColumn,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var sql =
-            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
-            $"FROM {SqlIdentifier.Quote(tableName)}";
+            $"SELECT CAST({SqlIdentifier.Quote(keyColumn)} AS nvarchar(1024)) AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.QuoteObject(tableName)}";
 
         var command = new CommandDefinition(
             sql,
@@ -215,11 +280,11 @@ public sealed class SqlServerRepository : ISqlRepository
                 $"Page size must be between 1 and {SqlRepositoryOptions.MaximumBlobBatchSize}.");
         }
 
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var quotedKey = SqlIdentifier.Quote(keyColumn);
         var sql =
-            $"SELECT TOP (@PageSize) {quotedKey} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
-            $"FROM {SqlIdentifier.Quote(tableName)} WHERE (@AfterKey IS NULL OR {quotedKey} > @AfterKey) " +
+            $"SELECT TOP (@PageSize) CAST({quotedKey} AS nvarchar(1024)) AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.QuoteObject(tableName)} WHERE (@AfterKey IS NULL OR {quotedKey} > @AfterKey) " +
             $"ORDER BY {quotedKey}";
         var command = new CommandDefinition(
             sql,
@@ -237,10 +302,10 @@ public sealed class SqlServerRepository : ISqlRepository
         string key,
         CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var sql =
-            $"SELECT {SqlIdentifier.Quote(keyColumn)} AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
-            $"FROM {SqlIdentifier.Quote(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} = @Key";
+            $"SELECT CAST({SqlIdentifier.Quote(keyColumn)} AS nvarchar(1024)) AS [Key], {SqlIdentifier.Quote(sourceColumn)} AS Url " +
+            $"FROM {SqlIdentifier.QuoteObject(tableName)} WHERE {SqlIdentifier.Quote(keyColumn)} = @Key";
 
         var command = new CommandDefinition(
             sql,
@@ -252,10 +317,11 @@ public sealed class SqlServerRepository : ISqlRepository
 
     public async Task<bool> TableExistsAsync(string tableName, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        var (schema, name) = SqlIdentifier.SplitObjectName(tableName);
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
-            "SELECT COUNT(1) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = @Name",
-            new { Name = tableName },
+            "SELECT COUNT(1) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = @Name AND (@Schema IS NULL OR TABLE_SCHEMA = @Schema)",
+            new { Name = name, Schema = schema },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         var count = await connection.ExecuteScalarAsync<int>(command).ConfigureAwait(false);
@@ -265,10 +331,12 @@ public sealed class SqlServerRepository : ISqlRepository
 
     public async Task<bool> ColumnExistsAsync(string tableName, string columnName, CancellationToken cancellationToken = default)
     {
-        await using var connection = CreateConnection();
+        var (schema, name) = SqlIdentifier.SplitObjectName(tableName);
+        await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
         var command = new CommandDefinition(
-            "SELECT COUNT(1) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @Table AND COLUMN_NAME = @Column",
-            new { Table = tableName, Column = columnName },
+            "SELECT COUNT(1) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = @Table AND COLUMN_NAME = @Column " +
+            "AND (@Schema IS NULL OR TABLE_SCHEMA = @Schema)",
+            new { Table = name, Column = columnName, Schema = schema },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         var count = await connection.ExecuteScalarAsync<int>(command).ConfigureAwait(false);
@@ -276,16 +344,19 @@ public sealed class SqlServerRepository : ISqlRepository
         return count > 0;
     }
 
-    private SqlConnection CreateConnection()
+    private async Task<SqlConnection> CreateConnectionAsync(CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.ConnectionString))
+        var connectionString = await _connectionStrings
+            .GetConnectionStringAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new InvalidOperationException(
-                $"'{SqlRepositoryOptions.SectionName}:ConnectionString' is not configured. " +
-                "Provide a read-only SQL Server connection string.");
+                "No SQL Server connection string is configured. Save a read-only connection string on the " +
+                $"Admin page or set '{SqlRepositoryOptions.SectionName}:ConnectionString'.");
         }
 
-        var connection = new SqlConnection(_options.ConnectionString);
+        var connection = new SqlConnection(connectionString);
         if (_options.EnableTransientRetries)
         {
             connection.RetryLogicProvider = SqlConfigurableRetryFactory.CreateExponentialRetryProvider(

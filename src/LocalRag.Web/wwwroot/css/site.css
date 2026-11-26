@@ -119,7 +119,7 @@ a, .btn-link {
 
 .chat-citations ul {
     margin: 0.2rem 0 0 0;
-    padding-left: 1.2rem;
+    padding-inline-start: 1.2rem;
 }
 
 .chat-input {
@@ -133,4 +133,28 @@ a, .btn-link {
     padding: 0.5rem 0.75rem;
     border: 1px solid #ced4da;
     border-radius: 0.25rem;
+}
+
+/* Urdu and Arabic (ML.7). Fonts are bundled under wwwroot/fonts (SIL Open Font License); no CDN. */
+@font-face {
+    font-family: 'Noto Nastaliq Urdu';
+    src: url('../fonts/NotoNastaliqUrdu-Regular.ttf') format('truetype');
+    font-display: swap;
+}
+
+@font-face {
+    font-family: 'Noto Naskh Arabic';
+    src: url('../fonts/NotoNaskhArabic-Regular.ttf') format('truetype');
+    font-display: swap;
+}
+
+/* Nastaliq needs extra line height for its descending, stacked letter forms. */
+:lang(ur) {
+    font-family: 'Noto Nastaliq Urdu', 'Urdu Typesetting', serif;
+    line-height: 2.2;
+}
+
+:lang(ar) {
+    font-family: 'Noto Naskh Arabic', 'Segoe UI', Arial, sans-serif;
+    line-height: 1.8;
 }

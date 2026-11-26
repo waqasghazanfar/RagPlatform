@@ -9,8 +9,14 @@ public sealed class SqlRepositoryOptions
 {
     public const string SectionName = "Sql";
 
-    /// <summary>Read-only connection string to SQL Server 2012.</summary>
+    /// <summary>Read-only connection string to SQL Server 2012. May omit the password when <see cref="PasswordFile"/> is set.</summary>
     public string? ConnectionString { get; init; }
+
+    /// <summary>
+    /// Optional path to a file holding the SQL login's password (for example a Docker secret), so the
+    /// connection string itself can live in configuration files without a secret.
+    /// </summary>
+    public string? PasswordFile { get; init; }
 
     /// <summary>Timeout applied to each SQL command.</summary>
     public int CommandTimeoutSeconds { get; init; } = 15;

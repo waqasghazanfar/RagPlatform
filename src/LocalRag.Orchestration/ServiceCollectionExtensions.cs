@@ -114,19 +114,18 @@ public static class ServiceCollectionExtensions
         });
         services.AddSingleton<IQueryEmbeddingProvider, CachedQueryEmbeddingProvider>();
         services.AddRagPlugin(configuration);
-        if (!string.IsNullOrWhiteSpace(configuration[$"{SqlRepositoryOptions.SectionName}:{nameof(SqlRepositoryOptions.ConnectionString)}"]))
-        {
-            services.AddSqlPlugin(configuration);
-        }
+        // SQL tools are offered per turn only while a connection string is available (configured,
+        // or saved on the Admin page when nothing is configured), so saving one needs no restart.
+        services.AddSqlPlugin(configuration);
+        services.Replace(ServiceDescriptor.Singleton<ISqlConnectionStringProvider>(sp => new DbSqlConnectionStringProvider(
+            sp.GetRequiredService<IAdminSettingsStore>(),
+            new ConfiguredSqlConnectionStringProvider(sp.GetRequiredService<IOptions<SqlRepositoryOptions>>()).ConnectionString)));
 
         services.AddSingleton(sp =>
         {
             var kernel = sp.GetRequiredService<IKernelFactory>().Build();
             kernel.Plugins.AddFromObject(sp.GetRequiredService<RagPlugin>(), "Rag");
-            if (sp.GetService<SqlPlugin>() is { } sqlPlugin)
-            {
-                kernel.Plugins.AddFromObject(sqlPlugin, SqlPlugin.PluginName);
-            }
+            kernel.Plugins.AddFromObject(sp.GetRequiredService<SqlPlugin>(), SqlPlugin.PluginName);
 
             return kernel;
         });

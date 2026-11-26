@@ -46,3 +46,6 @@ appsettings.Development.json
 .env.*
 !.env.example
 docker/secrets/
+
+# Downloaded test data (AdventureWorks backup)
+docker/.cache/

@@ -2,9 +2,9 @@ using System.Data.Common;
 
 namespace LocalRag.SyncState;
 
-internal sealed class EfIngestionDetectionStore(DbConnection connection)
+internal sealed class EfIngestionDetectionStore(DbConnection connection, long indexGeneration)
 {
-    private const int MaximumBatchSize = 500;
+    private const int MaximumBatchSize = IIngestionDetectionStore.MaximumBatchSize;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
 
@@ -68,10 +68,10 @@ internal sealed class EfIngestionDetectionStore(DbConnection connection)
                 command.Transaction = transaction;
                 command.CommandText = """
                     INSERT INTO "IngestionWorkItems"
-                        ("MappingId", "SourceKey", "SourceVersion", "Operation", "Status", "Attempts", "NotBeforeUtc", "ClaimedUntilUtc", "ClaimToken", "LastError", "CreatedUtc", "UpdatedUtc")
+                        ("IndexGeneration", "MappingId", "SourceKey", "SourceVersion", "Operation", "Status", "Attempts", "NotBeforeUtc", "ClaimedUntilUtc", "ClaimToken", "LastError", "CreatedUtc", "UpdatedUtc")
                     VALUES
-                        (@mapping, @key, @version, @operation, 'Pending', 0, @now, NULL, NULL, NULL, @now, @now)
-                    ON CONFLICT ("MappingId", "SourceKey") WHERE "Status" = 'Pending'
+                        (@generation, @mapping, @key, @version, @operation, 'Pending', 0, @now, NULL, NULL, NULL, @now, @now)
+                    ON CONFLICT ("IndexGeneration", "MappingId", "SourceKey") WHERE "Status" = 'Pending'
                     DO UPDATE SET
                         "SourceVersion" = EXCLUDED."SourceVersion",
                         "Operation" = EXCLUDED."Operation",
@@ -80,6 +80,7 @@ internal sealed class EfIngestionDetectionStore(DbConnection connection)
                         "UpdatedUtc" = EXCLUDED."UpdatedUtc"
                     """;
                 AddParameter(command, "mapping", item.MappingId);
+                AddParameter(command, "generation", indexGeneration);
                 AddParameter(command, "key", item.SourceKey);
                 AddParameter(command, "version", item.SourceVersion);
                 AddParameter(command, "operation", item.Operation.ToString());
@@ -92,11 +93,12 @@ internal sealed class EfIngestionDetectionStore(DbConnection connection)
                 await using var command = connection.CreateCommand();
                 command.Transaction = transaction;
                 command.CommandText = """
-                    INSERT INTO "TableSyncStates" ("TableName", "LastChangeVersion")
-                    VALUES (@table, @watermark)
-                    ON CONFLICT ("TableName") DO UPDATE SET
+                    INSERT INTO "TableSyncStates" ("IndexGeneration", "TableName", "LastChangeVersion")
+                    VALUES (@generation, @table, @watermark)
+                    ON CONFLICT ("IndexGeneration", "TableName") DO UPDATE SET
                         "LastChangeVersion" = GREATEST("TableSyncStates"."LastChangeVersion", EXCLUDED."LastChangeVersion")
                     """;
+                AddParameter(command, "generation", indexGeneration);
                 AddParameter(command, "table", tableName);
                 AddParameter(command, "watermark", watermark);
                 await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

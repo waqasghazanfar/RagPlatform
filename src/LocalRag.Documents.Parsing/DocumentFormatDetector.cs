@@ -70,6 +70,20 @@ public static class DocumentFormatDetector
         return DetectTextFormat(bytes);
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="content"/> is a password-protected Office Open XML file.
+    /// Encrypted .docx/.xlsx/.pptx files are stored as an OLE2 compound file whose directory
+    /// holds an <c>EncryptedPackage</c> stream (MS-OFFCRYPTO); directory names are UTF-16LE.
+    /// </summary>
+    public static bool IsEncryptedOfficeDocument(byte[] content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return StartsWith(content, [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) &&
+            content.AsSpan().IndexOf(EncryptedPackageStreamName) >= 0;
+    }
+
+    private static ReadOnlySpan<byte> EncryptedPackageStreamName => "E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e\0"u8;
+
     private static DocumentFormat DetectZipFormat(byte[] content)
     {
         try

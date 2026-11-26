@@ -47,8 +47,8 @@ public sealed class RagPlugin
     }
 
     /// <summary>
-    /// Embeds <paramref name="query"/>, retrieves the top-K matching chunks, and
-    /// returns both the prompt context and the deduplicated citations.
+    /// Embeds <paramref name="query"/>, retrieves up to top-K chunks that meet the
+    /// score threshold, and returns both the prompt context and the deduplicated citations.
     /// </summary>
     public async Task<KnowledgeSearchResult> SearchAsync(
         string query,
@@ -65,10 +65,14 @@ public sealed class RagPlugin
         {
             var queryVector = await EmbedQueryAsync(query, cancellationToken).ConfigureAwait(false);
 
+            var filter = _options.ScoreThreshold is { } threshold
+                ? new VectorSearchFilter { ScoreThreshold = threshold }
+                : null;
             var hits = await _vectorStore
-                .SearchAsync(queryVector, _options.TopK, cancellationToken: cancellationToken)
+                .SearchAsync(queryVector, _options.TopK, filter, cancellationToken)
                 .ConfigureAwait(false);
 
+            activity?.SetTag("rag.score_threshold", _options.ScoreThreshold);
             activity?.SetTag("rag.result_count", hits.Count);
             return new KnowledgeSearchResult(BuildContext(hits), BuildCitations(hits));
         }
@@ -104,12 +108,15 @@ public sealed class RagPlugin
             .DistinctBy(citation => (citation.SourceType, citation.Reference))
             .ToList();
 
-    /// <summary>Builds a single <see cref="Citation"/> from chunk metadata.</summary>
+    /// <summary>
+    /// Builds a single <see cref="Citation"/> from chunk metadata. A chunk's <see cref="ChunkMetadata.Url"/>
+    /// (for example a file linked from a SQL record) is the reference users can open.
+    /// </summary>
     public static Citation BuildCitation(ChunkMetadata chunk) => new()
     {
         SourceType = chunk.SourceType,
         Label = chunk.Label,
-        Reference = chunk.SourceKey,
+        Reference = chunk.Url ?? chunk.SourceKey,
     };
 
     private static string BuildContext(IReadOnlyList<VectorSearchResult> hits)

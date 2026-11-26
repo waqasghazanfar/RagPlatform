@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Globalization;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -22,20 +23,33 @@ public sealed class QdrantVectorStore : IVectorStore
     private const string SourceTypeField = "source_type";
     private const string SourceKeyField = "source_key";
     private const string SourceScopeField = "source_scope";
+    private const string PartKeyField = "part_key";
+    private const string ReplacementTokenField = "replacement_token";
+    private const string RecordField = "record";
+    private const int MaximumRecordBytes = 2048;
     private const string SourceVersionField = "source_version";
     private const string AclField = "acl";
     private const string PositionField = "position";
     private const string TextField = "text";
     private const string LabelField = "label";
+    private const string UrlField = "url";
 
     private readonly QdrantClient _client;
     private readonly VectorStoreOptions _options;
     private readonly ILogger<QdrantVectorStore> _logger;
+    private readonly IIndexGenerationStore _generations;
+    private readonly IndexGenerationContext _generationContext;
 
-    public QdrantVectorStore(IOptions<VectorStoreOptions> options, ILogger<QdrantVectorStore> logger)
+    public QdrantVectorStore(
+        IOptions<VectorStoreOptions> options,
+        ILogger<QdrantVectorStore> logger,
+        IIndexGenerationStore generations,
+        IndexGenerationContext generationContext)
     {
         _options = options.Value;
         _logger = logger;
+        _generations = generations;
+        _generationContext = generationContext;
         _client = CreateClient(_options);
     }
 
@@ -50,9 +64,20 @@ public sealed class QdrantVectorStore : IVectorStore
     public async Task EnsureCollectionAsync(CancellationToken cancellationToken = default)
     {
         ValidateCollectionOptions(_options);
-        if (await _client.CollectionExistsAsync(_options.CollectionName, cancellationToken).ConfigureAwait(false))
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
+        if (await _client.CollectionExistsAsync(collection, cancellationToken).ConfigureAwait(false))
         {
-            _logger.LogDebug("Qdrant collection '{Collection}' already exists.", _options.CollectionName);
+            var existing = await _client.GetCollectionInfoAsync(collection, cancellationToken).ConfigureAwait(false);
+            var existingSize = existing.Config.Params.VectorsConfig.Params?.Size;
+            if (existingSize != _options.VectorSize)
+            {
+                throw new InvalidOperationException(
+                    $"Qdrant collection '{collection}' stores {existingSize?.ToString(CultureInfo.InvariantCulture) ?? "unnamed or multiple"}-dimension vectors, " +
+                    $"but VectorStore:VectorSize is {_options.VectorSize}. The embedding model changed: reset the vector store " +
+                    "(or configure a new collection name) and re-index instead of mixing incompatible vectors.");
+            }
+
+            _logger.LogDebug("Qdrant collection '{Collection}' already exists.", collection);
         }
         else
         {
@@ -84,7 +109,7 @@ public sealed class QdrantVectorStore : IVectorStore
                 : null;
 
             await _client.CreateCollectionAsync(
-                _options.CollectionName,
+                collection,
                 vectorParams,
                 shardNumber: _options.ShardNumber,
                 replicationFactor: _options.ReplicationFactor,
@@ -95,7 +120,7 @@ public sealed class QdrantVectorStore : IVectorStore
 
             _logger.LogInformation(
                 "Created Qdrant collection '{Collection}' (size {Size}, distance {Distance}, shards {ShardNumber}, replicas {ReplicationFactor}).",
-                _options.CollectionName,
+                collection,
                 _options.VectorSize,
                 _options.Distance,
                 _options.ShardNumber,
@@ -103,39 +128,48 @@ public sealed class QdrantVectorStore : IVectorStore
         }
 
         await _client.CreatePayloadIndexAsync(
-            _options.CollectionName,
+            collection,
             SourceKeyField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         await _client.CreatePayloadIndexAsync(
-            _options.CollectionName,
+            collection,
             SourceScopeField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         await _client.CreatePayloadIndexAsync(
-            _options.CollectionName,
+            collection,
+            PartKeyField,
+            PayloadSchemaType.Keyword,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _client.CreatePayloadIndexAsync(
+            collection,
             SourceVersionField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         await _client.CreatePayloadIndexAsync(
-            _options.CollectionName,
+            collection,
             SourceTypeField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         await _client.CreatePayloadIndexAsync(
-            _options.CollectionName,
+            collection,
             AclField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
-    public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) =>
-        _client.CollectionExistsAsync(_options.CollectionName, cancellationToken);
+    public async Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default)
+    {
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
+        return await _client.CollectionExistsAsync(collection, cancellationToken).ConfigureAwait(false);
+    }
 
     public async Task UpsertAsync(
         IReadOnlyList<ChunkMetadata> chunks,
@@ -157,17 +191,18 @@ public sealed class QdrantVectorStore : IVectorStore
             return;
         }
 
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
         var points = new List<PointStruct>(chunks.Count);
         for (var i = 0; i < chunks.Count; i++)
         {
             points.Add(BuildPoint(chunks[i], vectors[i]));
         }
 
-        await _client.UpsertAsync(_options.CollectionName, points, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _client.UpsertAsync(collection, points, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
             "Upserted {Count} point(s) into Qdrant collection '{Collection}'.",
-            points.Count, _options.CollectionName);
+            points.Count, collection);
     }
 
     public async Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
@@ -183,10 +218,12 @@ public sealed class QdrantVectorStore : IVectorStore
             throw new ArgumentOutOfRangeException(nameof(topK), topK, "topK must be greater than zero.");
         }
 
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
         var points = await _client.QueryAsync(
-            _options.CollectionName,
+            collection,
             queryVector,
             filter: BuildFilter(filter),
+            scoreThreshold: filter?.ScoreThreshold,
             limit: (ulong)topK,
             payloadSelector: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -202,10 +239,11 @@ public sealed class QdrantVectorStore : IVectorStore
 
     public async Task DeleteCollectionAsync(CancellationToken cancellationToken = default)
     {
-        if (await _client.CollectionExistsAsync(_options.CollectionName, cancellationToken).ConfigureAwait(false))
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
+        if (await _client.CollectionExistsAsync(collection, cancellationToken).ConfigureAwait(false))
         {
-            await _client.DeleteCollectionAsync(_options.CollectionName, cancellationToken: cancellationToken).ConfigureAwait(false);
-            _logger.LogInformation("Deleted Qdrant collection '{Collection}'.", _options.CollectionName);
+            await _client.DeleteCollectionAsync(collection, cancellationToken: cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Deleted Qdrant collection '{Collection}'.", collection);
         }
     }
 
@@ -213,8 +251,17 @@ public sealed class QdrantVectorStore : IVectorStore
         string sourceKey,
         string? exceptVersion = null,
         CancellationToken cancellationToken = default,
-        string? sourceScope = null)
+        string? sourceScope = null,
+        string? partKey = null,
+        string? exceptReplacementToken = null)
     {
+        ValidatePartScope(sourceScope, partKey);
+        if (exceptReplacementToken is not null &&
+            (string.IsNullOrWhiteSpace(exceptReplacementToken) || partKey is null || exceptVersion is not null))
+        {
+            throw new ArgumentException("A replacement token requires a part key and cannot be combined with exceptVersion.", nameof(exceptReplacementToken));
+        }
+
         var filter = new Filter();
         filter.Must.Add(Conditions.MatchKeyword(SourceKeyField, sourceKey));
         if (sourceScope is not null)
@@ -222,13 +269,24 @@ public sealed class QdrantVectorStore : IVectorStore
             filter.Must.Add(Conditions.MatchKeyword(SourceScopeField, sourceScope));
         }
 
+        if (partKey is not null)
+        {
+            filter.Must.Add(Conditions.MatchKeyword(PartKeyField, partKey));
+        }
+
         if (exceptVersion is not null)
         {
             filter.MustNot.Add(Conditions.MatchKeyword(SourceVersionField, exceptVersion));
         }
 
+        if (exceptReplacementToken is not null)
+        {
+            filter.MustNot.Add(Conditions.MatchKeyword(ReplacementTokenField, exceptReplacementToken));
+        }
+
+        var collection = await GetCollectionNameAsync(cancellationToken).ConfigureAwait(false);
         await _client.DeleteAsync(
-            _options.CollectionName,
+            collection,
             filter,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -257,11 +315,34 @@ public sealed class QdrantVectorStore : IVectorStore
         }
     }
 
+    public static string GetGenerationCollectionName(string collectionName, long generation)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(collectionName);
+        ArgumentOutOfRangeException.ThrowIfNegative(generation);
+        return generation == 0
+            ? collectionName
+            : $"{collectionName}__g{generation.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    private async Task<string> GetCollectionNameAsync(CancellationToken cancellationToken)
+    {
+        var generation = _generationContext.Current ??
+            await _generations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        return GetGenerationCollectionName(_options.CollectionName, generation);
+    }
+
     private static PointStruct BuildPoint(ChunkMetadata chunk, float[] vector)
     {
+        ValidatePartScope(chunk.SourceScope, chunk.PartKey);
+        if (chunk.ReplacementToken is not null &&
+            (string.IsNullOrWhiteSpace(chunk.ReplacementToken) || chunk.PartKey is null))
+        {
+            throw new ArgumentException("A replacement token requires a part key.", nameof(chunk));
+        }
+
         var point = new PointStruct
         {
-            Id = ToPointId(chunk.ChunkId, chunk.SourceScope),
+            Id = ToPointId(chunk.ChunkId, chunk.SourceScope, chunk.SourceKey, chunk.PartKey),
             Vectors = vector,
         };
 
@@ -273,6 +354,27 @@ public sealed class QdrantVectorStore : IVectorStore
             point.Payload.Add(SourceScopeField, chunk.SourceScope);
         }
 
+        if (chunk.PartKey is not null)
+        {
+            point.Payload.Add(PartKeyField, chunk.PartKey);
+        }
+
+        if (chunk.ReplacementToken is not null)
+        {
+            point.Payload.Add(ReplacementTokenField, chunk.ReplacementToken);
+        }
+
+        if (chunk.Record is not null)
+        {
+            if (JsonSerializer.SerializeToUtf8Bytes(chunk.Record).Length > MaximumRecordBytes)
+            {
+                throw new ArgumentException($"Record metadata cannot exceed {MaximumRecordBytes} UTF-8 JSON bytes.", nameof(chunk));
+            }
+
+            var fields = chunk.Record.ToDictionary(field => field.Key, field => (Value)field.Value);
+            point.Payload.Add(RecordField, (Value)fields);
+        }
+
         if (chunk.SourceVersion is not null)
         {
             point.Payload.Add(SourceVersionField, chunk.SourceVersion);
@@ -280,6 +382,10 @@ public sealed class QdrantVectorStore : IVectorStore
 
         point.Payload.Add(TextField, chunk.Text);
         point.Payload.Add(LabelField, chunk.Label);
+        if (chunk.Url is not null)
+        {
+            point.Payload.Add(UrlField, chunk.Url);
+        }
 
         if (chunk.Position.HasValue)
         {
@@ -300,6 +406,15 @@ public sealed class QdrantVectorStore : IVectorStore
             SourceScope = point.Payload.TryGetValue(SourceScopeField, out var sourceScope)
                 ? sourceScope.StringValue
                 : null,
+            PartKey = point.Payload.TryGetValue(PartKeyField, out var partKey)
+                ? partKey.StringValue
+                : null,
+            ReplacementToken = point.Payload.TryGetValue(ReplacementTokenField, out var replacementToken)
+                ? replacementToken.StringValue
+                : null,
+            Record = point.Payload.TryGetValue(RecordField, out var record)
+                ? record.StructValue.Fields.ToDictionary(field => field.Key, field => field.Value.StringValue)
+                : null,
             SourceVersion = point.Payload.TryGetValue(SourceVersionField, out var sourceVersion)
                 ? sourceVersion.StringValue
                 : null,
@@ -308,6 +423,7 @@ public sealed class QdrantVectorStore : IVectorStore
                 : null,
             Text = GetString(point.Payload, TextField),
             Label = GetString(point.Payload, LabelField),
+            Url = point.Payload.TryGetValue(UrlField, out var url) ? url.StringValue : null,
         };
     }
 
@@ -347,11 +463,21 @@ public sealed class QdrantVectorStore : IVectorStore
     /// Preserves legacy IDs for unscoped chunks and isolates scoped chunks by
     /// encoding their mapping and chunk ID together before hashing.
     /// </summary>
-    private static Guid ToPointId(string chunkId, string? sourceScope)
+    private static void ValidatePartScope(string? sourceScope, string? partKey)
     {
-        var identity = sourceScope is null
-            ? Encoding.UTF8.GetBytes(chunkId)
-            : JsonSerializer.SerializeToUtf8Bytes(new[] { sourceScope, chunkId });
+        if (partKey is not null && (string.IsNullOrWhiteSpace(partKey) || string.IsNullOrWhiteSpace(sourceScope)))
+        {
+            throw new ArgumentException("A part key must be non-empty and must have a non-empty source scope.");
+        }
+    }
+
+    private static Guid ToPointId(string chunkId, string? sourceScope, string sourceKey, string? partKey)
+    {
+        var identity = partKey is not null
+            ? JsonSerializer.SerializeToUtf8Bytes(new[] { sourceScope, sourceKey, partKey, chunkId })
+            : sourceScope is null
+                ? Encoding.UTF8.GetBytes(chunkId)
+                : JsonSerializer.SerializeToUtf8Bytes(new[] { sourceScope, chunkId });
         var hash = MD5.HashData(identity);
         return new Guid(hash);
     }

@@ -9,6 +9,25 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class IngestionQueueProcessorTests
 {
     [Fact]
+    public async Task RunOnceAsync_DefersWorkUntilPendingCommandIsProcessed()
+    {
+        var commands = new TestPendingCommands { Pending = true };
+        var queue = new FakeQueue([CreateItem(Guid.NewGuid())]);
+        var work = new FakeWorkProcessor(IngestionProcessingResult.Success);
+        var processor = new IngestionQueueProcessor(
+            new FakeSourceProvider(), queue, new FakeProcessorLock(), work,
+            Options.Create(new IngestionOptions()), NullLogger<IngestionQueueProcessor>.Instance,
+            commands: commands);
+
+        await processor.RunOnceAsync();
+        Assert.Empty(work.Processed);
+
+        commands.Pending = false;
+        await processor.RunOnceAsync();
+        Assert.Single(work.Processed);
+    }
+
+    [Fact]
     public async Task RunOnceAsync_CompletesSuccessfulClaimWithItsFenceToken()
     {
         var token = Guid.NewGuid();
@@ -22,6 +41,20 @@ public sealed class IngestionQueueProcessorTests
         Assert.Empty(queue.Retried);
         Assert.Empty(queue.DeadLettered);
         Assert.Equal("document-1", Assert.Single(workProcessor.Processed).WorkItem.SourceKey);
+    }
+
+    internal sealed class TestPendingCommands : IPendingCommandStore
+    {
+        public bool Pending { get; set; }
+
+        public Task<IReadOnlyList<PendingCommand>> GetPendingAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<PendingCommand>>(Pending ? [new PendingCommand()] : []);
+
+        public Task<long> AddAsync(PendingCommandType type, string? payload, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task MarkProcessedAsync(long id, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     [Fact]

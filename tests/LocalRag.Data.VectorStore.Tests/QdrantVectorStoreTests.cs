@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Text.Json;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -57,6 +58,66 @@ public class QdrantVectorStoreTests
     }
 
     [Fact]
+    public async Task PartDeletion_RequiresMappingScopeBeforeNetworkCall()
+    {
+        var store = CreateStore();
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.DeleteBySourceAsync("row", partKey: "text:title"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.DeleteBySourceAsync("row", exceptReplacementToken: "generation"));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.DeleteBySourceAsync("row", exceptVersion: "v1", sourceScope: "mapping",
+                partKey: "text:title", exceptReplacementToken: "generation"));
+    }
+
+    [Fact]
+    public async Task UpsertAsync_RejectsOversizedRecordMetadataBeforeNetworkCall()
+    {
+        var store = CreateStore();
+        var emptyRecord = new Dictionary<string, string> { ["title"] = "" };
+        var overhead = JsonSerializer.SerializeToUtf8Bytes(emptyRecord).Length;
+        var record = new Dictionary<string, string> { ["title"] = new string('x', 2049 - overhead) };
+        var chunk = new ChunkMetadata
+        {
+            ChunkId = "chunk", SourceType = CitationSourceType.SqlRow, SourceKey = "row",
+            Text = "text", Label = "row", Record = record,
+        };
+
+        Assert.Equal(2049, JsonSerializer.SerializeToUtf8Bytes(record).Length);
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() => store.UpsertAsync([chunk], [[1f, 0f, 0f, 0f]]));
+        Assert.Contains("2048", exception.Message);
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task UpsertAsync_AcceptsRecordMetadataAtSizeLimit()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore($"localrag_test_{Guid.NewGuid():N}");
+        float[] vector = [1f, 0f, 0f, 0f];
+        var emptyRecord = new Dictionary<string, string> { ["title"] = "" };
+        var overhead = JsonSerializer.SerializeToUtf8Bytes(emptyRecord).Length;
+        var record = new Dictionary<string, string> { ["title"] = new string('x', 2048 - overhead) };
+        Assert.Equal(2048, JsonSerializer.SerializeToUtf8Bytes(record).Length);
+        try
+        {
+            await store.EnsureCollectionAsync();
+            await store.UpsertAsync(
+                [new ChunkMetadata { ChunkId = "chunk", SourceType = CitationSourceType.SqlRow, SourceKey = "row", Text = "text", Label = "row", Record = record }],
+                [vector]);
+
+            var result = Assert.Single(await store.SearchAsync(vector, 1));
+            Assert.Equal(record["title"], result.Chunk.Record!["title"]);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [Fact]
     public async Task EnsureCollectionAsync_RejectsInvalidReplicationSettingsBeforeNetworkCall()
     {
         var store = CreateStore(settings: new VectorStoreOptions
@@ -109,7 +170,7 @@ public class QdrantVectorStoreTests
                 await store.EnsureCollectionAsync();
 
                 var info = await client.GetCollectionInfoAsync(collection);
-                foreach (var field in new[] { "source_key", "source_scope", "source_type", "source_version", "acl" })
+                foreach (var field in new[] { "source_key", "source_scope", "part_key", "source_type", "source_version", "acl" })
                 {
                     Assert.True(info.PayloadSchema.TryGetValue(field, out var index), $"Missing index {field}.");
                     Assert.Equal(PayloadSchemaType.Keyword, index.DataType);
@@ -122,6 +183,37 @@ public class QdrantVectorStoreTests
             {
                 await store.DeleteCollectionAsync();
             }
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task EnsureCollectionAsync_FailsFast_WhenExistingCollectionHasDifferentVectorSize()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var collection = $"localrag_test_{Guid.NewGuid():N}";
+        var original = CreateStore(collection);
+        var resized = CreateStore(collection, new VectorStoreOptions
+        {
+            Host = Host,
+            Port = Port,
+            CollectionName = collection,
+            VectorSize = 8,
+        });
+        try
+        {
+            await original.EnsureCollectionAsync();
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => resized.EnsureCollectionAsync());
+
+            Assert.Contains("4-dimension", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("VectorStore:VectorSize is 8", exception.Message, StringComparison.Ordinal);
+            await original.EnsureCollectionAsync();
+        }
+        finally
+        {
+            await original.DeleteCollectionAsync();
         }
     }
 
@@ -168,6 +260,66 @@ public class QdrantVectorStoreTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
+    public async Task LateWriteFromPriorGeneration_IsIsolatedFromActiveIndex()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var collection = $"localrag_test_{Guid.NewGuid():N}";
+        var generations = new MutableIndexGenerationStore();
+        var context = new IndexGenerationContext();
+        var store = new QdrantVectorStore(
+            Options.Create(new VectorStoreOptions
+            {
+                Host = Host,
+                Port = Port,
+                CollectionName = collection,
+                VectorSize = 4,
+            }),
+            NullLogger<QdrantVectorStore>.Instance,
+            generations,
+            context);
+        float[] vector = [1f, 0f, 0f, 0f];
+        var chunk = new ChunkMetadata
+        {
+            ChunkId = "late-write",
+            SourceType = CitationSourceType.Document,
+            SourceKey = "row",
+            Text = "stale",
+            Label = "row",
+        };
+
+        try
+        {
+            await store.EnsureCollectionAsync();
+            using (context.Enter(1))
+            {
+                await store.EnsureCollectionAsync();
+            }
+
+            await generations.AdvanceAsync(0);
+            using (context.Enter(0))
+            {
+                await store.UpsertAsync([chunk], [vector]);
+            }
+
+            Assert.Empty(await store.SearchAsync(vector, 10));
+        }
+        finally
+        {
+            using (context.Enter(0))
+            {
+                await store.DeleteCollectionAsync();
+            }
+
+            using (context.Enter(1))
+            {
+                await store.DeleteCollectionAsync();
+            }
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task CanUpsertAndSearch_WhenQdrantAvailable()
     {
         IntegrationGuard.Require(
@@ -176,31 +328,38 @@ public class QdrantVectorStoreTests
 
         var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
 
-        await store.EnsureCollectionAsync();
-
-        var chunk = new ChunkMetadata
+        try
         {
-            ChunkId = "test-chunk-1",
-            SourceType = CitationSourceType.Document,
-            SourceKey = "test-doc.pdf",
-            Position = 3,
-            Text = "Hello from the integration test",
-            Label = "test-doc.pdf, page 3",
-        };
+            await store.EnsureCollectionAsync();
 
-        float[] vector = [0.1f, 0.2f, 0.3f, 0.4f];
+            var chunk = new ChunkMetadata
+            {
+                ChunkId = "test-chunk-1",
+                SourceType = CitationSourceType.Document,
+                SourceKey = "test-doc.pdf",
+                Position = 3,
+                Text = "Hello from the integration test",
+                Label = "test-doc.pdf, page 3",
+            };
 
-        await store.UpsertAsync(new[] { chunk }, new[] { vector });
+            float[] vector = [0.1f, 0.2f, 0.3f, 0.4f];
 
-        var results = await store.SearchAsync(vector, topK: 1);
+            await store.UpsertAsync(new[] { chunk }, new[] { vector });
 
-        var hit = Assert.Single(results);
-        Assert.Equal("test-chunk-1", hit.Chunk.ChunkId);
-        Assert.Equal(CitationSourceType.Document, hit.Chunk.SourceType);
-        Assert.Equal("test-doc.pdf", hit.Chunk.SourceKey);
-        Assert.Equal(3, hit.Chunk.Position);
-        Assert.Equal("test-doc.pdf, page 3", hit.Chunk.Label);
-        Assert.InRange(hit.Score, 0.99f, 1.0f);
+            var results = await store.SearchAsync(vector, topK: 1);
+
+            var hit = Assert.Single(results);
+            Assert.Equal("test-chunk-1", hit.Chunk.ChunkId);
+            Assert.Equal(CitationSourceType.Document, hit.Chunk.SourceType);
+            Assert.Equal("test-doc.pdf", hit.Chunk.SourceKey);
+            Assert.Equal(3, hit.Chunk.Position);
+            Assert.Equal("test-doc.pdf, page 3", hit.Chunk.Label);
+            Assert.InRange(hit.Score, 0.99f, 1.0f);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
     }
 
     [SkippableFact]
@@ -362,7 +521,58 @@ public class QdrantVectorStoreTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
-    public async Task SearchAsync_PreservesRankingLimitsAndCombinedFilters_WhenQdrantAvailable()
+    public async Task Parts_KeepRecordAndMappingIdentityDuringReplacementAndDeletion()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore($"localrag_test_{Guid.NewGuid():N}");
+        float[] vector = [1f, 0f, 0f, 0f];
+        try
+        {
+            await store.EnsureCollectionAsync();
+            var chunks = new[]
+            {
+                new ChunkMetadata { ChunkId = "chunk-0", SourceType = CitationSourceType.SqlRow, SourceKey = "row", SourceScope = "mapping", PartKey = "text:title", SourceVersion = "1", Text = "title", Label = "row" },
+                new ChunkMetadata { ChunkId = "chunk-1", SourceType = CitationSourceType.SqlRow, SourceKey = "row", SourceScope = "mapping", PartKey = "text:title", SourceVersion = "1", Text = "old title tail", Label = "row" },
+                new ChunkMetadata { ChunkId = "chunk-0", SourceType = CitationSourceType.Document, SourceKey = "row", SourceScope = "mapping", PartKey = "file:attachment", SourceVersion = "1", Text = "file", Label = "row" },
+                new ChunkMetadata { ChunkId = "chunk-0", SourceType = CitationSourceType.SqlRow, SourceKey = "other", SourceScope = "mapping", PartKey = "text:title", SourceVersion = "1", Text = "other row", Label = "other" },
+                new ChunkMetadata { ChunkId = "chunk-0", SourceType = CitationSourceType.SqlRow, SourceKey = "row", SourceScope = "other-mapping", PartKey = "text:title", SourceVersion = "1", Text = "other mapping", Label = "row" },
+            };
+            await store.UpsertAsync(chunks, Enumerable.Repeat(vector, chunks.Length).ToArray());
+            Assert.Equal(5, (await store.SearchAsync(vector, 10)).Count);
+
+            var replacement = new ChunkMetadata
+            {
+                ChunkId = "chunk-0", SourceType = CitationSourceType.SqlRow, SourceKey = "row",
+                SourceScope = "mapping", PartKey = "text:title", SourceVersion = "2", Text = "new title", Label = "row",
+                Record = new Dictionary<string, string> { ["Title"] = "عنوان" },
+            };
+            await store.UpsertAsync([replacement], [vector]);
+            await store.DeleteBySourceAsync("row", "2", sourceScope: "mapping", partKey: "text:title");
+            var afterUpdate = await store.SearchAsync(vector, 10);
+            Assert.Equal(4, afterUpdate.Count);
+            Assert.Contains(afterUpdate, hit => hit.Chunk.PartKey == "text:title" && hit.Chunk.Text == "new title");
+            Assert.Equal("عنوان", afterUpdate.Single(hit => hit.Chunk.Text == "new title").Chunk.Record!["Title"]);
+            Assert.Contains(afterUpdate, hit => hit.Chunk.PartKey == "file:attachment" && hit.Chunk.Text == "file");
+
+            await store.DeleteBySourceAsync("row", sourceScope: "mapping", partKey: "text:title");
+            var afterPartDelete = await store.SearchAsync(vector, 10);
+            Assert.Equal(3, afterPartDelete.Count);
+            Assert.Contains(afterPartDelete, hit => hit.Chunk.Text == "file");
+
+            await store.DeleteBySourceAsync("row", sourceScope: "mapping");
+            var afterRecordDelete = await store.SearchAsync(vector, 10);
+            Assert.Equal(new[] { "other mapping", "other row" }, afterRecordDelete.Select(hit => hit.Chunk.Text).OrderBy(text => text));
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task SearchAsync_PreservesRankingLimitsCombinedFiltersAndScoreThreshold_WhenQdrantAvailable()
     {
         IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
 
@@ -372,7 +582,7 @@ public class QdrantVectorStoreTests
             await store.EnsureCollectionAsync();
             var chunks = new[]
             {
-                new ChunkMetadata { ChunkId = "best", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceVersion = "hash", Position = 3, Text = "best text", Label = "best label" },
+                new ChunkMetadata { ChunkId = "best", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceVersion = "hash", Position = 3, Text = "best text", Label = "best label", Url = "https://legacy.example/files/a%20b.pdf" },
                 new ChunkMetadata { ChunkId = "second", SourceType = CitationSourceType.Url, SourceKey = "shared", Text = "url text", Label = "url label" },
                 new ChunkMetadata { ChunkId = "third", SourceType = CitationSourceType.Document, SourceKey = "other", Text = "other text", Label = "other label" },
             };
@@ -385,6 +595,8 @@ public class QdrantVectorStoreTests
             Assert.Equal(3, ranked[0].Chunk.Position);
             Assert.Equal("best text", ranked[0].Chunk.Text);
             Assert.Equal("best label", ranked[0].Chunk.Label);
+            Assert.Equal("https://legacy.example/files/a%20b.pdf", ranked[0].Chunk.Url);
+            Assert.Null(ranked[1].Chunk.Url);
 
             var filtered = await store.SearchAsync([1f, 0f, 0f, 0f], 10,
                 new VectorSearchFilter { SourceKey = "shared", SourceType = CitationSourceType.Url });
@@ -392,6 +604,13 @@ public class QdrantVectorStoreTests
             var missing = await store.SearchAsync([1f, 0f, 0f, 0f], 10,
                 new VectorSearchFilter { SourceKey = "other", SourceType = CitationSourceType.Url });
             Assert.Empty(missing);
+
+            // Cosine scores against [1,0,0,0]: best 1.0, second 0.8, third 0.0.
+            var relevant = await store.SearchAsync([1f, 0f, 0f, 0f], 10, new VectorSearchFilter { ScoreThreshold = 0.5f });
+            Assert.Equal(new[] { "best", "second" }, relevant.Select(result => result.Chunk.ChunkId));
+            var strict = await store.SearchAsync([1f, 0f, 0f, 0f], 10,
+                new VectorSearchFilter { SourceKey = "shared", ScoreThreshold = 0.9f });
+            Assert.Equal("best", Assert.Single(strict).Chunk.ChunkId);
         }
         finally
         {
@@ -407,38 +626,45 @@ public class QdrantVectorStoreTests
 
         var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
 
-        await store.EnsureCollectionAsync();
-
-        var docChunk = new ChunkMetadata
+        try
         {
-            ChunkId = "doc-chunk",
-            SourceType = CitationSourceType.Document,
-            SourceKey = "doc.pdf",
-            Text = "document text",
-            Label = "doc.pdf",
-        };
+            await store.EnsureCollectionAsync();
 
-        var urlChunk = new ChunkMetadata
+            var docChunk = new ChunkMetadata
+            {
+                ChunkId = "doc-chunk",
+                SourceType = CitationSourceType.Document,
+                SourceKey = "doc.pdf",
+                Text = "document text",
+                Label = "doc.pdf",
+            };
+
+            var urlChunk = new ChunkMetadata
+            {
+                ChunkId = "url-chunk",
+                SourceType = CitationSourceType.Url,
+                SourceKey = "https://example.com",
+                Text = "url text",
+                Label = "https://example.com",
+            };
+
+            float[] vector = [1f, 0f, 0f, 0f];
+
+            await store.UpsertAsync(new[] { docChunk, urlChunk }, new[] { vector, vector });
+
+            var filtered = await store.SearchAsync(
+                vector,
+                topK: 10,
+                filter: new VectorSearchFilter { SourceType = CitationSourceType.Url });
+
+            var hit = Assert.Single(filtered);
+            Assert.Equal("url-chunk", hit.Chunk.ChunkId);
+            Assert.Equal(CitationSourceType.Url, hit.Chunk.SourceType);
+        }
+        finally
         {
-            ChunkId = "url-chunk",
-            SourceType = CitationSourceType.Url,
-            SourceKey = "https://example.com",
-            Text = "url text",
-            Label = "https://example.com",
-        };
-
-        float[] vector = [1f, 0f, 0f, 0f];
-
-        await store.UpsertAsync(new[] { docChunk, urlChunk }, new[] { vector, vector });
-
-        var filtered = await store.SearchAsync(
-            vector,
-            topK: 10,
-            filter: new VectorSearchFilter { SourceType = CitationSourceType.Url });
-
-        var hit = Assert.Single(filtered);
-        Assert.Equal("url-chunk", hit.Chunk.ChunkId);
-        Assert.Equal(CitationSourceType.Url, hit.Chunk.SourceType);
+            await store.DeleteCollectionAsync();
+        }
     }
 
     private static QdrantVectorStore CreateStore(
@@ -453,7 +679,44 @@ public class QdrantVectorStoreTests
             VectorSize = 4,
         });
 
-        return new QdrantVectorStore(options, NullLogger<QdrantVectorStore>.Instance);
+        return new QdrantVectorStore(
+            options,
+            NullLogger<QdrantVectorStore>.Instance,
+            new TestIndexGenerationStore(),
+            new IndexGenerationContext());
+    }
+
+    [Fact]
+    public void GetGenerationCollectionName_UsesConfiguredNameForInitialGeneration()
+    {
+        Assert.Equal("localrag", QdrantVectorStore.GetGenerationCollectionName("localrag", 0));
+        Assert.Equal("localrag__g7", QdrantVectorStore.GetGenerationCollectionName("localrag", 7));
+    }
+
+    private sealed class TestIndexGenerationStore : IIndexGenerationStore
+    {
+        public Task<long> GetCurrentAsync(CancellationToken cancellationToken = default) => Task.FromResult(0L);
+
+        public Task<long> AdvanceAsync(long expectedCurrent, CancellationToken cancellationToken = default) =>
+            Task.FromResult(expectedCurrent + 1);
+    }
+
+    private sealed class MutableIndexGenerationStore : IIndexGenerationStore
+    {
+        private long _current;
+
+        public Task<long> GetCurrentAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Interlocked.Read(ref _current));
+
+        public Task<long> AdvanceAsync(long expectedCurrent, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.CompareExchange(ref _current, expectedCurrent + 1, expectedCurrent) != expectedCurrent)
+            {
+                throw new InvalidOperationException("The vector index generation changed.");
+            }
+
+            return Task.FromResult(expectedCurrent + 1);
+        }
     }
 
     private static async Task<bool> IsQdrantAvailableAsync()

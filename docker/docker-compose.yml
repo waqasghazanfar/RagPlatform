@@ -29,6 +29,9 @@
 #     Ingestion__Sources__0__SourceColumn=FileContent
 #     Ingestion__Sources__0__ContentKind=PdfBlob
 #     Ingestion__Sources__0__CitationLabelTemplate=Document #{KeyValue}
+#   TableName may be schema-qualified (Production.ProductDescription). ContentKind is
+#   PdfBlob, WordBlob, Excel, Csv or Image (VARBINARY), Url, or Text (text/HTML/XML column).
+#   Outside Compose, the AdventureWorks profile shows the same settings in appsettings form.
 # - GPU use is not yet enforced by this Compose configuration. The commented
 #   /dev/dri mapping below is not sufficient proof of Intel GPU passthrough;
 #   see the G.1-G.3 work in docs/development-plan.md before GPU-host use.
@@ -91,7 +94,7 @@ services:
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
-      - VectorStore__VectorSize=768
+      - VectorStore__VectorSize=1024
       - VectorStore__Distance=Cosine
       - VectorStore__OnDiskVectors=${LOCALRAG_QDRANT_ON_DISK_VECTORS:-false}
       - VectorStore__HnswM=${LOCALRAG_QDRANT_HNSW_M:-16}
@@ -102,7 +105,7 @@ services:
       - VectorStore__EnableScalarQuantization=${LOCALRAG_QDRANT_SCALAR_QUANTIZATION:-false}
       - Llm__ProviderKind=OpenAiCompatible
       - Llm__Embedding__Endpoint=http://ollama:11434/v1
-      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ModelId=bge-m3
       - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
       - Llm__Embedding__RequestTimeout=00:01:40
       - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
@@ -156,7 +159,7 @@ services:
       - Llm__Chat__ApiKey=${LOCALRAG_CHAT_API_KEY:-ollama}
       - Llm__Chat__RequestTimeout=00:05:00
       - Llm__Embedding__Endpoint=http://ollama:11434/v1
-      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ModelId=bge-m3
       - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
       - Llm__Embedding__RequestTimeout=00:01:40
       - Llm__ReasoningEffort=none
@@ -164,12 +167,13 @@ services:
       - Llm__MaxOutputTokens=1024
       - Llm__EnableFunctionCalling=true
       - Rag__TopK=3
+      - Rag__ScoreThreshold=${LOCALRAG_RAG_SCORE_THRESHOLD-0.45}
       - Sql__ConnectionString=${LOCALRAG_SQL_CONNECTION_WEB:-}
       - VectorStore__Host=qdrant
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
-      - VectorStore__VectorSize=768
+      - VectorStore__VectorSize=1024
       - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
       - State__PasswordFile=/run/secrets/postgres_password
     secrets:
@@ -195,7 +199,7 @@ services:
       - Ingestion__Role=${LOCALRAG_INGESTION_ROLE:-All}
       - Llm__ProviderKind=OpenAiCompatible
       - Llm__Embedding__Endpoint=http://ollama:11434/v1
-      - Llm__Embedding__ModelId=nomic-embed-text
+      - Llm__Embedding__ModelId=bge-m3
       - Llm__Embedding__ApiKey=${LOCALRAG_EMBEDDING_API_KEY:-ollama}
       - Llm__Embedding__RequestTimeout=00:01:40
       - Ingestion__PollInterval=00:05:00
@@ -214,7 +218,7 @@ services:
       - VectorStore__Port=6334
       - VectorStore__ApiKey=${QDRANT_API_KEY:?Set QDRANT_API_KEY in the root .env file}
       - VectorStore__CollectionName=localrag
-      - VectorStore__VectorSize=768
+      - VectorStore__VectorSize=1024
       - State__ConnectionString=Host=postgres;Port=5432;Database=localrag;Username=localrag;Pooling=true;Maximum Pool Size=100
       - State__PasswordFile=/run/secrets/postgres_password
       # External SQL Server 2012 (read-only ingestion login):

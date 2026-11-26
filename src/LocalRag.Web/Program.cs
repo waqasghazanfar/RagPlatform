@@ -16,6 +16,11 @@ using OpenTelemetry.Trace;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// dotnet run serves framework and package assets (for example _framework/blazor.server.js) only in
+// Development by default; this also covers host profiles such as AdventureWorks. Published output
+// (the container image) has no build manifest, so the call has no effect there.
+builder.WebHost.UseStaticWebAssets();
+
 var trustedProxyAddresses = builder.Configuration
     .GetSection("ForwardedHeaders:KnownProxies")
     .Get<string[]>() ?? [];
@@ -59,11 +64,8 @@ var healthChecks = builder.Services.AddHealthChecks()
     .AddCheck("self", static () => HealthCheckResult.Healthy(), tags: ["live"])
     .AddCheck<SyncStateHealthCheck>("sync-state", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
     .AddCheck<QdrantHealthCheck>("qdrant", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
-    .AddCheck<LlmEndpointHealthCheck>("llm", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
-if (!string.IsNullOrWhiteSpace(builder.Configuration["Sql:ConnectionString"]))
-{
-    healthChecks.AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
-}
+    .AddCheck<LlmEndpointHealthCheck>("llm", tags: ["ready"], timeout: TimeSpan.FromSeconds(5))
+    .AddCheck<SqlServerHealthCheck>("sql", tags: ["ready"], timeout: TimeSpan.FromSeconds(5));
 
 var openTelemetry = builder.Services.AddOpenTelemetry()
     .ConfigureResource(resource => resource.AddService(builder.Configuration["OTEL_SERVICE_NAME"] ?? "localrag-web"))
@@ -92,7 +94,8 @@ var app = builder.Build();
 
 if (string.IsNullOrWhiteSpace(builder.Configuration["Sql:ConnectionString"]))
 {
-    app.Logger.LogWarning("SQL plugin functions are disabled because Sql:ConnectionString is empty.");
+    app.Logger.LogWarning(
+        "Sql:ConnectionString is empty; SQL tools stay disabled until a read-only connection string is saved on the Admin page.");
 }
 
 app.UseForwardedHeaders();

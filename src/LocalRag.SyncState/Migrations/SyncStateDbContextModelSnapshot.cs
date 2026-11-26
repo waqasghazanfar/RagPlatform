@@ -105,6 +105,9 @@ namespace LocalRag.SyncState.Migrations
 
             modelBuilder.Entity("LocalRag.SyncState.DocumentIngestionStatus", b =>
                 {
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("TableName")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -139,9 +142,9 @@ namespace LocalRag.SyncState.Migrations
                     b.Property<DateTimeOffset>("UpdatedUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("TableName", "DocumentKey");
+                    b.HasKey("IndexGeneration", "TableName", "DocumentKey");
 
-                    b.HasIndex("Status", "UpdatedUtc");
+                    b.HasIndex("IndexGeneration", "Status", "UpdatedUtc");
 
                     b.ToTable("DocumentIngestionStatuses");
                 });
@@ -165,6 +168,9 @@ namespace LocalRag.SyncState.Migrations
 
                     b.Property<DateTimeOffset>("CreatedUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
 
                     b.Property<string>("LastError")
                         .HasMaxLength(2048)
@@ -203,15 +209,15 @@ namespace LocalRag.SyncState.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ClaimedUntilUtc");
+                    b.HasIndex("IndexGeneration", "ClaimedUntilUtc");
 
-                    b.HasIndex("MappingId", "SourceKey")
+                    b.HasIndex("IndexGeneration", "MappingId", "SourceKey")
                         .IsUnique()
                         .HasFilter("\"Status\" = 'Pending'");
 
-                    b.HasIndex("Status", "NotBeforeUtc", "Id");
+                    b.HasIndex("IndexGeneration", "Status", "NotBeforeUtc", "Id");
 
-                    b.HasIndex("Status", "UpdatedUtc", "Id");
+                    b.HasIndex("IndexGeneration", "Status", "UpdatedUtc", "Id");
 
                     b.ToTable("IngestionWorkItems");
                 });
@@ -242,8 +248,36 @@ namespace LocalRag.SyncState.Migrations
                     b.ToTable("PendingCommands");
                 });
 
+            modelBuilder.Entity("LocalRag.SyncState.SqlKeylessRecord", b =>
+                {
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("TableName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("RecordKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ScanId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("IndexGeneration", "TableName", "RecordKey");
+
+                    b.ToTable("SqlKeylessRecords");
+                });
+
             modelBuilder.Entity("LocalRag.SyncState.TableSyncState", b =>
                 {
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("TableName")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -251,13 +285,16 @@ namespace LocalRag.SyncState.Migrations
                     b.Property<long>("LastChangeVersion")
                         .HasColumnType("bigint");
 
-                    b.HasKey("TableName");
+                    b.HasKey("IndexGeneration", "TableName");
 
                     b.ToTable("TableSyncStates");
                 });
 
             modelBuilder.Entity("LocalRag.SyncState.UrlRowSyncState", b =>
                 {
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("MappingScope")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -270,6 +307,9 @@ namespace LocalRag.SyncState.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<int>("ConsecutiveMissingCount")
+                        .HasColumnType("integer");
+
                     b.Property<string>("ContentHash")
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
@@ -277,6 +317,10 @@ namespace LocalRag.SyncState.Migrations
                     b.Property<string>("ETag")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ExtractionError")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
 
                     b.Property<DateTimeOffset?>("LastCheckedUtc")
                         .HasColumnType("timestamp with time zone");
@@ -292,15 +336,20 @@ namespace LocalRag.SyncState.Migrations
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
-                    b.HasKey("MappingScope", "TableName", "RowKey");
+                    b.HasKey("IndexGeneration", "MappingScope", "TableName", "RowKey");
 
-                    b.HasIndex("MappingScope", "Url");
+                    b.HasIndex("IndexGeneration", "MappingScope", "Url");
+
+                    b.HasIndex("IndexGeneration", "MappingScope", "TableName", "LastCheckedUtc");
 
                     b.ToTable("UrlRowSyncStates");
                 });
 
             modelBuilder.Entity("LocalRag.SyncState.UrlSyncState", b =>
                 {
+                    b.Property<long>("IndexGeneration")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Url")
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
@@ -320,7 +369,7 @@ namespace LocalRag.SyncState.Migrations
                     b.Property<DateTimeOffset>("LastSyncedUtc")
                         .HasColumnType("timestamp with time zone");
 
-                    b.HasKey("Url");
+                    b.HasKey("IndexGeneration", "Url");
 
                     b.ToTable("UrlSyncStates");
                 });

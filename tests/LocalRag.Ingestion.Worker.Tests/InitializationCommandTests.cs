@@ -115,7 +115,9 @@ public sealed class InitializationCommandTests
             string sourceKey,
             string? exceptVersion = null,
             CancellationToken cancellationToken = default,
-            string? sourceScope = null) => Task.CompletedTask;
+            string? sourceScope = null,
+            string? partKey = null,
+            string? exceptReplacementToken = null) => Task.CompletedTask;
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,

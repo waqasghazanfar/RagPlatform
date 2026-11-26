@@ -15,7 +15,7 @@ namespace LocalRag.Orchestration.Tests;
 public sealed class ChatQualityEvaluationTests
 {
     private const string OllamaEndpoint = "http://127.0.0.1:11434";
-    private const string EmbeddingModel = "nomic-embed-text";
+    private const string EmbeddingModel = "bge-m3";
 
     private static readonly (string Name, string Question, bool ExpectSql, bool ExpectRag, bool ExpectUnknown)[] Cases =
     [
@@ -69,13 +69,14 @@ public sealed class ChatQualityEvaluationTests
             Path.Combine(Path.GetTempPath(), $"localrag-evaluation-{DateTime.UtcNow:yyyyMMddHHmmss}.csv");
         var results = new List<string>
         {
-            "model,case,elapsed_ms,expected_sql,sql_calls,sql_citation,sql_citation_correct,rag_citation,rag_citation_correct,unknown_answer,reasoning_marker,answer",
+            "model,case,elapsed_ms,expected_sql,sql_calls,sql_citation,sql_citation_correct,rag_citation,rag_citation_correct,unrelated_rag_citation,unknown_answer,reasoning_marker,answer",
         };
 
         foreach (var model in models)
         {
             using var provider = BuildProvider(model);
             var vectorStore = provider.GetRequiredService<IVectorStore>();
+            await using var collectionCleanup = new CollectionCleanup(vectorStore);
             var embeddings = provider.GetRequiredService<Microsoft.Extensions.AI.IEmbeddingGenerator<string, Microsoft.Extensions.AI.Embedding<float>>>();
             await vectorStore.EnsureCollectionAsync();
             var chunks = CreateChunks();
@@ -92,6 +93,7 @@ public sealed class ChatQualityEvaluationTests
             var unknownAnswerCount = 0;
             var reasoningMarkerCount = 0;
             var ragCitationFailureCount = 0;
+            var unrelatedRagCitationCount = 0;
 
             foreach (var evaluationCase in Cases)
             {
@@ -126,6 +128,9 @@ public sealed class ChatQualityEvaluationTests
                 var ragCitation = ragCitations.Length > 0;
                 var ragCitationCorrect = !evaluationCase.ExpectRag || ragCitations.Any(citation =>
                     string.Equals(citation.Reference, expectedRagReference, StringComparison.Ordinal));
+                // Order-number and out-of-scope questions share nothing with the Acme documents, so Rag:ScoreThreshold
+                // must keep them uncited; "Find orders for Acme Corp." names Acme and may cite them.
+                var unrelatedRagCitation = ragCitation && !evaluationCase.ExpectRag && evaluationCase.Name != "sql-search-acme";
                 var unknownAnswer = IsUnknownAnswer(response.Text);
                 var reasoningMarker = ContainsReasoningMarker(response.Text);
 
@@ -153,6 +158,11 @@ public sealed class ChatQualityEvaluationTests
                     ragCitationFailureCount++;
                 }
 
+                if (unrelatedRagCitation)
+                {
+                    unrelatedRagCitationCount++;
+                }
+
                 if (evaluationCase.ExpectUnknown && unknownAnswer)
                 {
                     unknownAnswerCount++;
@@ -174,6 +184,7 @@ public sealed class ChatQualityEvaluationTests
                     sqlCitationCorrect,
                     ragCitation,
                     ragCitationCorrect,
+                    unrelatedRagCitation,
                     unknownAnswer,
                     reasoningMarker,
                     Csv(answer)));
@@ -184,7 +195,7 @@ public sealed class ChatQualityEvaluationTests
             var medianLatency = Median(elapsedTimes);
             var sqlRouteAccuracy = 100d * sqlRouteSuccessCount / sqlExpectedCount;
             _output.WriteLine(
-                $"[{model}] SQL route accuracy={sqlRouteAccuracy:F1}%; SQL citation failures={sqlCitationFailureCount}; RAG citation failures={ragCitationFailureCount}; RAG-only/out-of-scope SQL calls={ragOnlySqlCalls}; unknown answers={unknownAnswerCount}/3; reasoning markers={reasoningMarkerCount}; median latency={medianLatency:F0}ms.");
+                $"[{model}] SQL route accuracy={sqlRouteAccuracy:F1}%; SQL citation failures={sqlCitationFailureCount}; RAG citation failures={ragCitationFailureCount}; unrelated RAG citations={unrelatedRagCitationCount}; RAG-only/out-of-scope SQL calls={ragOnlySqlCalls}; unknown answers={unknownAnswerCount}/3; reasoning markers={reasoningMarkerCount}; median latency={medianLatency:F0}ms.");
             await File.WriteAllLinesAsync(resultsPath, results);
 
             if (string.Equals(model, "qwen3:8b", StringComparison.OrdinalIgnoreCase))
@@ -192,6 +203,7 @@ public sealed class ChatQualityEvaluationTests
                 Assert.True(sqlRouteAccuracy >= 90, $"SQL routing accuracy was {sqlRouteAccuracy:F1}%.");
                 Assert.Equal(0, sqlCitationFailureCount);
                 Assert.Equal(0, ragCitationFailureCount);
+                Assert.Equal(0, unrelatedRagCitationCount);
                 Assert.Equal(0, ragOnlySqlCalls);
                 Assert.Equal(3, unknownAnswerCount);
                 Assert.Equal(0, reasoningMarkerCount);
@@ -210,7 +222,7 @@ public sealed class ChatQualityEvaluationTests
                 ["VectorStore:Host"] = "127.0.0.1",
                 ["VectorStore:Port"] = "6334",
                 ["VectorStore:CollectionName"] = $"eval_{Guid.NewGuid():N}",
-                ["VectorStore:VectorSize"] = "768",
+                ["VectorStore:VectorSize"] = "1024",
                 ["Llm:ProviderKind"] = "OpenAiCompatible",
                 ["Llm:Endpoint"] = $"{OllamaEndpoint}/v1",
                 ["Llm:ModelId"] = model,
@@ -346,6 +358,11 @@ public sealed class ChatQualityEvaluationTests
 
     private static string Csv(string value) => $"\"{value.Replace("\"", "\"\"")}\"";
 
+    private sealed class CollectionCleanup(IVectorStore vectorStore) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync() => await vectorStore.DeleteCollectionAsync();
+    }
+
     private sealed class FakeRepository : ISqlRepository
     {
         private readonly OrderRecord[] _orders =
@@ -403,6 +420,10 @@ public sealed class ChatQualityEvaluationTests
             string sourceColumn,
             IReadOnlyList<string> keys,
             CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<BlobRow>>(Array.Empty<BlobRow>());
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName, string keyColumn, string sourceColumn, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<TextRow>>(Array.Empty<TextRow>());
+
 
         public Task<IReadOnlyList<UrlRow>> GetUrlRowsAsync(
             string tableName,

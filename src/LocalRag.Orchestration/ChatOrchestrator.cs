@@ -22,10 +22,14 @@ public sealed class ChatOrchestrator : IChatOrchestrator
 {
     private const int ContextWindowTokens = 8192;
     private const int ToolSchemaAllowanceTokens = 512;
+    internal const int MaxRequiredToolRetries = 1;
+    internal const string RequiredSqlToolReminder =
+        "Order data must come from a SQL tool result. Call the appropriate SQL tool now for the order part of the user's question, then answer.";
     private readonly Kernel _kernel;
     private readonly ISystemInstructionProvider _systemInstructionProvider;
     private readonly RagPlugin _ragPlugin;
     private readonly SqlCitationCollector _sqlCitations;
+    private readonly ISqlConnectionStringProvider _sqlConnectionStrings;
     private readonly LlmProviderOptions _llmOptions;
     private readonly ILogger<ChatOrchestrator> _logger;
 
@@ -34,6 +38,7 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         ISystemInstructionProvider systemInstructionProvider,
         RagPlugin ragPlugin,
         SqlCitationCollector sqlCitations,
+        ISqlConnectionStringProvider sqlConnectionStrings,
         IOptions<LlmProviderOptions> llmOptions,
         ILogger<ChatOrchestrator> logger)
     {
@@ -41,6 +46,7 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         _systemInstructionProvider = systemInstructionProvider;
         _ragPlugin = ragPlugin;
         _sqlCitations = sqlCitations;
+        _sqlConnectionStrings = sqlConnectionStrings;
         _llmOptions = llmOptions.Value;
         _logger = logger;
     }
@@ -89,7 +95,10 @@ public sealed class ChatOrchestrator : IChatOrchestrator
             var search = await _ragPlugin.SearchAsync(userQuery, cancellationToken).ConfigureAwait(false);
 
             var chatService = _kernel.GetRequiredService<IChatCompletionService>();
-            var sqlFunctions = _llmOptions.EnableFunctionCalling
+            var sqlFunctions = _llmOptions.EnableFunctionCalling &&
+                !string.IsNullOrWhiteSpace(await _sqlConnectionStrings
+                    .GetConnectionStringAsync(cancellationToken)
+                    .ConfigureAwait(false))
                 ? GetSqlFunctions(_kernel)
                 : Array.Empty<KernelFunction>();
             var systemPrompt = BuildSystemPrompt(systemInstruction.InstructionText, search.Context, sqlFunctions.Count > 0);
@@ -109,9 +118,10 @@ public sealed class ChatOrchestrator : IChatOrchestrator
 
             var executionSettings = BuildExecutionSettings(_llmOptions);
             IReadOnlyList<Citation> citations = search.Citations;
+            var requireSqlTool = sqlFunctions.Count > 0 && ShouldRequireSqlTool(history);
             if (sqlFunctions.Count > 0)
             {
-                executionSettings.FunctionChoiceBehavior = ShouldRequireSqlTool(history)
+                executionSettings.FunctionChoiceBehavior = requireSqlTool
                     ? FunctionChoiceBehavior.Required(functions: sqlFunctions)
                     : FunctionChoiceBehavior.Auto(functions: sqlFunctions);
                 citations = _sqlCitations.Begin();
@@ -119,15 +129,89 @@ public sealed class ChatOrchestrator : IChatOrchestrator
 
             try
             {
-                await foreach (var update in chatService
-                    .GetStreamingChatMessageContentsAsync(chatHistory, executionSettings, _kernel, cancellationToken)
-                    .WithCancellation(cancellationToken)
-                    .ConfigureAwait(false))
+                for (var attempt = 0; ; attempt++)
                 {
-                    if (!string.IsNullOrEmpty(update.Content))
+                    // Ollama and some other OpenAI-compatible servers ignore tool_choice, so a required
+                    // SQL call is verified here: text is held back until a tool call is observed.
+                    var pending = requireSqlTool ? new List<string>() : null;
+                    var stream = chatService
+                        .GetStreamingChatMessageContentsAsync(chatHistory, executionSettings, _kernel, cancellationToken)
+                        .WithCancellation(cancellationToken)
+                        .ConfigureAwait(false)
+                        .GetAsyncEnumerator();
+                    try
                     {
-                        yield return new ChatResponseUpdate(update.Content, null);
+                        while (true)
+                        {
+                            if (sqlFunctions.Count > 0)
+                            {
+                                // This iterator resumes on its consumer's execution context after every yield,
+                                // which drops the AsyncLocal citation scope; SK may invoke a SQL function inside
+                                // the next MoveNextAsync, so the scope is re-attached first.
+                                _sqlCitations.Attach(citations);
+                            }
+
+                            if (!await stream.MoveNextAsync())
+                            {
+                                break;
+                            }
+
+                            var update = stream.Current;
+                            if (pending is not null && update.Items.OfType<StreamingFunctionCallUpdateContent>().Any())
+                            {
+                                foreach (var heldText in pending)
+                                {
+                                    yield return new ChatResponseUpdate(heldText, null);
+                                }
+
+                                pending = null;
+                            }
+
+                            if (string.IsNullOrEmpty(update.Content))
+                            {
+                                continue;
+                            }
+
+                            if (pending is not null)
+                            {
+                                pending.Add(update.Content);
+                            }
+                            else
+                            {
+                                yield return new ChatResponseUpdate(update.Content, null);
+                            }
+                        }
                     }
+                    finally
+                    {
+                        await stream.DisposeAsync();
+                    }
+
+                    if (pending is null)
+                    {
+                        break;
+                    }
+
+                    if (attempt >= MaxRequiredToolRetries)
+                    {
+                        _logger.LogWarning(
+                            "The chat model answered an order question without calling a SQL tool after {Attempts} attempts; returning its answer unverified.",
+                            attempt + 1);
+                        foreach (var heldText in pending)
+                        {
+                            yield return new ChatResponseUpdate(heldText, null);
+                        }
+
+                        break;
+                    }
+
+                    _logger.LogWarning(
+                        "The chat model answered an order question without calling a SQL tool; discarding the draft and retrying with an explicit tool instruction.");
+                    chatHistory.AddSystemMessage(RequiredSqlToolReminder);
+                    var retrySettings = BuildExecutionSettings(_llmOptions);
+                    retrySettings.Temperature = 0;
+                    retrySettings.FunctionChoiceBehavior = executionSettings.FunctionChoiceBehavior;
+                    executionSettings = retrySettings;
                 }
 
                 var finalCitations = sqlFunctions.Count > 0
@@ -275,8 +359,9 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         return plugin is null ? Array.Empty<KernelFunction>() : plugin.ToList();
     }
 
-    private static string BuildSystemPrompt(string instruction, string context, bool sqlToolsAvailable)
+    internal static string BuildSystemPrompt(string instruction, string context, bool sqlToolsAvailable)
     {
+        instruction += "\n\n" + AnswerLanguageInstruction;
         if (sqlToolsAvailable)
         {
             instruction +=
@@ -287,7 +372,8 @@ public sealed class ChatOrchestrator : IChatOrchestrator
 
         if (string.IsNullOrWhiteSpace(context))
         {
-            return instruction;
+            // Without retrieved passages the model otherwise answers from general knowledge and invents sources.
+            return instruction + "\n\n" + (sqlToolsAvailable ? NoContextWithSqlInstruction : NoContextInstruction);
         }
 
         return instruction +
@@ -295,6 +381,16 @@ public sealed class ChatOrchestrator : IChatOrchestrator
             "Only base your answer on the retrieved information and cite the source references:\n" +
             context;
     }
+
+    internal const string AnswerLanguageInstruction =
+        "Answer in the language of the user's question. Keep quoted passages and source names in their original language.";
+
+    internal const string NoContextInstruction =
+        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge and do not invent sources; say that you don't know.";
+
+    internal const string NoContextWithSqlInstruction =
+        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge and do not invent sources; " +
+        "answer only from SQL tool results, and otherwise say that you don't know.";
 
     private static AuthorRole ToAuthorRole(ChatRole role) => role switch
     {

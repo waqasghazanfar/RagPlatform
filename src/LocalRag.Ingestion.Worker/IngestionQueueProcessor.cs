@@ -14,6 +14,10 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
     private readonly IIngestionWorkItemProcessor _workItemProcessor;
     private readonly IngestionOptions _options;
     private readonly ILogger<IngestionQueueProcessor> _logger;
+    private readonly IIngestionLifecycleLock? _lifecycleLock;
+    private readonly IPendingCommandStore? _commands;
+    private readonly IIndexGenerationStore? _indexGenerations;
+    private readonly IndexGenerationContext? _generationContext;
 
     public IngestionQueueProcessor(
         IIngestionSourceProvider sources,
@@ -21,7 +25,11 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
         IIngestionProcessorLock processorLock,
         IIngestionWorkItemProcessor workItemProcessor,
         IOptions<IngestionOptions> options,
-        ILogger<IngestionQueueProcessor> logger)
+        ILogger<IngestionQueueProcessor> logger,
+        IIngestionLifecycleLock? lifecycleLock = null,
+        IPendingCommandStore? commands = null,
+        IIndexGenerationStore? indexGenerations = null,
+        IndexGenerationContext? generationContext = null)
     {
         _sources = sources;
         _queue = queue;
@@ -29,6 +37,10 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
         _workItemProcessor = workItemProcessor;
         _options = options.Value;
         _logger = logger;
+        _lifecycleLock = lifecycleLock;
+        _commands = commands;
+        _indexGenerations = indexGenerations;
+        _generationContext = generationContext;
         if (_options.QueueClaimBatchSize is < 1 or > IngestionOptions.MaximumQueueClaimBatchSize)
         {
             throw new ArgumentOutOfRangeException(
@@ -51,6 +63,22 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
 
     public async Task RunOnceAsync(CancellationToken cancellationToken = default)
     {
+        await using var lifecycle = _lifecycleLock is null
+            ? null
+            : await _lifecycleLock.TryAcquireWorkAsync(cancellationToken).ConfigureAwait(false);
+        if (_lifecycleLock is not null && lifecycle is null)
+        {
+            _logger.LogDebug("The ingestion lifecycle is locked for reset.");
+            return;
+        }
+
+        using var generationScope = await EnterGenerationAsync(cancellationToken).ConfigureAwait(false);
+        if (_commands is not null && (await _commands.GetPendingAsync(cancellationToken).ConfigureAwait(false)).Count > 0)
+        {
+            _logger.LogInformation("Deferring queue processing while an administrative command is pending.");
+            return;
+        }
+
         var claims = await _queue.ClaimAsync(
             _options.QueueClaimBatchSize,
             _options.QueueClaimDuration,
@@ -67,6 +95,22 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
             cancellationToken.ThrowIfCancellationRequested();
             await ProcessAsync(item, mappings, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task<IDisposable?> EnterGenerationAsync(CancellationToken cancellationToken)
+    {
+        if (_indexGenerations is null || _generationContext is null)
+        {
+            if (_lifecycleLock is not null)
+            {
+                throw new InvalidOperationException("The ingestion index-generation services are not registered.");
+            }
+
+            return null;
+        }
+
+        var generation = await _indexGenerations.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+        return _generationContext.Enter(generation);
     }
 
     private async Task ProcessAsync(

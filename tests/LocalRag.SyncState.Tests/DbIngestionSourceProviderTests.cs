@@ -40,16 +40,26 @@ public class DbIngestionSourceProviderTests
         Assert.Equal("stored", result[0].TableName);
     }
 
-    [Fact]
-    public async Task ReturnsFallback_WhenMalformedJson()
+    [Theory]
+    [InlineData("not-json")]
+    [InlineData("null")]
+    public async Task RejectsInvalidStoredSelection_InsteadOfUsingFallback(string json)
     {
         var store = new FakeAdminSettingsStore();
-        store.Values[AdminSettingKeys.IngestionSources] = "not-json";
+        store.Values[AdminSettingKeys.IngestionSources] = json;
         var fallback = new[] { MakeMapping("fallback") };
         var provider = new DbIngestionSourceProvider(store, fallback);
 
-        var result = await provider.GetSourcesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetSourcesAsync());
+    }
 
-        Assert.Equal(fallback, result);
+    [Fact]
+    public async Task EmptyStoredSelection_DoesNotUseConfiguredSources()
+    {
+        var store = new FakeAdminSettingsStore();
+        store.Values[AdminSettingKeys.IngestionSources] = "[]";
+        var provider = new DbIngestionSourceProvider(store, new[] { MakeMapping("fallback") });
+
+        Assert.Empty(await provider.GetSourcesAsync());
     }
 }

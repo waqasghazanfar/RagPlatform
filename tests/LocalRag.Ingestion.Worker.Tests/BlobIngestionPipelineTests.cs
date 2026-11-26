@@ -13,6 +13,160 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class BlobIngestionPipelineTests
 {
     [Fact]
+    public async Task SqlRecordPipeline_IndexesMultipleColumnsAsOneRecord()
+    {
+        var source = new FakeRecordReader(new Dictionary<string, string?>
+        {
+            ["Title"] = "<b>Steel frame</b>",
+            ["Details"] = "Lightweight bicycle",
+            ["Empty"] = null,
+        });
+        var vectors = new FakeVectorStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var pipeline = new SqlRecordIngestionPipeline(
+            source, new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectors), statuses);
+        var mapping = CreateRecordMapping();
+
+        var result = await pipeline.ProcessQueuedAsync(mapping, new IngestionWorkItem
+        {
+            MappingId = mapping.TableName,
+            SourceKey = "7",
+            SourceVersion = "1",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        var chunk = Assert.Single(vectors.UpsertedChunks);
+        Assert.Contains("Title: Steel frame", chunk.Text);
+        Assert.Contains("Details: Lightweight bicycle", chunk.Text);
+        Assert.DoesNotContain("<b>", chunk.Text);
+        Assert.Equal("record", chunk.PartKey);
+        Assert.Equal("7", source.LastKey);
+        Assert.Equal(DocumentIngestionStatusCode.Indexed, Assert.Single(statuses.Statuses).Status);
+    }
+
+    [Fact]
+    public async Task SqlRecordPipeline_RemovesVectorsWhenRowDisappears()
+    {
+        var vectors = new FakeVectorStore();
+        var pipeline = new SqlRecordIngestionPipeline(
+            new FakeRecordReader(null), new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectors),
+            new FakeDocumentIngestionStatusStore());
+        var mapping = CreateRecordMapping();
+
+        var result = await pipeline.ProcessQueuedAsync(mapping, new IngestionWorkItem
+        {
+            MappingId = mapping.TableName,
+            SourceKey = "7",
+            SourceVersion = "2",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(("7", (string?)null), Assert.Single(vectors.Deletions));
+        Assert.Equal(IngestionSourceIdentity.GetScope(mapping), Assert.Single(vectors.DeletionScopes));
+    }
+
+    [Fact]
+    public async Task SqlRecordPipeline_ReadsEachComponentOfCompositeKey()
+    {
+        var reader = new FakeRecordReader(new Dictionary<string, string?>
+        {
+            ["Title"] = "Example", ["Details"] = null, ["Empty"] = null,
+        });
+        var pipeline = new SqlRecordIngestionPipeline(
+            reader, new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), new FakeVectorStore()),
+            new FakeDocumentIngestionStatusStore());
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.Example", SchemaName = "dbo", ObjectName = "Example",
+            KeyColumn = "Id", RecordKeyColumns = ["Id", "Tenant"], SourceColumn = "record",
+            RecordColumns = ["Title", "Details", "Empty"], ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+        var key = SqlCompositeKey.Encode(["7", "tenant]two"]);
+
+        await pipeline.ProcessQueuedAsync(mapping, new IngestionWorkItem
+        {
+            MappingId = mapping.TableName, SourceKey = key, SourceVersion = "1",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.Equal("7", reader.LastKeyValues!["Id"]);
+        Assert.Equal("tenant]two", reader.LastKeyValues["Tenant"]);
+    }
+
+    [Fact]
+    public async Task SqlRecordPipeline_FullScanSkipsUnchangedRowsAndIndexesChangedRows()
+    {
+        var values = new Dictionary<string, string?> { ["Title"] = "One", ["Details"] = "Original", ["Empty"] = null };
+        var vectors = new FakeVectorStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var pipeline = new SqlRecordIngestionPipeline(
+            new FakeRecordReader(values), new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectors),
+            statuses, new FakeRecordScanStore(statuses));
+        var mapping = CreateRecordMapping();
+        var work = new IngestionWorkItem
+        {
+            MappingId = mapping.TableName, SourceKey = "7",
+            SourceVersion = IngestionDetectorRunner.FullScanVersion, Operation = IngestionWorkOperation.Upsert,
+        };
+
+        await pipeline.ProcessQueuedAsync(mapping, work);
+        await pipeline.ProcessQueuedAsync(mapping, work);
+        Assert.Single(vectors.UpsertedChunks);
+        values["Details"] = "Updated";
+        await pipeline.ProcessQueuedAsync(mapping, work);
+        Assert.Equal(2, vectors.UpsertedChunks.Count);
+        Assert.Contains("Updated", vectors.UpsertedChunks[^1].Text);
+    }
+
+    private sealed class FakeRecordScanStore(FakeDocumentIngestionStatusStore statuses) : ISqlRecordScanStore
+    {
+        public Task<string?> GetIndexedVersionAsync(string table, string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult(statuses.Statuses.SingleOrDefault(status => status.TableName == table && status.DocumentKey == key)?.SourceVersion);
+
+        public Task<IReadOnlyList<string>> GetKnownKeysAsync(
+            string table, string? afterKey, int pageSize, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private static IngestionSourceMapping CreateRecordMapping() => new()
+    {
+        TableName = "dbo.Example",
+        SchemaName = "dbo",
+        ObjectName = "Example",
+        KeyColumn = "Id",
+        SourceColumn = "record",
+        RecordColumns = ["Title", "Details", "Empty"],
+        ContentKind = IngestionContentKind.SqlRecord,
+        CitationLabelTemplate = "{TableName} #{KeyValue}",
+    };
+
+    private sealed class FakeRecordReader(IReadOnlyDictionary<string, string?>? value) : ISqlRecordReader
+    {
+        public string? LastKey { get; private set; }
+        public IReadOnlyDictionary<string, string>? LastKeyValues { get; private set; }
+
+        public IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ScanKeylessAsync(
+            string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
+            string schema, string table, IReadOnlyDictionary<string, string> keyValues,
+            IReadOnlyList<string> columns, CancellationToken cancellationToken = default)
+        {
+            LastKey = keyValues["Id"];
+            LastKeyValues = keyValues;
+            return Task.FromResult(value);
+        }
+    }
+
+    [Fact]
     public void SourceScope_IsStableAndSeparatesMappingsThatShareRowKeys()
     {
         var mapping = CreateMapping();
@@ -176,19 +330,121 @@ public sealed class BlobIngestionPipelineTests
         Assert.Equal(1L, syncState.StoredVersion);
         Assert.Equal(new[] { "good-key" }, vectorStore.UpsertedSourceKeys);
         var failure = Assert.Single(statuses.Statuses, status => status.DocumentKey == "bad-key");
-        Assert.Equal(DocumentIngestionStatusCode.Failed, failure.Status);
+        Assert.Equal(DocumentIngestionStatusCode.DeadLettered, failure.Status);
         Assert.Equal(1, failure.Attempts);
+        Assert.Contains("Corrupt", failure.LastError, StringComparison.Ordinal);
         Assert.Contains("Pdf", failure.LastError, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(DocumentIngestionStatusCode.Indexed, statuses.Statuses.Single(status => status.DocumentKey == "good-key").Status);
     }
 
     [Fact]
+    public async Task RunAsync_DocumentWithoutText_IsDeadLetteredWithReasonAndStaleChunksRemoved()
+    {
+        var sql = new FakeSqlRepository(
+            [new ChangedRow("empty-key", 1, "I")],
+            currentVersion: 1,
+            blobRows: [new BlobRow("empty-key", CreateMinimalPdf(""))]);
+        var syncState = new FakeSyncStateStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var vectorStore = new FakeVectorStore();
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), vectorStore, statuses);
+
+        await pipeline.RunAsync(CreateMapping());
+
+        var failure = Assert.Single(statuses.Statuses);
+        Assert.Equal(DocumentIngestionStatusCode.DeadLettered, failure.Status);
+        Assert.Contains(nameof(ExtractionFailureReason.NoExtractableText), failure.LastError, StringComparison.Ordinal);
+        Assert.Empty(vectorStore.UpsertedSourceKeys);
+        Assert.Contains(vectorStore.Deletions, deletion => deletion.SourceKey == "empty-key" && deletion.ExceptVersion is null);
+        Assert.Equal(1L, syncState.StoredVersion);
+    }
+
+    [Fact]
+    public async Task RunAsync_IndexesTextColumnRowsAsSqlRowsAndSkipsEmptyValues()
+    {
+        var sql = new FakeSqlRepository(
+            [new ChangedRow("1", 1, "I"), new ChangedRow("2", 1, "U"), new ChangedRow("3", 1, "U")],
+            currentVersion: 1,
+            textRows:
+            [
+                new TextRow("1", "<p>Chromoly steel frame.</p>"),
+                new TextRow("2", null),
+                new TextRow("3", "<p> </p>"),
+            ]);
+        var syncState = new FakeSyncStateStore();
+        var statuses = new FakeDocumentIngestionStatusStore();
+        var vectorStore = new FakeVectorStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "Production.ProductDescription",
+            KeyColumn = "ProductDescriptionID",
+            SourceColumn = "Description",
+            ContentKind = IngestionContentKind.Text,
+            CitationLabelTemplate = "Product description #{KeyValue}",
+        };
+        var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), vectorStore, statuses);
+
+        await pipeline.RunAsync(mapping);
+
+        var chunk = Assert.Single(vectorStore.UpsertedChunks);
+        Assert.Equal(("1", CitationSourceType.SqlRow, "Product description #1", "Chromoly steel frame."), (chunk.SourceKey, chunk.SourceType, chunk.Label, chunk.Text));
+        Assert.Empty(sql.BlobBatchSizes);
+        Assert.Contains(vectorStore.Deletions, deletion => deletion.SourceKey == "2" && deletion.ExceptVersion is null);
+        Assert.Contains(vectorStore.Deletions, deletion => deletion.SourceKey == "3" && deletion.ExceptVersion is null);
+        Assert.All(statuses.Statuses, status => Assert.Equal(DocumentIngestionStatusCode.Indexed, status.Status));
+        Assert.Equal(3, statuses.Statuses.Count);
+        Assert.Equal(1L, syncState.StoredVersion);
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task RunAsync_IndexesAdventureWorksTextAndXmlColumnsFromSqlServer()
+    {
+        var sql = await AdventureWorksDatabase.RequireRepositoryAsync();
+        var reviewStore = new FakeVectorStore();
+        var reviewStatuses = new FakeDocumentIngestionStatusStore();
+        var catalogStore = new FakeVectorStore();
+        var catalogStatuses = new FakeDocumentIngestionStatusStore();
+        var reviewSync = new FakeSyncStateStore(storedVersion: null);
+
+        await CreatePipeline(sql, reviewSync, new IngestionOptions(), reviewStore, reviewStatuses).RunAsync(new IngestionSourceMapping
+        {
+            TableName = "Production.ProductReview",
+            KeyColumn = "ProductReviewID",
+            SourceColumn = "Comments",
+            ContentKind = IngestionContentKind.Text,
+            CitationLabelTemplate = "Product review #{KeyValue}",
+        });
+        await CreatePipeline(sql, new FakeSyncStateStore(storedVersion: null), new IngestionOptions(), catalogStore, catalogStatuses).RunAsync(new IngestionSourceMapping
+        {
+            TableName = "Production.ProductModel",
+            KeyColumn = "ProductModelID",
+            SourceColumn = "CatalogDescription",
+            ContentKind = IngestionContentKind.Text,
+            CitationLabelTemplate = "Product model catalog #{KeyValue}",
+        });
+
+        Assert.Equal(new[] { "1", "2", "3", "4" }, reviewStore.UpsertedChunks.Select(chunk => chunk.SourceKey).Distinct().Order());
+        Assert.All(reviewStore.UpsertedChunks, chunk => Assert.Equal(CitationSourceType.SqlRow, chunk.SourceType));
+        Assert.Contains(reviewStore.UpsertedChunks, chunk => chunk.Label == "Product review #1" && chunk.Text.Contains("socks", StringComparison.Ordinal));
+        Assert.NotNull(reviewSync.StoredVersion);
+
+        // Six product models have catalog XML; the NULL rows are indexed as empty, not failed.
+        Assert.Equal(6, catalogStore.UpsertedChunks.Select(chunk => chunk.SourceKey).Distinct().Count());
+        Assert.Contains(catalogStore.UpsertedChunks, chunk => chunk.Text.Contains("Mountain", StringComparison.Ordinal));
+        Assert.DoesNotContain(catalogStore.UpsertedChunks, chunk => chunk.Text.Contains("schemas.microsoft.com", StringComparison.Ordinal));
+        Assert.All(reviewStatuses.Statuses.Concat(catalogStatuses.Statuses), status => Assert.Equal(DocumentIngestionStatusCode.Indexed, status.Status));
+        Assert.True(catalogStatuses.Statuses.Count > 6);
+    }
+
+    [Fact]
     public async Task RunAsync_RetriesFailedDocumentUntilConfiguredMaximumThenStops()
     {
+        // A row whose content SQL Server does not return is a transient failure.
         var sql = new FakeSqlRepository(
             [new ChangedRow("bad-key", 1, "I")],
             currentVersion: 1,
-            blobRows: [new BlobRow("bad-key", Encoding.ASCII.GetBytes("%PDF-1.7 corrupt body"))]);
+            blobRows: []);
         var syncState = new FakeSyncStateStore();
         var statuses = new FakeDocumentIngestionStatusStore();
         var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), statusStore: statuses);
@@ -268,19 +524,22 @@ public sealed class BlobIngestionPipelineTests
         private readonly ChangedRow[] _changes;
         private readonly string[] _snapshotKeys;
         private readonly BlobRow[] _blobRows;
+        private readonly TextRow[] _textRows;
 
         public FakeSqlRepository(
             ChangedRow[] changes,
             long currentVersion,
             long? minimumValidVersion = 0,
             string[]? snapshotKeys = null,
-            BlobRow[]? blobRows = null)
+            BlobRow[]? blobRows = null,
+            TextRow[]? textRows = null)
         {
             _changes = changes;
             CurrentVersion = currentVersion;
             MinimumValidVersion = minimumValidVersion;
             _snapshotKeys = snapshotKeys ?? [];
             _blobRows = blobRows ?? [];
+            _textRows = textRows ?? [];
         }
 
         public long CurrentVersion { get; }
@@ -359,6 +618,17 @@ public sealed class BlobIngestionPipelineTests
             return Task.FromResult<IReadOnlyList<BlobRow>>(_blobRows.Where(blob => requestedKeys.Contains(blob.Key)).ToArray());
         }
 
+        public Task<IReadOnlyList<TextRow>> GetTextRowsAsync(
+            string tableName,
+            string keyColumn,
+            string sourceColumn,
+            IReadOnlyList<string> keys,
+            CancellationToken cancellationToken = default)
+        {
+            var requestedKeys = keys.ToHashSet(StringComparer.Ordinal);
+            return Task.FromResult<IReadOnlyList<TextRow>>(_textRows.Where(row => requestedKeys.Contains(row.Key)).ToArray());
+        }
+
         public Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default) =>
             Task.FromResult<OrderRecord?>(null);
 
@@ -419,6 +689,9 @@ public sealed class BlobIngestionPipelineTests
             Task.FromResult<UrlRowSyncState?>(null);
 
         public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<string>> GetUrlRowKeysCheckedBeforeAsync(string mappingScope, string tableName, DateTimeOffset checkedBeforeUtc, int maxCount, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
 
         public Task DeleteUrlRowStateAsync(string mappingScope, string tableName, string rowKey, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
@@ -567,6 +840,7 @@ public sealed class BlobIngestionPipelineTests
         public List<string?> DeletionScopes { get; } = [];
         public List<string> UpsertedSourceKeys { get; } = [];
         public List<string?> UpsertedSourceScopes { get; } = [];
+        public List<ChunkMetadata> UpsertedChunks { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -579,6 +853,7 @@ public sealed class BlobIngestionPipelineTests
         {
             UpsertedSourceKeys.AddRange(chunks.Select(chunk => chunk.SourceKey));
             UpsertedSourceScopes.AddRange(chunks.Select(chunk => chunk.SourceScope));
+            UpsertedChunks.AddRange(chunks);
             return Task.CompletedTask;
         }
 
@@ -586,7 +861,9 @@ public sealed class BlobIngestionPipelineTests
             string sourceKey,
             string? exceptVersion = null,
             CancellationToken cancellationToken = default,
-            string? sourceScope = null)
+            string? sourceScope = null,
+            string? partKey = null,
+            string? exceptReplacementToken = null)
         {
             Deletions.Add((sourceKey, exceptVersion));
             DeletionScopes.Add(sourceScope);
