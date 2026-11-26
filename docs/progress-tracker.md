@@ -224,8 +224,8 @@ when the web app ran in Development; that override was removed.
         Each is bound to a worker file source, carries record metadata/header
         and a file URL citation, and has independent rechecks, replacement and
         missing-file state. A real SQL Server and HTTPS test covered two files,
-        metadata updates and row deletion; unit tests cover failures and
-        conditional rechecks. Metadata changes currently redownload and
+        metadata updates and row deletion; unit tests cover keyless records,
+        failures and conditional rechecks. Metadata changes currently redownload and
         re-extract files because DF.17's extracted-text cache is not implemented.
         SQL text columns still form one combined part. The worker suite passed
         218 tests (16 opt-in tests skipped); the SQL/HTTPS and Qdrant part

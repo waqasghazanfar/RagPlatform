@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using LocalRag.Data.Sql;
 using LocalRag.Data.VectorStore;
 using LocalRag.Documents.Parsing;
@@ -106,12 +107,35 @@ public sealed class SqlRecordFilePartsTests
         Assert.Equal(["record"], fixture.Vectors.Parts());
     }
 
+    [Fact]
+    public async Task KeylessRecord_IndexesFilePartsAndCleansUpAfterTheRecordDisappears()
+    {
+        var fixture = new Fixture(keyless: true);
+        fixture.Keyless.Payload = JsonSerializer.Serialize(fixture.Record);
+
+        Assert.True((await fixture.ProcessAsync()).Succeeded);
+        Assert.Equal(["file:First", "file:Second", "record"], fixture.Vectors.Parts());
+
+        fixture.Keyless.Payload = null;
+        Assert.True((await fixture.ProcessAsync()).Succeeded);
+        Assert.Empty(fixture.Vectors.Active);
+        Assert.Null(await fixture.States.GetAsync(fixture.Scope, fixture.Mapping.TableName, "44", "file:First"));
+        Assert.Null(await fixture.States.GetAsync(fixture.Scope, fixture.Mapping.TableName, "44", "file:Second"));
+    }
+
     private sealed class Fixture
     {
         private readonly SqlRecordIngestionPipeline _pipeline;
 
-        public Fixture()
+        public Fixture(bool keyless = false)
         {
+            Mapping = new IngestionSourceMapping
+            {
+                TableName = "dbo.Cases", SchemaName = "dbo", ObjectName = "Cases", KeyColumn = "Id", SourceColumn = "record",
+                IsKeylessRecord = keyless, ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{Title} {FileName}",
+                RecordHeaderTemplate = "Case {Title}", RecordColumns = ["Body"], RecordMetadataColumns = ["Title"],
+                RecordFileColumns = [new() { Column = "First", FileSource = "files" }, new() { Column = "Second", FileSource = "files" }],
+            };
             var options = Options.Create(new IngestionOptions
             {
                 FileSources = new(StringComparer.OrdinalIgnoreCase)
@@ -127,7 +151,7 @@ public sealed class SqlRecordFilePartsTests
                 new FileDownloader(new FileDownloaderTests.SingleClientFactory(handler), options), options,
                 NullLogger<FileLinkIngestionPipeline>.Instance, recordFileStates: States);
             _pipeline = new SqlRecordIngestionPipeline(new Reader(Record), new HtmlDocumentParser(), embedder, Statuses,
-                filePipeline: files, fileStates: States, options: options);
+                keylessStore: Keyless, filePipeline: files, fileStates: States, options: options);
         }
 
         public Dictionary<string, string?> Record { get; } = new()
@@ -135,15 +159,10 @@ public sealed class SqlRecordFilePartsTests
             ["Body"] = "Record body", ["Title"] = "Original", ["First"] = "first.txt", ["Second"] = "second.txt",
         };
 
-        public IngestionSourceMapping Mapping { get; } = new()
-        {
-            TableName = "dbo.Cases", SchemaName = "dbo", ObjectName = "Cases", KeyColumn = "Id", SourceColumn = "record",
-            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{Title} {FileName}",
-            RecordHeaderTemplate = "Case {Title}", RecordColumns = ["Body"], RecordMetadataColumns = ["Title"],
-            RecordFileColumns = [new() { Column = "First", FileSource = "files" }, new() { Column = "Second", FileSource = "files" }],
-        };
+        public IngestionSourceMapping Mapping { get; }
 
         public string Scope => IngestionSourceIdentity.GetScope(Mapping);
+        public KeylessStore Keyless { get; } = new();
         public PartStates States { get; } = new();
         public VectorStore Vectors { get; } = new();
         public Embedder Embeddings { get; } = new();
@@ -179,6 +198,19 @@ public sealed class SqlRecordFilePartsTests
             response.Headers.ETag = new EntityTagHeaderValue("\"v1\"");
             return response;
         }
+    }
+
+    private sealed class KeylessStore : ISqlKeylessRecordStore
+    {
+        public string? Payload { get; set; }
+        public Task<string?> GetAsync(string table, string key, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Payload);
+        public Task SaveAsync(string table, string key, string payload, Guid scanId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task<IReadOnlyList<string>> GetMissingKeysAsync(string table, Guid scanId, string? after, int pageSize, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public Task RemoveMissingAsync(string table, Guid scanId, IReadOnlyList<string> keys, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 
     private sealed class Reader(Dictionary<string, string?> record) : ISqlRecordReader
