@@ -54,6 +54,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IDocumentIngestionStatusStore, EfDocumentIngestionStatusStore>();
         services.AddSingleton<ISqlRecordScanStore, EfSqlRecordScanStore>();
         services.AddSingleton<ISqlKeylessRecordStore, EfSqlKeylessRecordStore>();
+        services.AddSingleton<ISqlRecordFileStateStore, EfSqlRecordFileStateStore>();
         services.AddSingleton<IStateDatabaseInitializer, EfStateDatabaseInitializer>();
         services.AddSingleton<ISqliteStateImporter, SqliteStateImporter>();
         services.AddSingleton<IConversationStore, EfConversationStore>();

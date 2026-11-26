@@ -181,6 +181,7 @@ public sealed class EfSyncStateStore : ISyncStateStore
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await db.IngestionWorkItems.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await db.SqlKeylessRecords.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await db.SqlRecordFileStates.ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         db.TableSyncStates.RemoveRange(db.TableSyncStates);
         db.UrlSyncStates.RemoveRange(db.UrlSyncStates);
         db.UrlRowSyncStates.RemoveRange(db.UrlRowSyncStates);

@@ -9,6 +9,85 @@ namespace LocalRag.SyncState.Tests;
 public sealed class PostgreSqlStateTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
 {
     [Fact]
+    public async Task SqlRecordFileStates_AreIndependentBoundedAndGenerationScoped()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSyncState(fixture.ConnectionString);
+        await using var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<IStateDatabaseInitializer>().InitializeAsync();
+        var store = provider.GetRequiredService<ISqlRecordFileStateStore>();
+        var generations = provider.GetRequiredService<IIndexGenerationStore>();
+        var generationContext = provider.GetRequiredService<IndexGenerationContext>();
+        var state = provider.GetRequiredService<ISyncStateStore>();
+        var table = $"Parts-{Guid.NewGuid():N}";
+        var now = DateTimeOffset.UtcNow;
+        var generation = await generations.GetCurrentAsync();
+
+        SqlRecordFileState Part(string row, string part, DateTimeOffset? checkedAt) => new()
+        {
+            MappingScope = "mapping",
+            TableName = table,
+            RowKey = row,
+            PartKey = part,
+            Url = $"https://example.test/{part}",
+            LastCheckedUtc = checkedAt,
+            LastSyncedUtc = now,
+            ContentHash = part,
+            ContextHash = "original-context",
+        };
+
+        using (generationContext.Enter(generation))
+        {
+            await store.SaveAsync(Part("row", "first", now.AddHours(-3)));
+            await store.SaveAsync(Part("row", "second", now.AddHours(-2)));
+            await store.SaveAsync(Part("other", "first", now.AddHours(-1)));
+            await store.SaveAsync(Part("never", "first", null));
+            await store.SaveAsync(Part("row:part", "one", now));
+            await store.SaveAsync(Part("row", "part:one", now));
+            Assert.Equal(["never", "row"], await store.GetDueRecordKeysAsync("mapping", table, now, 3));
+            Assert.NotNull(await store.GetAsync("mapping", table, "row:part", "one"));
+            Assert.NotNull(await store.GetAsync("mapping", table, "row", "part:one"));
+            Assert.Empty(await store.GetDueRecordKeysAsync("different-mapping", table, now, 10));
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                () => store.GetDueRecordKeysAsync("mapping", table, now, 0));
+            Assert.Equal("second", (await store.GetAsync("mapping", table, "row", "second"))?.ContentHash);
+
+            var updated = Part("row", "first", now);
+            updated.ContextHash = "new-context";
+            await store.SaveAsync(updated);
+            Assert.Equal("new-context", (await store.GetAsync("mapping", table, "row", "first"))?.ContextHash);
+            Assert.Equal("original-context", (await store.GetAsync("mapping", table, "row", "second"))?.ContextHash);
+
+            await store.DeletePartAsync("mapping", table, "row", "first");
+            Assert.Null(await store.GetAsync("mapping", table, "row", "first"));
+            Assert.NotNull(await store.GetAsync("mapping", table, "row", "second"));
+            await store.DeleteRecordAsync("mapping", table, "row");
+            Assert.Null(await store.GetAsync("mapping", table, "row", "second"));
+            Assert.NotNull(await store.GetAsync("mapping", table, "other", "first"));
+        }
+
+        var next = await generations.AdvanceAsync(generation);
+        using (generationContext.Enter(next))
+        {
+            Assert.Null(await store.GetAsync("mapping", table, "other", "first"));
+            Assert.Empty(await store.GetDueRecordKeysAsync("mapping", table, now, 10));
+        }
+
+        await state.ClearAllAsync();
+        using (generationContext.Enter(generation))
+        {
+            Assert.Null(await store.GetAsync("mapping", table, "other", "first"));
+            await store.SaveAsync(Part("late", "first", now));
+        }
+
+        using (generationContext.Enter(next))
+        {
+            Assert.Null(await store.GetAsync("mapping", table, "late", "first"));
+        }
+    }
+
+    [Fact]
     public async Task IndexGeneration_AdvancesAtomicallyAndRejectsStaleWriters()
     {
         var services = new ServiceCollection();

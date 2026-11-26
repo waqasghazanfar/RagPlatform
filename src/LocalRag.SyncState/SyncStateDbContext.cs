@@ -17,6 +17,8 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<UrlRowSyncState> UrlRowSyncStates => Set<UrlRowSyncState>();
 
+    public DbSet<SqlRecordFileState> SqlRecordFileStates => Set<SqlRecordFileState>();
+
     public DbSet<AdminSetting> AdminSettings => Set<AdminSetting>();
 
     public DbSet<PendingCommand> PendingCommands => Set<PendingCommand>();
@@ -58,6 +60,24 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.ContentHash).HasMaxLength(128);
             entity.Property(e => e.ExtractionError).HasMaxLength(2048);
             entity.HasIndex(e => new { e.IndexGeneration, e.MappingScope, e.Url });
+            entity.HasIndex(e => new { e.IndexGeneration, e.MappingScope, e.TableName, e.LastCheckedUtc });
+        });
+
+        modelBuilder.Entity<SqlRecordFileState>(entity =>
+        {
+            entity.HasKey(e => new { e.IndexGeneration, e.StateId });
+            entity.Property(e => e.StateId).HasMaxLength(64);
+            entity.Property(e => e.RecordId).HasMaxLength(64);
+            entity.Property(e => e.MappingScope).HasMaxLength(256);
+            entity.Property(e => e.TableName).HasMaxLength(256);
+            entity.Property(e => e.RowKey).HasMaxLength(1024);
+            entity.Property(e => e.PartKey).HasMaxLength(256);
+            entity.Property(e => e.Url).HasMaxLength(2048);
+            entity.Property(e => e.ETag).HasMaxLength(512);
+            entity.Property(e => e.ContentHash).HasMaxLength(128);
+            entity.Property(e => e.ContextHash).HasMaxLength(128);
+            entity.Property(e => e.ExtractionError).HasMaxLength(2048);
+            entity.HasIndex(e => new { e.IndexGeneration, e.RecordId });
             entity.HasIndex(e => new { e.IndexGeneration, e.MappingScope, e.TableName, e.LastCheckedUtc });
         });
 

@@ -223,6 +223,14 @@ when the web app ran in Development; that override was removed.
   - [ ] 🟡 Add file-link columns as independent record parts, with per-part
         rechecks and replacement; current `SqlRecord` text remains one combined
         part, and `FileLink` still uses a separate single-column mapping.
+    - [x] 🟢 Added PostgreSQL state for individual record/file parts, including
+          validators, content and record-context hashes, missing-file counts,
+          bounded oldest-first recheck selection and generation-scoped cleanup.
+          PostgreSQL tests cover part isolation, reset and late stale writes.
+          The full sync-state suite passes 59 tests, including the historical
+          migration test updated for generation-scoped queue indexes.
+          This is groundwork only: ingestion, rechecks, Admin bindings and
+          file-chunk replacement are not yet connected to this store.
 - [x] 🟢 Retrieval relevance threshold (SR.8): passages below
       `Rag:ScoreThreshold` (0.45, calibrated for `bge-m3`) are no longer sent to
       the model or cited. Before, every answer cited the top three passages,

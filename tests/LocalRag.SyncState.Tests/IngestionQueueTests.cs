@@ -474,17 +474,13 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
         try
         {
             var now = DateTimeOffset.UtcNow;
-            db.IngestionWorkItems.Add(new IngestionWorkItem
-            {
-                MappingId = mapping,
-                SourceKey = "source",
-                SourceVersion = "1",
-                Status = IngestionWorkItemStatus.DeadLettered,
-                CreatedUtc = now,
-                UpdatedUtc = now,
-                NotBeforeUtc = now,
-            });
-            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "IngestionWorkItems"
+                    ("MappingId", "SourceKey", "SourceVersion", "Operation", "Status",
+                     "Attempts", "CreatedUtc", "UpdatedUtc", "NotBeforeUtc")
+                VALUES ({mapping}, {"source"}, {"1"}, {"Upsert"}, {"DeadLettered"},
+                    {0}, {now}, {now}, {now})
+                """);
             await migrator.MigrateAsync();
             Assert.True(await db.IngestionWorkItems.AsNoTracking().AnyAsync(item => item.MappingId == mapping));
             Assert.False(db.Database.HasPendingModelChanges());
@@ -493,7 +489,7 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
             await using var command = db.Database.GetDbConnection().CreateCommand();
             command.CommandText = "SET enable_seqscan = off";
             await command.ExecuteNonQueryAsync();
-            command.CommandText = "EXPLAIN SELECT \"Id\" FROM \"IngestionWorkItems\" WHERE \"Status\" = 'DeadLettered' ORDER BY \"UpdatedUtc\" DESC, \"Id\" DESC LIMIT 100";
+            command.CommandText = "EXPLAIN SELECT \"Id\" FROM \"IngestionWorkItems\" WHERE \"IndexGeneration\" = 0 AND \"Status\" = 'DeadLettered' ORDER BY \"UpdatedUtc\" DESC, \"Id\" DESC LIMIT 100";
             var plan = new List<string>();
             await using (var reader = await command.ExecuteReaderAsync())
             {
@@ -502,7 +498,7 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
                     plan.Add(reader.GetString(0));
                 }
             }
-            Assert.Contains(plan, line => line.Contains("IX_IngestionWorkItems_Status_UpdatedUtc_Id", StringComparison.Ordinal));
+            Assert.Contains(plan, line => line.Contains("IX_IngestionWorkItems_IndexGeneration_Status_UpdatedUtc_Id", StringComparison.Ordinal));
             Assert.DoesNotContain(plan, line => line.Contains("Sort", StringComparison.Ordinal));
         }
         finally
