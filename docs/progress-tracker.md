@@ -268,6 +268,17 @@ when the web app ran in Development; that override was removed.
 
 ### 5. 🟡 Improve document and language support
 
+- [x] 🟢 Admins can upload important reference documents independently of SQL
+      mappings. There is no fixed total document limit; each selection accepts
+      up to 20 files, each up to 20 MiB. PostgreSQL retains the originals;
+      the worker indexes them, shows failures for retry, removes their vectors
+      when deleted, and re-indexes them after resets or re-ingestion. Replace a
+      document by removing it and uploading the new version. Citations link to
+      the original and include available page/sheet locators. A browser test
+      uploaded two synthetic policy documents, verified a local-model answer
+      citing both, downloaded a cited original, removed one and rebuilt the
+      index. Focused PostgreSQL/Qdrant tests cover indexing, failure, retry,
+      re-indexing, deletion, pagination and concurrent workers.
 - [x] 🟢 Add content-based format detection and clear extraction failures.
       Every BLOB and URL goes through one extraction entry point. Failures are
       permanent and start with a reason: `Encrypted` (PDF or Office password),

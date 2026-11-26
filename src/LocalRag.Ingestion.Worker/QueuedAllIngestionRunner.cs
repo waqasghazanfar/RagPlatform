@@ -16,9 +16,11 @@ public sealed class QueuedAllIngestionRunner : IIngestionRunner
     public QueuedAllIngestionRunner(
         PendingCommandProcessor commandProcessor,
         IngestionDetectorRunner detector,
-        IngestionQueueProcessor processor)
+        IngestionQueueProcessor processor,
+        UploadedDocumentRunner uploadedDocuments)
         : this(
             commandProcessor.ProcessAsync,
+            uploadedDocuments.RunOnceAsync,
             detector.RunOnceAsync,
             processor.RunOnceAsync)
     {

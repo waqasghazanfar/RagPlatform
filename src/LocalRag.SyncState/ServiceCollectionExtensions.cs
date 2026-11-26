@@ -50,6 +50,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IIngestionQueue, EfIngestionQueue>();
         services.AddSingleton<IIngestionDetectorLock, EfIngestionDetectorLock>();
         services.AddSingleton<IIngestionProcessorLock, EfIngestionProcessorLock>();
+        services.AddSingleton<IUploadedDocumentStore, EfUploadedDocumentStore>();
         services.AddSingleton<IIngestionLifecycleLock, EfIngestionLifecycleLock>();
         services.AddSingleton<IDocumentIngestionStatusStore, EfDocumentIngestionStatusStore>();
         services.AddSingleton<ISqlRecordScanStore, EfSqlRecordScanStore>();

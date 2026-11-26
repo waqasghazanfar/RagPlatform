@@ -88,6 +88,15 @@ public class RagPluginTests
     public void IsWebLink_OnlyAcceptsHttpAndHttpsAddresses(string? reference, bool expected) =>
         Assert.Equal(expected, Citation.IsWebLink(reference));
 
+    [Theory]
+    [InlineData("documents/123456789012345678901234567890ab", true)]
+    [InlineData("documents/123456789012345678901234567890ab?other=1", false)]
+    [InlineData("documents/../../other", false)]
+    [InlineData("//example.com/documents/123456789012345678901234567890ab", false)]
+    [InlineData(null, false)]
+    public void IsUploadedDocumentLink_OnlyAcceptsLocalDocumentIds(string? reference, bool expected) =>
+        Assert.Equal(expected, Citation.IsUploadedDocumentLink(reference));
+
     [Fact]
     public async Task SearchAsync_ReturnsEmptyResult_ForBlankQuery()
     {

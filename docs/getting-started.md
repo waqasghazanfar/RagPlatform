@@ -195,6 +195,23 @@ Two opt-in evaluations measure model quality: `tests\run-chat-evaluation.ps1` (2
 
 Once the web app is running, `/admin` can edit the system instruction, save an encrypted/masked SQL connection string, manage the UI's supported PDF BLOB/Word BLOB/URL mappings, and queue vector-store maintenance commands.
 
+The **Important documents** section uploads individual files independently of
+SQL mappings. Select up to 20 files at once, each at most 20 MiB; repeat to add
+more. Supported extensions are PDF, DOCX, XLSX, CSV, TXT, HTML, PNG, JPEG, TIFF,
+BMP and GIF. Content detection and existing OCR/parser limitations still apply.
+The worker's `All` or `Processor` role indexes uploads in batches of 10 per
+poll cycle. Refresh their status in Admin; failed uploads can be retried.
+Remove a document to delete its chunks and stored original asynchronously; to
+replace one, remove it and upload the new file. Citations link to the stored
+original and include available page or sheet labels. Uploads are retained
+across restarts and re-indexed after a reset or full re-ingestion.
+
+After upgrading an existing deployment, run the worker's `--init` command to
+apply the uploaded-document migration before using this feature. Compose runs
+its `rag-init` service during startup; for host execution use
+`dotnet run --project .\src\LocalRag.Ingestion.Worker -- --init` with the same
+state and vector-store settings as the worker.
+
 The Admin page is unauthenticated. A SQL connection string saved there can redirect the web app and worker after an applied reset; keep access restricted. The SQL plugin's order functions use the explicitly configured schema, not arbitrary schemas. Do not expose the UI to untrusted users, connect it to protected production content, or treat the POC as having document-level access controls.
 
 ## 8. Reference documentation

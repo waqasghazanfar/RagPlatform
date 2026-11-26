@@ -1,6 +1,6 @@
 # LocalRag � Solution Design
 
-> **Scope of this document**: Full architecture, design rationale, project structure, and technology decisions for the LocalRag on-premises RAG platform. This is the primary design reference; `.github/copilot-instructions.md` links here and to the other docs in this folder.
+> **Scope of this document**: Full architecture, design rationale, project structure, and technology decisions for the LocalRag on-premises RAG platform. For application usage, see the [user guide](./README.md). This is the primary design reference; `.github/copilot-instructions.md` links here and to the other docs in this folder.
 
 > **Scope change (2026-11-25):** User roles, permissions, per-user SQL filtering and document ACL enforcement are no longer active requirements. Older role/ACL descriptions, dependency diagrams, and references below are historical and superseded, including section 8 and the ACL portions of section 5.3 and section 9. They are retained for context, not as implementation instructions. This does not change application behavior: the application is unauthenticated and unsuitable for protected or production data. Use the [progress tracker](./progress-tracker.md) for the current sequence. Connection authentication required by a legacy file server, parameterized SQL, credential handling and safe URL validation remain separate concerns.
 
@@ -13,8 +13,20 @@ An **on-premises Retrieval-Augmented Generation (RAG)** system that lets users a
 1. A legacy **SQL Server 2012** database (~10GB, growing).
 2. **PDF/Word files stored as VARBINARY BLOBs** in SQL tables.
 3. **Files served by a legacy web application**, whose file paths are stored in SQL. A configured base URL is combined with each SQL path to retrieve the file over HTTP(S).
+4. **Admin-uploaded important reference documents**, independent of SQL
+   mappings. Admins can add multiple documents without a fixed limit on the
+   total number. Examples include information-security and DPIA rules,
+   government rules, company policies, regulations and constitutions.
 
 The system must respond via a web chat interface **with citations** back to source (SQL row, document, or URL), and must support **configurable system instructions** via an admin UI.
+
+Uploaded documents are stored in shared PostgreSQL state, independently of SQL
+source mappings. The worker processes bounded batches, records failures for
+retry, and re-indexes them after index resets or re-ingestion. Removal is
+asynchronous and deletes the document's vectors and original; replacement is
+performed by removal and a new upload. Citations identify the document and
+available page/sheet, and link to the original. The important designation is
+stored in chunk metadata and displayed in citation labels.
 
 **Implementation status:** item 3 is partly delivered (2026-11-26). A `FileLink` mapping resolves the file path stored in a SQL column against a configured file source's base URL and downloads the file with `None`, `Basic` or header-token authentication. `SqlRecord` mappings combine selected scalar text columns, independently index selected file-link columns, store selected metadata fields, and render metadata-backed labels and embedding-only headers. Text columns still form one combined part; Windows/forms-login authentication and the shared extraction cache are not implemented yet. See the [implemented baseline](#30-implemented-baseline-source-reviewed-2026-11-25) and section 5.3.
 
@@ -46,6 +58,7 @@ Important current limitations: the SQL connection is configuration (`Sql:Connect
 ```mermaid
 flowchart LR
     User --> Web["Blazor Server"]
+    Web -->|"Upload important documents"| State["PostgreSQL shared state"]
     Web --> Orchestrator["Chat orchestrator"]
     Orchestrator --> Embed["OpenAI-compatible embedding endpoint"]
     Embed --> Qdrant["Qdrant vector search"]
@@ -54,8 +67,8 @@ flowchart LR
     Chat --> Orchestrator
     Orchestrator -.->|"Optional bounded tool calls"| SqlPlugin["SQL plugin placeholders"]
     SqlPlugin --> SqlServer["SQL Server"]
-    Web --> State["PostgreSQL shared state"]
     Worker["Ingestion worker, default All role"] --> SqlServer
+    State -->|"Uploaded files"| Worker
     Worker --> Parser["PDF/Tesseract, Word, HTML, Excel, CSV, image parsers"]
     Parser --> Embed
     Worker --> Qdrant

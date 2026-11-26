@@ -143,6 +143,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IngestionQueueProcessor>();
         services.AddSingleton<IngestionDetectorRunner>();
         services.AddSingleton<PendingCommandProcessor>();
+        services.AddSingleton<UploadedDocumentRunner>();
 
         services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(
             sp.GetRequiredService<IAdminSettingsStore>(),
@@ -157,7 +158,9 @@ public static class ServiceCollectionExtensions
                 services.AddSingleton<IIngestionRunner>(sp => sp.GetRequiredService<IngestionDetectorRunner>());
                 break;
             case IngestionWorkerRole.Processor:
-                services.AddSingleton<IIngestionRunner>(sp => sp.GetRequiredService<IngestionQueueProcessor>());
+                services.AddSingleton<IIngestionRunner>(sp => new QueuedAllIngestionRunner(
+                    sp.GetRequiredService<UploadedDocumentRunner>().RunOnceAsync,
+                    sp.GetRequiredService<IngestionQueueProcessor>().RunOnceAsync));
                 break;
         }
 

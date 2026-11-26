@@ -28,4 +28,9 @@ public sealed class Citation
     public static bool IsWebLink(string? reference) =>
         Uri.TryCreate(reference, UriKind.Absolute, out var uri) &&
         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+
+    public static bool IsUploadedDocumentLink(string? reference) =>
+        reference is not null &&
+        reference.StartsWith("documents/", StringComparison.Ordinal) &&
+        Guid.TryParseExact(reference["documents/".Length..], "N", out _);
 }

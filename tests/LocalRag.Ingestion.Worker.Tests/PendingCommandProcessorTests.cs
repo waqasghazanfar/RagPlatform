@@ -188,11 +188,14 @@ public class PendingCommandProcessorTests
         commands.Enqueue(PendingCommandType.ReingestFromScratch);
         var vectorStore = new FakeVectorStore();
         var syncState = new FakeSyncStateStore();
+        var uploads = new FakeUploadedDocumentStore();
 
-        var processor = new PendingCommandProcessor(commands, vectorStore, syncState, NullLogger<PendingCommandProcessor>.Instance);
+        var processor = new PendingCommandProcessor(commands, vectorStore, syncState, NullLogger<PendingCommandProcessor>.Instance,
+            uploadedDocuments: uploads);
         await processor.ProcessAsync();
 
         Assert.Equal(1, syncState.ClearCount);
+        Assert.Equal(1, uploads.ReindexCount);
         Assert.Equal(0, vectorStore.DeleteCount);
         Assert.Equal(0, vectorStore.EnsureCount);
         Assert.True(commands.AllProcessed);
@@ -238,6 +241,27 @@ public class PendingCommandProcessorTests
 
         Assert.Equal(0, vectorStore.DeleteCount);
         Assert.Equal(0, syncState.ClearCount);
+    }
+
+    private sealed class FakeUploadedDocumentStore : IUploadedDocumentStore
+    {
+        public int ReindexCount { get; private set; }
+
+        public Task QueueReindexAsync(CancellationToken cancellationToken = default)
+        {
+            ReindexCount++;
+            return Task.CompletedTask;
+        }
+
+        public Task<Guid> AddAsync(string fileName, byte[] content, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<UploadedDocumentSummary>> ListAsync(int offset, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<IReadOnlyList<Guid>> GetWorkIdsAsync(long generation, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<UploadedDocument?> GetAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task MarkIndexedAsync(Guid id, long generation, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task MarkFailedAsync(Guid id, string error, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task RetryAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task RequestDeletionAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task CompleteDeletionAsync(Guid id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class FakeVectorStore(IndexGenerationContext? generationContext = null) : IVectorStore

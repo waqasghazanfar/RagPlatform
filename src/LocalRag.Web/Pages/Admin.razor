@@ -11,9 +11,56 @@
 @inject SqlSchemaCatalog SchemaCatalog
 @inject ILogger<Admin> Logger
 @inject IConfiguration Configuration
+@inject IUploadedDocumentStore UploadedDocuments
+@inject IIndexGenerationStore IndexGenerations
 
 <h3>Administration</h3>
 <p>Changes take effect without a redeploy or restart.</p>
+
+<section class="mb-4">
+    <h5>Important documents</h5>
+    <p>Upload up to 20 files at a time (20 MiB per file); there is no fixed limit on the total number. Supported: PDF, DOCX, XLSX, CSV, text, HTML and images. Uploaded documents are independent of SQL sources.</p>
+    <InputFile OnChange="UploadDocuments" multiple disabled="@_uploading" />
+    <button class="btn btn-sm btn-outline-secondary ms-2" @onclick="RefreshUploads">Refresh status</button>
+    @if (!string.IsNullOrWhiteSpace(_uploadStatus))
+    {
+        <p role="status">@_uploadStatus</p>
+    }
+    @if (_uploads.Count == 0)
+    {
+        <p>No important documents on this page.</p>
+    }
+    else
+    {
+        <table class="table table-sm">
+            <thead><tr><th>Document</th><th>Status</th><th>Added (UTC)</th><th>Details</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var document in _uploads.Take(IUploadedDocumentStore.PageSize))
+                {
+                    <tr>
+                        <td dir="auto">@document.FileName</td>
+                        <td>@UploadStatus(document)</td>
+                        <td>@document.CreatedUtc.ToString("u")</td>
+                        <td>@document.LastError</td>
+                        <td>
+                            @if (document.Status == UploadedDocumentStatus.Failed)
+                            {
+                                <button class="btn btn-sm btn-outline-primary me-1" @onclick="() => RetryUpload(document.Id)">Retry</button>
+                            }
+                            @if (document.Status != UploadedDocumentStatus.Deleting)
+                            {
+                                <button class="btn btn-sm btn-outline-danger" @onclick="() => DeleteUpload(document.Id)">Remove</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+    <button class="btn btn-sm btn-outline-secondary" disabled="@(_uploadOffset == 0)" @onclick="PreviousUploads">Previous</button>
+    <button class="btn btn-sm btn-outline-secondary" disabled="@(_uploads.Count <= IUploadedDocumentStore.PageSize)" @onclick="NextUploads">Next</button>
+    <p class="text-muted small">Removal is completed by the worker. To replace a document, remove the old one and upload its replacement.</p>
+</section>
 
 <section class="mb-4">
     <h5>System Instruction</h5>
@@ -253,6 +300,12 @@
 <p>@_status</p>
 
 @code {
+    private const int MaxUploadBatch = 20;
+    private IReadOnlyList<UploadedDocumentSummary> _uploads = Array.Empty<UploadedDocumentSummary>();
+    private int _uploadOffset;
+    private long _uploadGeneration;
+    private bool _uploading;
+    private string _uploadStatus = "";
     private string _instruction = "";
     private string _connectionString = "";
     private string _connectionStatus = "";
@@ -292,6 +345,108 @@
         _sources = await LoadSourcesAsync();
         await RefreshDocumentDashboard();
         await RefreshQueueDashboard();
+        await RefreshUploads();
+    }
+
+    private async Task UploadDocuments(InputFileChangeEventArgs args)
+    {
+        if (_uploading)
+        {
+            return;
+        }
+
+        if (args.FileCount > MaxUploadBatch)
+        {
+            _uploadStatus = $"Select at most {MaxUploadBatch} files at a time.";
+            return;
+        }
+
+        _uploading = true;
+        var saved = 0;
+        var errors = new List<string>();
+        try
+        {
+            foreach (var file in args.GetMultipleFiles(MaxUploadBatch))
+            {
+                try
+                {
+                    await using var input = file.OpenReadStream(IUploadedDocumentStore.MaxFileBytes);
+                    await using var buffer = new MemoryStream();
+                    await input.CopyToAsync(buffer);
+                    await UploadedDocuments.AddAsync(file.Name, buffer.ToArray());
+                    saved++;
+                }
+                catch (ArgumentException exception)
+                {
+                    errors.Add($"{file.Name}: {exception.Message}");
+                }
+                catch (IOException exception)
+                {
+                    Logger.LogWarning(exception, "Could not read uploaded document.");
+                    errors.Add($"{file.Name}: could not read file (maximum 20 MiB).");
+                }
+            }
+
+            _uploadOffset = 0;
+            await RefreshUploads();
+            _uploadStatus = $"{saved} file(s) saved for indexing." +
+                (errors.Count == 0 ? "" : $" {string.Join(" ", errors)}");
+        }
+        finally
+        {
+            _uploading = false;
+        }
+    }
+
+    private async Task RefreshUploads()
+    {
+        _uploadGeneration = await IndexGenerations.GetCurrentAsync();
+        _uploads = await UploadedDocuments.ListAsync(_uploadOffset);
+    }
+
+    private string UploadStatus(UploadedDocumentSummary document) =>
+        document.Status == UploadedDocumentStatus.Indexed && document.IndexedGeneration != _uploadGeneration
+            ? "Pending re-index"
+            : document.Status.ToString();
+
+    private async Task PreviousUploads()
+    {
+        _uploadOffset = Math.Max(0, _uploadOffset - IUploadedDocumentStore.PageSize);
+        await RefreshUploads();
+    }
+
+    private async Task NextUploads()
+    {
+        _uploadOffset = checked(_uploadOffset + IUploadedDocumentStore.PageSize);
+        await RefreshUploads();
+    }
+
+    private async Task RetryUpload(Guid id)
+    {
+        try
+        {
+            await UploadedDocuments.RetryAsync(id);
+            _uploadStatus = "Document queued for retry.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _uploadStatus = exception.Message;
+        }
+        await RefreshUploads();
+    }
+
+    private async Task DeleteUpload(Guid id)
+    {
+        try
+        {
+            await UploadedDocuments.RequestDeletionAsync(id);
+            _uploadStatus = "Document removal queued.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _uploadStatus = exception.Message;
+        }
+        await RefreshUploads();
     }
 
     private async Task SaveInstruction()

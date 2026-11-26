@@ -27,6 +27,8 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<DocumentIngestionStatus> DocumentIngestionStatuses => Set<DocumentIngestionStatus>();
 
+    public DbSet<UploadedDocument> UploadedDocuments => Set<UploadedDocument>();
+
     public DbSet<SqlKeylessRecord> SqlKeylessRecords => Set<SqlKeylessRecord>();
 
     public DbSet<Conversation> Conversations => Set<Conversation>();
@@ -37,6 +39,17 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<UploadedDocument>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.FileName).HasMaxLength(255);
+            entity.Property(e => e.ContentKind).HasConversion<string>().HasMaxLength(24);
+            entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(24);
+            entity.Property(e => e.LastError).HasMaxLength(2048);
+            entity.HasIndex(e => new { e.Status, e.UpdatedUtc });
+            entity.HasIndex(e => new { e.CreatedUtc, e.Id });
+        });
+
         modelBuilder.Entity<TableSyncState>(entity =>
         {
             entity.HasKey(e => new { e.IndexGeneration, e.TableName });

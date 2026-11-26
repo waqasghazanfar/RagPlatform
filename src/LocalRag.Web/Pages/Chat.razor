@@ -37,7 +37,8 @@ else
                                 @foreach (var citation in entry.Citations)
                                 {
                                     <li dir="auto" lang="@ScriptLanguageDetector.Detect(citation.Label)">
-                                        @if (Citation.IsWebLink(citation.Reference))
+                                        @if (Citation.IsWebLink(citation.Reference) ||
+                                            (citation.SourceType == CitationSourceType.Document && Citation.IsUploadedDocumentLink(citation.Reference)))
                                         {
                                             <a href="@citation.Reference" target="_blank" rel="noopener"><bdi>@citation.Label</bdi></a>
                                         }

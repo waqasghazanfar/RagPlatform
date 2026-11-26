@@ -130,6 +130,7 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
     ResponseWriter = static (context, report) => context.Response.WriteAsync(report.Status.ToString()),
 });
 app.MapBlazorHub();
+app.MapRazorPages();
 app.MapFallbackToPage("/_Host");
 
 await app.RunAsync();

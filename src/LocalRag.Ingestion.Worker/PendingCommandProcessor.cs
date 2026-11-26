@@ -25,6 +25,7 @@ public sealed class PendingCommandProcessor
     private readonly IndexGenerationContext? _generationContext;
     private readonly FileSourceRegistry? _fileSources;
     private readonly ISqlRecordReader? _recordReader;
+    private readonly IUploadedDocumentStore? _uploadedDocuments;
 
     public PendingCommandProcessor(
         IPendingCommandStore commands,
@@ -37,7 +38,8 @@ public sealed class PendingCommandProcessor
         IIndexGenerationStore? indexGenerations = null,
         IndexGenerationContext? generationContext = null,
         FileSourceRegistry? fileSources = null,
-        ISqlRecordReader? recordReader = null)
+        ISqlRecordReader? recordReader = null,
+        IUploadedDocumentStore? uploadedDocuments = null)
     {
         _commands = commands;
         _vectorStore = vectorStore;
@@ -50,6 +52,7 @@ public sealed class PendingCommandProcessor
         _generationContext = generationContext;
         _fileSources = fileSources;
         _recordReader = recordReader;
+        _uploadedDocuments = uploadedDocuments;
     }
 
     public async Task ProcessAsync(CancellationToken cancellationToken = default)
@@ -229,7 +232,13 @@ public sealed class PendingCommandProcessor
     {
         if (string.IsNullOrWhiteSpace(payload))
         {
+            if (_uploadedDocuments is null)
+            {
+                throw new InvalidOperationException("The uploaded-document store is not available for re-ingestion.");
+            }
+
             await _syncState.ClearAllAsync(cancellationToken).ConfigureAwait(false);
+            await _uploadedDocuments.QueueReindexAsync(cancellationToken).ConfigureAwait(false);
             _logger.LogInformation("Cleared all sync checkpoints for full re-ingest.");
             return;
         }
