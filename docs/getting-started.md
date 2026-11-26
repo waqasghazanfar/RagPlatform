@@ -41,6 +41,16 @@ The Compose override publishes Qdrant and Ollama ports, but does not publish Pos
 
 The worker's source mappings are configured through worker settings/environment (`Ingestion:Sources`) or the Admin page. The SQL Server connection can be set using `Sql:ConnectionString`, optionally without its password plus `Sql:PasswordFile`, or staged on the Admin page. A successfully applied Admin connection takes precedence over configured and older saved connections. Applying it resets the selected vector collection and ingestion state and clears the source selection; the worker validates the connection before resetting. The web app and worker must share the same state database and data-protection keys. SQL tools are offered to the chat model only while a connection string is available. Keep secrets out of tracked files. Change Tracking must be enabled on SQL Server tables used by BLOB and text-column mappings.
 
+For a local Windows SQL Server using Windows authentication, a connection can
+use `Server=localhost\SQLEXPRESS;Database=AvelynPro;Integrated Security=True;Encrypt=True;TrustServerCertificate=True`.
+`TrustServerCertificate=True` is only suitable for a trusted local server with
+a self-signed certificate; use a trusted certificate for other environments.
+The host process uses its Windows identity, which should have read-only access.
+The schema-only `SqlSchemaSmokeTests` can validate a connection without reading
+table rows: set `LOCALRAG_SCHEMA_TEST_CONNECTION`,
+`LOCALRAG_SCHEMA_TEST_SCHEMA`, and `LOCALRAG_SCHEMA_TEST_TABLE`, then run the
+test by its class name. It does not configure the application or index data.
+
 Mappings can use schema-qualified tables (`Production.ProductDescription`). Content kinds are `PdfBlob`, `WordBlob`, `Excel`, `Csv`, `Image` (`VARBINARY` columns), `Url`, `Text` for text, HTML or XML columns (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`), and `FileLink` for a column holding a file path or link; markup is stripped and `NULL` or empty values are skipped, not failed.
 
 The Admin page can browse visible SQL Server tables and columns, select content

@@ -184,6 +184,15 @@ when the web app ran in Development; that override was removed.
       representative schema and samples; file-service URL and authentication
       are needed only if that deployment has linked files. These are deployment
       inputs, not prerequisites for implementing generic ingestion.
+  - [x] 🟢 Connected to `AvelynPro` on `localhost\SQLEXPRESS` using Windows
+        authentication and verified application catalog discovery without
+        reading or indexing records. The database has 74 visible tables and
+        no change-tracked tables, so `SqlRecord` mappings need full scans.
+  - [ ] 🔴 End-to-end validation still needs a confirmed non-production,
+        non-sensitive sample and a least-privilege read-only Windows identity.
+        The current Windows login has sysadmin privileges. If the selected
+        records include linked files, their file-service details are also needed.
+        Do not switch or reset the existing AdventureWorks index for this test.
 - [ ] ⚪ If a future deployment needs live structured order lookups, replace
       the separate AdventureWorks-specific SQL functions with reviewed,
       bounded queries for that use case. These functions are not the generic
