@@ -146,7 +146,7 @@ public sealed class CachedQueryEmbeddingProviderTests
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task EnsureCollectionAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpsertAsync(IReadOnlyList<ChunkMetadata> chunks, IReadOnlyList<float[]> vectors, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task DeleteBySourceAsync(string sourceKey, string? exceptVersion = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteBySourceAsync(string sourceKey, string? exceptVersion = null, CancellationToken cancellationToken = default, string? sourceScope = null) => throw new NotSupportedException();
         public Task DeleteCollectionAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

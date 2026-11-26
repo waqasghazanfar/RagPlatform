@@ -15,6 +15,8 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<UrlSyncState> UrlSyncStates => Set<UrlSyncState>();
 
+    public DbSet<UrlRowSyncState> UrlRowSyncStates => Set<UrlRowSyncState>();
+
     public DbSet<AdminSetting> AdminSettings => Set<AdminSetting>();
 
     public DbSet<PendingCommand> PendingCommands => Set<PendingCommand>();
@@ -41,6 +43,18 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
         {
             entity.HasKey(e => e.Url);
             entity.Property(e => e.Url).HasMaxLength(2048);
+        });
+
+        modelBuilder.Entity<UrlRowSyncState>(entity =>
+        {
+            entity.HasKey(e => new { e.MappingScope, e.TableName, e.RowKey });
+            entity.Property(e => e.MappingScope).HasMaxLength(256);
+            entity.Property(e => e.TableName).HasMaxLength(256);
+            entity.Property(e => e.RowKey).HasMaxLength(512);
+            entity.Property(e => e.Url).HasMaxLength(2048);
+            entity.Property(e => e.ETag).HasMaxLength(512);
+            entity.Property(e => e.ContentHash).HasMaxLength(128);
+            entity.HasIndex(e => new { e.MappingScope, e.Url });
         });
 
         modelBuilder.Entity<AdminSetting>(entity =>

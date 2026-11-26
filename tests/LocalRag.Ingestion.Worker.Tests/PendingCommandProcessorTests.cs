@@ -105,7 +105,8 @@ public class PendingCommandProcessorTests
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default) => Task.CompletedTask;
+            CancellationToken cancellationToken = default,
+            string? sourceScope = null) => Task.CompletedTask;
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,
@@ -138,6 +139,18 @@ public class PendingCommandProcessorTests
 
         public Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+
+        public Task<UrlRowSyncState?> GetUrlRowStateAsync(string mappingScope, string tableName, string rowKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult<UrlRowSyncState?>(null);
+
+        public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task DeleteUrlRowStateAsync(string mappingScope, string tableName, string rowKey, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task<bool> IsUrlUsedByOtherRowAsync(string mappingScope, string url, string excludingTableName, string excludingRowKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
 
         public Task ClearTableAsync(string tableName, CancellationToken cancellationToken = default)
         {

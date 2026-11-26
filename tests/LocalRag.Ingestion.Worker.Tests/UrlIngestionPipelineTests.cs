@@ -22,15 +22,7 @@ public sealed class UrlIngestionPipelineTests
         var lastModifiedUtc = DateTimeOffset.UtcNow.AddDays(-2);
         var lastSyncedUtc = DateTimeOffset.UtcNow.AddDays(-1);
         var syncState = new FakeSyncStateStore();
-        syncState.UrlStates[url] = new UrlSyncState
-        {
-            Url = url,
-            ETag = "\"version-1\"",
-            LastModifiedUtc = lastModifiedUtc,
-            ContentHash = "hash-1",
-            LastCheckedUtc = oldCheckedUtc,
-            LastSyncedUtc = lastSyncedUtc,
-        };
+        Seed(syncState, "doc-1", url, "hash-1", oldCheckedUtc, lastSyncedUtc, "\"version-1\"", lastModifiedUtc);
         var handler = new CallbackHandler((request, _) =>
         {
             Assert.Equal("\"version-1\"", Assert.Single(request.Headers.IfNoneMatch).Tag);
@@ -49,8 +41,8 @@ public sealed class UrlIngestionPipelineTests
         await pipeline.RunAsync(CreateMapping());
 
         Assert.Empty(vectorStore.UpsertedChunks);
-        Assert.Equal(lastSyncedUtc, syncState.UrlStates[url].LastSyncedUtc);
-        Assert.True(syncState.UrlStates[url].LastCheckedUtc > oldCheckedUtc);
+        Assert.Equal(lastSyncedUtc, State(syncState, "doc-1").LastSyncedUtc);
+        Assert.True(State(syncState, "doc-1").LastCheckedUtc > oldCheckedUtc);
     }
 
     [Fact]
@@ -80,33 +72,164 @@ public sealed class UrlIngestionPipelineTests
         var result = await pipeline.ProcessQueuedAsync(CreateMapping(), workItem);
 
         Assert.True(result.Succeeded);
-        Assert.Equal("\"queued-version\"", syncState.UrlStates[url].ETag);
+        Assert.Equal("\"queued-version\"", State(syncState, "doc-1").ETag);
+        Assert.Equal(url, State(syncState, "doc-1").Url);
         Assert.NotEmpty(vectorStore.UpsertedChunks);
         Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal(url, chunk.SourceKey));
     }
 
     [Fact]
-    public async Task ProcessQueuedAsync_DeleteIsDeadLetteredUntilPriorUrlCanBeIdentified()
+    public async Task ProcessQueuedAsync_DeleteRemovesScopedUrlVectorsAndRowState()
+    {
+        const string url = "https://example.test/deleted";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", url, "hash-1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var vectorStore = new RecordingVectorStore();
+        using var http = new HttpClient(NoHttpHandler());
+        var pipeline = CreatePipeline(Array.Empty<UrlRow>(), syncState, http, vectorStore);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), DeleteItem("doc-1"));
+
+        Assert.True(result.Succeeded);
+        var delete = Assert.Single(vectorStore.Deletes);
+        Assert.Equal(url, delete.SourceKey);
+        Assert.Null(delete.ExceptVersion);
+        Assert.Equal(Scope, delete.Scope);
+        Assert.Empty(syncState.RowStates);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_DeleteWithoutStateIsNoOp()
     {
         var vectorStore = new RecordingVectorStore();
-        var pipeline = CreatePipeline(
-            Array.Empty<UrlRow>(),
-            new FakeSyncStateStore(),
-            new HttpClient(new CallbackHandler((_, _) => throw new InvalidOperationException("Delete must not issue an HTTP request."))),
-            vectorStore);
+        using var http = new HttpClient(NoHttpHandler());
+        var pipeline = CreatePipeline(Array.Empty<UrlRow>(), new FakeSyncStateStore(), http, vectorStore);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), DeleteItem("doc-1"));
+
+        Assert.True(result.Succeeded);
+        Assert.Empty(vectorStore.Deletes);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_UpsertForMissingRowRemovesIndexedUrl()
+    {
+        const string url = "https://example.test/missing";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", url, "hash-1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var vectorStore = new RecordingVectorStore();
+        using var http = new HttpClient(NoHttpHandler());
+        var pipeline = CreatePipeline(Array.Empty<UrlRow>(), syncState, http, vectorStore);
 
         var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
         {
             MappingId = "Documents",
             SourceKey = "doc-1",
-            SourceVersion = "",
-            Operation = IngestionWorkOperation.Delete,
+            SourceVersion = UrlVersion(url),
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(url, Assert.Single(vectorStore.Deletes).SourceKey);
+        Assert.Empty(syncState.RowStates);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_DeleteKeepsUrlVectorsStillUsedByAnotherRow()
+    {
+        const string url = "https://example.test/shared";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", url, "hash-1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        Seed(syncState, "doc-2", url, "hash-1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var vectorStore = new RecordingVectorStore();
+        using var http = new HttpClient(NoHttpHandler());
+        var pipeline = CreatePipeline([new UrlRow("doc-2", url)], syncState, http, vectorStore);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), DeleteItem("doc-1"));
+
+        Assert.True(result.Succeeded);
+        Assert.Empty(vectorStore.Deletes);
+        Assert.False(syncState.RowStates.ContainsKey((Scope, "Documents", "doc-1")));
+        Assert.True(syncState.RowStates.ContainsKey((Scope, "Documents", "doc-2")));
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_UrlChangeIndexesNewUrlAndDeletesOldUrlVectors()
+    {
+        const string oldUrl = "https://example.test/old";
+        const string newUrl = "https://example.test/new";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", oldUrl, "hash-old", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "\"old-etag\"");
+        var handler = new CallbackHandler((request, _) =>
+        {
+            Assert.Equal(newUrl, request.RequestUri!.ToString());
+            Assert.Empty(request.Headers.IfNoneMatch);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body>new url content</body></html>", Encoding.UTF8, "text/html"),
+            });
+        });
+        using var http = new HttpClient(handler);
+        var vectorStore = new RecordingVectorStore();
+        var pipeline = CreatePipeline([new UrlRow("doc-1", newUrl)], syncState, http, vectorStore);
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = UrlVersion(newUrl),
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.NotEmpty(vectorStore.UpsertedChunks);
+        Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal(newUrl, chunk.SourceKey));
+        var cleanup = Assert.Single(vectorStore.Deletes, delete => delete.ExceptVersion is null);
+        Assert.Equal(oldUrl, cleanup.SourceKey);
+        Assert.Equal(Scope, cleanup.Scope);
+        Assert.Equal(newUrl, State(syncState, "doc-1").Url);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_NotModifiedWithoutStoredHashIsTransientFailure()
+    {
+        const string url = "https://example.test/no-hash";
+        var syncState = new FakeSyncStateStore();
+        Seed(syncState, "doc-1", url, null, null, DateTimeOffset.UtcNow, "\"etag\"");
+        var handler = new CallbackHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotModified)));
+        using var http = new HttpClient(handler);
+        var pipeline = CreatePipeline([new UrlRow("doc-1", url)], syncState, http, new RecordingVectorStore());
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = UrlVersion(url),
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.False(result.Succeeded);
+        Assert.False(result.PermanentFailure);
+    }
+
+    [Fact]
+    public async Task ProcessQueuedAsync_ClientErrorIsPermanentFailure()
+    {
+        const string url = "https://example.test/gone";
+        var handler = new CallbackHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
+        using var http = new HttpClient(handler);
+        var pipeline = CreatePipeline([new UrlRow("doc-1", url)], new FakeSyncStateStore(), http, new RecordingVectorStore());
+
+        var result = await pipeline.ProcessQueuedAsync(CreateMapping(), new IngestionWorkItem
+        {
+            MappingId = "Documents",
+            SourceKey = "doc-1",
+            SourceVersion = UrlVersion(url),
+            Operation = IngestionWorkOperation.Upsert,
         });
 
         Assert.False(result.Succeeded);
         Assert.True(result.PermanentFailure);
-        Assert.Contains("cannot yet be reconciled", result.Error, StringComparison.Ordinal);
-        Assert.Empty(vectorStore.DeletedSourceKeys);
     }
 
     [Fact]
@@ -145,13 +268,13 @@ public sealed class UrlIngestionPipelineTests
         var staleCheckedUtc = DateTimeOffset.UtcNow.AddDays(-2);
         for (var index = 0; index < urls.Length; index++)
         {
-            syncState.UrlStates[urls[index]] = new UrlSyncState
-            {
-                Url = urls[index],
-                ContentHash = $"hash-{index}",
-                LastCheckedUtc = index == 0 ? DateTimeOffset.UtcNow : staleCheckedUtc,
-                LastSyncedUtc = DateTimeOffset.UtcNow.AddDays(-2),
-            };
+            Seed(
+                syncState,
+                $"doc-{index}",
+                urls[index],
+                $"hash-{index}",
+                index == 0 ? DateTimeOffset.UtcNow : staleCheckedUtc,
+                DateTimeOffset.UtcNow.AddDays(-2));
         }
 
         var requestedUrls = new List<string>();
@@ -171,9 +294,9 @@ public sealed class UrlIngestionPipelineTests
         await pipeline.RunAsync(CreateMapping());
 
         Assert.Equal(urls.Skip(1).Take(2), requestedUrls);
-        Assert.True(syncState.UrlStates[urls[1]].LastCheckedUtc > staleCheckedUtc);
-        Assert.True(syncState.UrlStates[urls[2]].LastCheckedUtc > staleCheckedUtc);
-        Assert.Equal(staleCheckedUtc, syncState.UrlStates[urls[3]].LastCheckedUtc);
+        Assert.True(State(syncState, "doc-1").LastCheckedUtc > staleCheckedUtc);
+        Assert.True(State(syncState, "doc-2").LastCheckedUtc > staleCheckedUtc);
+        Assert.Equal(staleCheckedUtc, State(syncState, "doc-3").LastCheckedUtc);
     }
 
     [Fact]
@@ -200,7 +323,7 @@ public sealed class UrlIngestionPipelineTests
 
         await Assert.ThrowsAsync<InvalidDataException>(() => pipeline.RunAsync(CreateMapping()));
 
-        Assert.Empty(syncState.UrlStates);
+        Assert.Empty(syncState.RowStates);
         Assert.Empty(vectorStore.UpsertedChunks);
     }
 
@@ -225,11 +348,53 @@ public sealed class UrlIngestionPipelineTests
 
         await pipeline.RunAsync(CreateMapping());
 
-        Assert.Equal(expectedHash, syncState.UrlStates[url].ContentHash);
-        Assert.Equal("\"version-2\"", syncState.UrlStates[url].ETag);
-        Assert.Equal(lastModified, syncState.UrlStates[url].LastModifiedUtc);
+        var state = State(syncState, "doc-1");
+        Assert.Equal(expectedHash, state.ContentHash);
+        Assert.Equal("\"version-2\"", state.ETag);
+        Assert.Equal(lastModified, state.LastModifiedUtc);
         Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal(expectedHash, chunk.SourceVersion));
     }
+
+    private static readonly string Scope = IngestionSourceIdentity.GetScope(CreateMapping());
+
+    private static string UrlVersion(string url) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
+
+    private static IngestionWorkItem DeleteItem(string rowKey) => new()
+    {
+        MappingId = "Documents",
+        SourceKey = rowKey,
+        SourceVersion = "",
+        Operation = IngestionWorkOperation.Delete,
+    };
+
+    private static CallbackHandler NoHttpHandler() =>
+        new((_, _) => throw new InvalidOperationException("This operation must not issue an HTTP request."));
+
+    private static void Seed(
+        FakeSyncStateStore syncState,
+        string rowKey,
+        string url,
+        string? contentHash,
+        DateTimeOffset? lastCheckedUtc,
+        DateTimeOffset lastSyncedUtc,
+        string? etag = null,
+        DateTimeOffset? lastModifiedUtc = null) =>
+        syncState.RowStates[(Scope, "Documents", rowKey)] = new UrlRowSyncState
+        {
+            MappingScope = Scope,
+            TableName = "Documents",
+            RowKey = rowKey,
+            Url = url,
+            ETag = etag,
+            LastModifiedUtc = lastModifiedUtc,
+            ContentHash = contentHash,
+            LastCheckedUtc = lastCheckedUtc,
+            LastSyncedUtc = lastSyncedUtc,
+        };
+
+    private static UrlRowSyncState State(FakeSyncStateStore syncState, string rowKey) =>
+        syncState.RowStates[(Scope, "Documents", rowKey)];
 
     private static UrlIngestionPipeline CreatePipeline(
         IReadOnlyList<UrlRow> rows,
@@ -238,7 +403,7 @@ public sealed class UrlIngestionPipelineTests
         RecordingVectorStore vectorStore,
         IngestionOptions? options = null) => new(
             new FakeSqlRepository(rows),
-            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            TestDocumentParserResolver.Create(),
             new ChunkEmbedder(new TextChunker(10, 0), new FakeTextEmbedder(), vectorStore),
             syncState,
             http,
@@ -271,7 +436,7 @@ public sealed class UrlIngestionPipelineTests
     private sealed class RecordingVectorStore : IVectorStore
     {
         public List<ChunkMetadata> UpsertedChunks { get; } = [];
-        public List<string> DeletedSourceKeys { get; } = [];
+        public List<(string SourceKey, string? ExceptVersion, string? Scope)> Deletes { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -289,9 +454,10 @@ public sealed class UrlIngestionPipelineTests
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? sourceScope = null)
         {
-            DeletedSourceKeys.Add(sourceKey);
+            Deletes.Add((sourceKey, exceptVersion, sourceScope));
             return Task.CompletedTask;
         }
 
@@ -323,6 +489,42 @@ public sealed class UrlIngestionPipelineTests
             UrlStates[state.Url] = state;
             return Task.CompletedTask;
         }
+
+        public Dictionary<(string Scope, string Table, string Key), UrlRowSyncState> RowStates { get; } = [];
+
+        public Task<UrlRowSyncState?> GetUrlRowStateAsync(
+            string mappingScope,
+            string tableName,
+            string rowKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(RowStates.TryGetValue((mappingScope, tableName, rowKey), out var state) ? state : null);
+
+        public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default)
+        {
+            RowStates[(state.MappingScope, state.TableName, state.RowKey)] = state;
+            return Task.CompletedTask;
+        }
+
+        public Task DeleteUrlRowStateAsync(
+            string mappingScope,
+            string tableName,
+            string rowKey,
+            CancellationToken cancellationToken = default)
+        {
+            RowStates.Remove((mappingScope, tableName, rowKey));
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> IsUrlUsedByOtherRowAsync(
+            string mappingScope,
+            string url,
+            string excludingTableName,
+            string excludingRowKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(RowStates.Any(entry =>
+                entry.Key.Scope == mappingScope &&
+                entry.Value.Url == url &&
+                !(entry.Key.Table == excludingTableName && entry.Key.Key == excludingRowKey)));
 
         public Task ClearAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

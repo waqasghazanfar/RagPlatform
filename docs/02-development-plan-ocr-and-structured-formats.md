@@ -30,7 +30,7 @@
 - Ingestion concurrency model: **single-threaded/sequential** � a single long-lived `TesseractEngine` instance is sufficient; no pooling/locking needed at this time.
 - Cloud OCR (Azure AI Document Intelligence) and GPU-hosted vision-language OCR models (e.g., Baidu Unlimited-OCR) were evaluated and explicitly ruled out for this phase � no cloud dependency, and the target hardware (Intel Arc) is not CUDA-compatible.
 
-**Verification status (reviewed 2026-11-25):** The build and test counts above are historical results from the time this phase was implemented, not a verification of the current checkout. A fresh local build/test was blocked because the available environment has .NET SDK 9.0.320 while the repository's `global.json` requests SDK 10.0.100. The feature remains implemented according to source review; end-to-end Qdrant/chat validation was not part of the recorded unit-test pass.
+**Verification status (reviewed 2026-11-25):** SDK 10.0.100 is available in a user-local directory without changing `global.json`. The CI-mode locked restore and Release solution build passed with 0 warnings and 0 errors. The CI unit-test run passed 156 tests, with one model-evaluation test skipped; this includes all 19 parser tests, 55 worker tests and 36 sync-state tests. Eight Qdrant integration tests and one queue-lock integration test subsequently passed in isolated containers. Model integration tests remain blocked by missing models, registry TLS trust and limited container memory; see the [progress tracker](./progress-tracker.md). The implementation-era counts in the status paragraph above are historical and are not current-checkout results.
 
 | Step | Project | Task | Status |
 |---|---|---|---|

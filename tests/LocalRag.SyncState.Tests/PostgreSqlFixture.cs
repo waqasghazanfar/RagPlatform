@@ -5,8 +5,7 @@ namespace LocalRag.SyncState.Tests;
 
 public sealed class PostgreSqlFixture : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:17.6-alpine")
+    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:17.6-alpine")
         .WithDatabase("localrag")
         .WithUsername("localrag")
         .WithPassword("test-only-password")

@@ -38,4 +38,21 @@ public interface IIngestionQueue
         Guid claimToken,
         string error,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves a dead-lettered item back to Pending with a fresh attempt budget, unless newer
+    /// work for the same mapping/source already exists, in which case the stale dead letter
+    /// is closed as superseded.
+    /// </summary>
+    Task<DeadLetterRequeueResult> RequeueDeadLetterAsync(long id, CancellationToken cancellationToken = default);
+
+    /// <summary>Closes a dead-lettered item without reprocessing it; its last error is retained.</summary>
+    Task<bool> DiscardDeadLetterAsync(long id, CancellationToken cancellationToken = default);
+}
+
+public enum DeadLetterRequeueResult
+{
+    Requeued,
+    Superseded,
+    NotFound,
 }

@@ -19,13 +19,16 @@ public sealed class ChunkEmbedderTests
             CitationSourceType.Document,
             "Document 1",
             "version-2",
-            "one two three");
+            "one two three",
+            sourceScope: "mapping-1");
 
         Assert.Equal(new[] { "one two", "three" }, vectorStore.UpsertedChunks.Select(chunk => chunk.Text));
         Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal("version-2", chunk.SourceVersion));
+        Assert.All(vectorStore.UpsertedChunks, chunk => Assert.Equal("mapping-1", chunk.SourceScope));
         var deletion = Assert.Single(vectorStore.Deletions);
         Assert.Equal("document-1", deletion.SourceKey);
         Assert.Equal("version-2", deletion.ExceptVersion);
+        Assert.Equal("mapping-1", Assert.Single(vectorStore.DeletionScopes));
     }
 
     [Fact]
@@ -124,6 +127,7 @@ public sealed class ChunkEmbedderTests
         public IReadOnlyList<ChunkMetadata> UpsertedChunks => UpsertBatches.SelectMany(batch => batch).ToArray();
         public List<string> Operations { get; } = [];
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
+        public List<string?> DeletionScopes { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -147,10 +151,12 @@ public sealed class ChunkEmbedderTests
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? sourceScope = null)
         {
             Operations.Add("delete");
             Deletions.Add((sourceKey, exceptVersion));
+            DeletionScopes.Add(sourceScope);
             return Task.CompletedTask;
         }
 

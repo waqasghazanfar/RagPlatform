@@ -3,9 +3,9 @@ namespace LocalRag.Documents.Parsing;
 /// <summary>Extracts text from standalone image files (PNG/JPEG/etc.) using Tesseract OCR.</summary>
 public sealed class ImageDocumentParser : IDocumentParser
 {
-    private readonly TesseractOcrEngine _ocrEngine;
+    private readonly IOcrEngine _ocrEngine;
 
-    public ImageDocumentParser(TesseractOcrEngine ocrEngine)
+    public ImageDocumentParser(IOcrEngine ocrEngine)
     {
         _ocrEngine = ocrEngine;
     }

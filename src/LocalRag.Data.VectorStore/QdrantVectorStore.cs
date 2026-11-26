@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using LocalRag.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -20,6 +21,7 @@ public sealed class QdrantVectorStore : IVectorStore
     private const string ChunkIdField = "chunk_id";
     private const string SourceTypeField = "source_type";
     private const string SourceKeyField = "source_key";
+    private const string SourceScopeField = "source_scope";
     private const string SourceVersionField = "source_version";
     private const string AclField = "acl";
     private const string PositionField = "position";
@@ -103,6 +105,12 @@ public sealed class QdrantVectorStore : IVectorStore
         await _client.CreatePayloadIndexAsync(
             _options.CollectionName,
             SourceKeyField,
+            PayloadSchemaType.Keyword,
+            wait: true,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        await _client.CreatePayloadIndexAsync(
+            _options.CollectionName,
+            SourceScopeField,
             PayloadSchemaType.Keyword,
             wait: true,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -204,10 +212,16 @@ public sealed class QdrantVectorStore : IVectorStore
     public async Task DeleteBySourceAsync(
         string sourceKey,
         string? exceptVersion = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? sourceScope = null)
     {
         var filter = new Filter();
         filter.Must.Add(Conditions.MatchKeyword(SourceKeyField, sourceKey));
+        if (sourceScope is not null)
+        {
+            filter.Must.Add(Conditions.MatchKeyword(SourceScopeField, sourceScope));
+        }
+
         if (exceptVersion is not null)
         {
             filter.MustNot.Add(Conditions.MatchKeyword(SourceVersionField, exceptVersion));
@@ -247,13 +261,18 @@ public sealed class QdrantVectorStore : IVectorStore
     {
         var point = new PointStruct
         {
-            Id = ToPointId(chunk.ChunkId),
+            Id = ToPointId(chunk.ChunkId, chunk.SourceScope),
             Vectors = vector,
         };
 
         point.Payload.Add(ChunkIdField, chunk.ChunkId);
         point.Payload.Add(SourceTypeField, chunk.SourceType.ToString());
         point.Payload.Add(SourceKeyField, chunk.SourceKey);
+        if (chunk.SourceScope is not null)
+        {
+            point.Payload.Add(SourceScopeField, chunk.SourceScope);
+        }
+
         if (chunk.SourceVersion is not null)
         {
             point.Payload.Add(SourceVersionField, chunk.SourceVersion);
@@ -278,6 +297,9 @@ public sealed class QdrantVectorStore : IVectorStore
             ChunkId = GetString(point.Payload, ChunkIdField),
             SourceType = Enum.Parse<CitationSourceType>(GetString(point.Payload, SourceTypeField)),
             SourceKey = GetString(point.Payload, SourceKeyField),
+            SourceScope = point.Payload.TryGetValue(SourceScopeField, out var sourceScope)
+                ? sourceScope.StringValue
+                : null,
             SourceVersion = point.Payload.TryGetValue(SourceVersionField, out var sourceVersion)
                 ? sourceVersion.StringValue
                 : null,
@@ -322,13 +344,15 @@ public sealed class QdrantVectorStore : IVectorStore
     }
 
     /// <summary>
-    /// Produces a deterministic point id from a chunk id (name-based UUID via
-    /// MD5), so re-upserting the same chunk overwrites the same point instead of
-    /// creating duplicates — the key to idempotent ingestion.
+    /// Preserves legacy IDs for unscoped chunks and isolates scoped chunks by
+    /// encoding their mapping and chunk ID together before hashing.
     /// </summary>
-    private static Guid ToPointId(string chunkId)
+    private static Guid ToPointId(string chunkId, string? sourceScope)
     {
-        var hash = MD5.HashData(Encoding.UTF8.GetBytes(chunkId));
+        var identity = sourceScope is null
+            ? Encoding.UTF8.GetBytes(chunkId)
+            : JsonSerializer.SerializeToUtf8Bytes(new[] { sourceScope, chunkId });
+        var hash = MD5.HashData(identity);
         return new Guid(hash);
     }
 }

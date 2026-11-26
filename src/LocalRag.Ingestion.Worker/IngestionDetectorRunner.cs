@@ -89,6 +89,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
             return 0;
         }
 
+        var scope = IngestionSourceIdentity.GetScope(mapping);
         var dueItems = new List<DetectedIngestionWorkItem>(Math.Min(remainingChecks, _options.ChangePageSize));
         string? afterKey = null;
         while (dueItems.Count < remainingChecks)
@@ -108,8 +109,10 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
             foreach (var row in rows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var state = await _syncState.GetUrlStateAsync(row.Url, cancellationToken).ConfigureAwait(false);
-                if (state?.LastCheckedUtc is { } lastChecked && DateTimeOffset.UtcNow - lastChecked < _options.UrlRecheckInterval)
+                var state = await _syncState
+                    .GetUrlRowStateAsync(scope, mapping.TableName, row.Key, cancellationToken)
+                    .ConfigureAwait(false);
+                if (!UrlIngestionPipeline.IsDue(state, row.Url, DateTimeOffset.UtcNow, _options.UrlRecheckInterval))
                 {
                     continue;
                 }

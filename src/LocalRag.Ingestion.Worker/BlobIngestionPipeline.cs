@@ -67,7 +67,10 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
 
         if (workItem.Operation == IngestionWorkOperation.Delete)
         {
-            await _chunkEmbedder.DeleteBySourceAsync(workItem.SourceKey, cancellationToken).ConfigureAwait(false);
+            await _chunkEmbedder.DeleteBySourceAsync(
+                workItem.SourceKey,
+                cancellationToken,
+                IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
             await _documentStatuses.DeleteAsync(mapping.TableName, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
             return IngestionProcessingResult.Success;
         }
@@ -77,12 +80,10 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
             throw new ArgumentOutOfRangeException(nameof(workItem), "The ingestion operation is not supported.");
         }
 
-        var parser = _parsers.GetParser(mapping.ContentKind);
         var failures = await IngestBlobBatchAsync(
             mapping,
             [workItem.SourceKey],
             new Dictionary<string, string>(StringComparer.Ordinal) { [workItem.SourceKey] = workItem.SourceVersion },
-            parser,
             cancellationToken).ConfigureAwait(false);
         if (failures.Count == 0)
         {
@@ -107,7 +108,6 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
         }
 
         var currentVersion = await _sql.GetCurrentChangeVersionAsync(cancellationToken).ConfigureAwait(false);
-        var parser = _parsers.GetParser(mapping.ContentKind);
         var retryableFailures = await _documentStatuses.GetRetryableFailuresAsync(
             mapping.TableName,
             _maxDocumentAttempts,
@@ -120,7 +120,7 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                 status => status.DocumentKey,
                 status => status.SourceVersion,
                 StringComparer.Ordinal);
-            await IngestBlobBatchAsync(mapping, retryKeys, retryVersions, parser, cancellationToken).ConfigureAwait(false);
+            await IngestBlobBatchAsync(mapping, retryKeys, retryVersions, cancellationToken).ConfigureAwait(false);
         }
 
         if (storedVersion is null || storedVersion < minimumValidVersion)
@@ -150,7 +150,7 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                     key => key,
                     _ => currentVersion.ToString(CultureInfo.InvariantCulture),
                     StringComparer.Ordinal);
-                await IngestBlobBatchAsync(mapping, keys, sourceVersions, parser, cancellationToken).ConfigureAwait(false);
+                await IngestBlobBatchAsync(mapping, keys, sourceVersions, cancellationToken).ConfigureAwait(false);
                 afterKey = keys[^1];
             }
 
@@ -184,7 +184,10 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                     switch (change.Operation)
                     {
                         case "D":
-                            await _chunkEmbedder.DeleteBySourceAsync(change.Key, cancellationToken).ConfigureAwait(false);
+                            await _chunkEmbedder.DeleteBySourceAsync(
+                                change.Key,
+                                cancellationToken,
+                                IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
                             await _documentStatuses.DeleteAsync(mapping.TableName, change.Key, cancellationToken).ConfigureAwait(false);
                             break;
                         case "I":
@@ -204,7 +207,7 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                         change => change.Key,
                         change => change.Version.ToString(CultureInfo.InvariantCulture),
                         StringComparer.Ordinal);
-                    await IngestBlobBatchAsync(mapping, keys, sourceVersions, parser, cancellationToken).ConfigureAwait(false);
+                    await IngestBlobBatchAsync(mapping, keys, sourceVersions, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -227,7 +230,6 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
         IngestionSourceMapping mapping,
         IReadOnlyList<string> keys,
         IReadOnlyDictionary<string, string> sourceVersions,
-        IDocumentParser parser,
         CancellationToken cancellationToken)
     {
         var failures = new List<Exception>();
@@ -250,6 +252,7 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                     throw new InvalidOperationException("The source row or its content was not returned by SQL Server.");
                 }
 
+                var parser = _parsers.GetParser(mapping.ContentKind, blob.Content);
                 var text = await parser.ExtractTextAsync(blob.Content, cancellationToken).ConfigureAwait(false);
                 await _chunkEmbedder.IngestAsync(
                     $"{mapping.TableName}-{blob.Key}",
@@ -258,7 +261,8 @@ public sealed class BlobIngestionPipeline : IIngestionWorkItemProcessor
                     IngestionLabeling.BuildLabel(mapping, blob.Key),
                     sourceVersion,
                     text,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken,
+                    IngestionSourceIdentity.GetScope(mapping)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

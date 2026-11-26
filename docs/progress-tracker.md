@@ -1,137 +1,115 @@
-# LocalRag Development Progress Tracker
-
-> **Purpose:** quick, persistent status for each development checkpoint. The detailed task definitions, acceptance criteria, dependencies and design remain in [01-development-plan.md](./01-development-plan.md); this tracker summarizes them so the current position is easy to find. Update this file at the end of each work session and whenever a task changes status.
->
-> **Terminology:** “Phase” means the original product roadmap. “Modernization Stage” means the separate platform-modernization track. For example, Modernization Stage 3 is not Phase 3.
+# LocalRag - Simple Progress Tracker
 
 **Last updated:** 2026-11-25
 
-**Validation note (2026-11-25):** The documentation was cross-checked against source/configuration. A local solution build/test was not possible because only .NET SDK 9.0.320 was installed while `global.json` requests 10.0.100. The feature-test results in older checkpoint entries are historical results from those checkpoints, not a claim that the current checkout was revalidated today.
+Start at **Step 1** and follow the steps in order. A blocked item does not
+prevent work on another item that does not depend on it.
 
-**Current position:** Modernization Stages 0-4 and SO.1-SO.5 are implemented; approved TLS deployment, measured TTFT, collector-backed trace correlation/token-usage output and SQL Server integration remain unverified or externally dependent. SC.1-SC.8 have implementations but SC.3 lacks safe cross-source vector identity; SS.1-SS.6 and SW.1-SW.5 are implemented and locally verified; SS.7 still needs monthly partitioning and audit-table work. SI.1 is complete; SI.2-SI.4 remain partial. SI.4 now serializes queue side effects per mapping/source key and revalidates claims after lock waits, but lock-session loss during external calls and old-binary rollout remain unverified. URL row identity reconciliation and queue-based `All` mode are not implemented. SI.6 has queue status metrics and a read-only dead-letter list; dead-letter retry/purge and other SI.5-SI.8 work remain pending. Cross-replica SW.6 validation remains operationally gated. SR.1 and SR.5 are partial; SR.2 validates embedding dimensions and exposes Qdrant collection tuning, but performance tuning and live collection migration remain. SL.1 independent OpenAI-compatible chat/embedding configuration and SL.5 query cache are implemented; gateway, token metering, hardware-specific serving and remaining inference validation are pending. G.1-G.3 are in progress: optional native Windows launchers configure Vulkan and verify chat and embedding GPU residency before server and application startup; direct-start/continuous enforcement and container GPU access are not implemented. The existing Qdrant container remains untouched.
+- 🟢 **Done** - completed and checked.
+- 🟡 **In progress** - started but not finished.
+- ⚪ **To do** - not started or still needs verification.
+- 🔴 **Blocked** - needs an external service, information, or approval.
 
-**Recommended next work:** Validate processor lock behavior on lock-session loss and complete source-qualified vector identity with a safe existing-data alias migration; reconcile URL row identity before queue-backed `All` mode. Verify detector process/network failover and ambiguous commit outcomes, then continue SI.5-SI.8 and typed extraction classification. For locally actionable inference work, decide and prototype the SL.2 gateway boundary without introducing unapproved provider dependencies; do not infer production model-pool hardware or data-residency choices. Implement required GPU runtime selection and G.1-G.3; startup checks alone do not ensure continuous GPU use. Tune SR.2 against a representative corpus and plan SR.3 alias-based migration before changing live collections. Complete cross-replica SW.6 only in an isolated, approved environment. Role-mapping/AU, real SQL validation, approved-certificate deployment, collector validation, representative-data tests and Qdrant recreation remain gated by external inputs or operational approval.
+> **Current use:** This is an unauthenticated development proof of concept.
+> Keep it on a trusted network and do not load protected or production data.
+> User roles, permissions, and document access controls are outside the current
+> project scope; this does not add protection to the application.
 
-**Latest repository commit:** `44aa744` (`local commit all`). **Recent feature commits through 2026-11-23:** SI.4 per-source processing lock `4aec903`; SL.1 separate chat and embedding models `b9c5990`; SL.5 query embedding cache `d80fb17`; SI.8 stale processor characterization `76264b5`; SO.4 initialization `d122881`; SO.3 resilience `aa00892`; SO.2 health `4e9ea1a`; SO.1 telemetry `7cd5c93`; SC.8 test `4bffb8e`; Scalability SC.6 `e7c128f`; Scalability SC.5 `1971453`; Scalability SC.3 `7df161e`; Scalability SC.2 `42aa319`; Scalability SC.1 `7c580bf`; Security H.4 `bc0c7bb`; Security H.3 `1fb5409`; Security H.2 `c410b4e`; Security H.1 `74ac0e0`; Stage 4 `2a21677`; local tag `v0.1.0` (not pushed).
+## What is already working
 
-## Status key
+- 🟢 The solution builds with .NET 10; the chat UI, local model connection,
+  vector store, document parsers, and basic ingestion are implemented.
+- 🟢 The Release build passes with warnings treated as errors. The latest
+  local unit-test run passed 183 tests; 14 opt-in integration tests were skipped.
+- 🟢 Eight isolated Qdrant integration tests and one isolated queue-lock
+  integration test passed.
+- 🟢 Vector point IDs include the source-mapping identity. Because nothing has
+  been released, old development vectors are deleted rather than migrated; this
+  work has not been committed.
 
-- `[x]` Complete and verified.
-- `[ ]` Pending/not started.
-- `[ ] **BLOCKED**` Cannot proceed until the listed decision, dependency or external input is available.
-- `[ ] **IN PROGRESS**` Work has started, but one or more acceptance criteria remain open.
-- “Ready” means prerequisites are currently sufficient to start; it does not mean work has begun.
+## Step-by-step plan
 
-## Completed foundation and POC roadmap
+### 1. 🟡 Get a clean, repeatable build and test run
 
-| Status | Work | Notes |
-|---|---|---|
-| [x] | Phase 0 - Shared contracts | Complete. |
-| [x] | Phase 1 - Vector store | Qdrant integration complete. |
-| [x] | Phase 2 - Orchestration core | Semantic Kernel and local model integration complete. |
-| [x] | Phase 3 - RAG plugin | Document retrieval path complete. This is the original product Phase 3, not Modernization Stage 3. |
-| [x] | Phase 4 - Minimal web UI | Vertical slice complete. This is the original product Phase 4, not Modernization Stage 4. |
-| [x] | Phase 5 - SQL plugin, POC scope | Bounded SQL plugin is verified with a fake repository. Real schema and data scoping are not complete; see M.5(c) and Stage SQ below. |
-| [x] | Phase 6 - Document parsing and manual ingestion | Current supported formats and limitations are documented in the plan. Broader coverage is tracked under DF/RF. |
-| [x] | Phase 7 - Scheduled ingestion worker | Complete. |
-| [x] | Phase 8 - Admin UI and runtime configuration | Complete. |
-| [ ] | Phase 9 - Pluggable LLM provider | Optional/future; remaining Anthropic provider, secure key handling, provider UI and independent embedding-provider work is described in the plan. |
+- [x] 🟢 Fix the orchestration nullable warning; the orchestration project
+      rebuilds with CI warnings treated as errors.
+- [x] 🟢 Fix the web project's `KnownNetworks` deprecation.
+- [x] 🟢 Run the locked restore, Release build and unit tests with CI settings.
+- [x] 🟢 Rerun the PostgreSQL tests; the sync-state suite passed all 38 tests.
+- [x] 🟢 Run the eight Qdrant integration tests and the queue-lock integration
+      test against isolated services.
+- [ ] 🔴 Run the five model integration tests with `qwen3:8b` and
+      `nomic-embed-text`. Model download failed because the registry certificate
+      is untrusted; the container runtime also has only 1.9 GB of memory.
+- [ ] 🔴 Run the separately opted-in model quality evaluation when its
+      configured models and sufficient resources are available.
 
-## Platform Modernization
+**Next action:** Restore trusted access to the model registry and provide
+sufficient inference memory, then rerun the model tests. Independent work in
+Step 2 can proceed while these are blocked.
 
-| Status | Work | Notes |
-|---|---|---|
-| [x] | Stage 0 - Preparation (P.1-P.5) | Complete. |
-| [x] | Stage 1 - .NET 10 upgrade (U.1-U.11) | Complete. |
-| [x] | Stage 2 - OpenAI-compatible `/v1` connector (C.1-C.10) | Complete; Gate 2 passed. |
-| [x] | Stage 3 - Qwen and bounded SQL function calling (M.1-M.11, except M.5(c)) | Gate 3 passed. The 18-question CPU evaluation passed with 100% SQL routing, valid citation references, no out-of-scope SQL calls, and 11.1 s median latency using production defaults. M.5(c) is blocked on the actual SQL schema. |
-| [x] | Stage 4 - Documentation and POC release (R.1-R.5) | Complete. README and plan updated; local tag `v0.1.0` is not pushed. |
-| [ ] **BLOCKED** | M.5(c) - Replace placeholder `Orders` SQL model with reviewed real-schema functions | Requires the actual SQL schema, access rules and data-scoping requirements. Do not connect the placeholder queries to production. |
-| [ ] **IN PROGRESS** | Required GPU execution (G.1-G.3) | Optional native Windows launchers configure Ollama Vulkan, verify GPU residency, and check residency before web/worker startup. Continuous enforcement, direct-start/readiness protection, CPU-only host detection, container access, vision OCR, and full acceptance remain pending. |
+### 2. 🟡 Finish safe source identity
 
-## Remaining development tracks
+- [x] 🟢 Verify matching row keys in different source mappings do not
+      overwrite or delete each other's new vectors, including updates and replay.
+- [x] 🟢 Delete existing development vectors instead of migrating them
+      (pre-release decision). This machine has no Qdrant instance or Docker
+      volumes, so there were no old vectors to remove. Any other development
+      environment must delete its `localrag` collection and reset sync state
+      before indexing again.
+- [ ] ⚪ Build the first index from scratch after the embedding model is chosen
+      (Step 5) and the model services work (Step 1).
 
-These are the remaining planned workstreams in the order and dependency context described in the [development plan](./01-development-plan.md). A grouped row points to the authoritative step IDs; individual subtasks and gates are maintained there.
+### 3. 🟢 Finish reliable ingestion
 
-| Status | Workstream and steps | Current state / dependency |
-|---|---|---|
-| [ ] | Security - platform hardening (H.1-H.4) | H.1-H.3 config complete. H.4 Caddy/TLS validated with a disposable test certificate; approved-certificate deployment remains pending. Existing Qdrant container still has its prior all-interface port bindings until safely recreated. |
-| [ ] **BLOCKED** | Security - authentication, roles and audit (AU.1-AU.9) | PostgreSQL schema foundation (AU.7/SS.1-SS.3) is delivered; implementation still depends on the identity-provider/groups decision. |
-| [ ] **BLOCKED** | Security - document ACLs and retrieval trimming (AC.1-AC.9) | Depends on authentication and the legacy permission model. Default-deny behavior is required before protected content is indexed. |
-| [ ] **BLOCKED** | Security - user-scoped SQL (SQ.1-SQ.4) | Depends on the real SQL schema, user-scoping attributes and authentication. |
-| [x] | Scalability - baseline (ST.1) | Complete. |
-| [ ] **BLOCKED** | Scalability - serving capacity and document/OCR measurements (ST.2-ST.3) | Requires GPU serving hardware and a representative sample of about 1,000 documents. |
-| [ ] **IN PROGRESS** | Scalability - scale-blocking defects (SC) | SC.1-SC.8 have implementations and worker tests, but SC.3 does not isolate identical row keys across sources and needs identity migration/reindexing. Poison-document isolation, retries/dead-lettering, ordered paging, bounded batches, URL revalidation and watermark recovery are implemented. SQL Server integration validation still needs a fixture; SC.9 needs a replica/read-only login. |
-| [ ] **IN PROGRESS** | Scalability - observability, health and resilience (SO) | SO.1 instrumentation/export baseline, SO.2 health probes, SO.3 bounded HTTP resilience plus worker-only SQL transient retries, SO.4 one-shot Qdrant initialization, and SO.5 package baselines are implemented. Build, worker tests and Compose validation passed; SQL Server integration validation remains pending a fixture. True TTFT waits for SW.2 streaming; OTLP collector correlation and Semantic Kernel token-usage output remain unverified. |
-| [ ] **IN PROGRESS** | Scalability - PostgreSQL shared state (SS) | SS.1-SS.3 and SS.5-SS.6 implemented and integration-tested. SS.4 caches current system/source settings (30 s); role-mapping cache follows AU identity mapping. SS.7 still needs monthly partitioning and audit-table retention after AU.8. |
-| [ ] **IN PROGRESS** | Scalability - web scale-out (SW) | SW.1-SW.5 implemented: durable conversations, streaming, Stop/circuit cancellation, bounded admission and sticky-session proxy config. SW.6 multi-replica end-to-end validation remains pending. |
-| [ ] **IN PROGRESS** | Scalability - PostgreSQL ingestion work queue (SI) | SI.1 queue API is complete. `All` uses the legacy inline pipeline; Detector and Processor roles are partial. URL row changes/deletes and typed extraction failures remain unresolved. The admin page shows queue metrics, a read-only queue dead-letter list and counts of tracked document statuses, but comprehensive source-status coverage, queue-backed commands, dead-letter retry/purge and SI.7-SI.8 remain pending. |
-| [ ] **IN PROGRESS** | Scalability - retrieval quality and scale (SR) | SR.1 creates the current keyword payload indexes; a typed integer change-tracking version index and migration remain pending. SR.2 validates dimensions and exposes collection tuning options; deployment-specific tuning and existing-collection migration remain. SR.5 dense search uses `QueryAsync`; hybrid search remains pending SR.3 re-indexing and evaluation. SR.4 depends on Kubernetes deployment (SD), SR.6 is optional, and SR.7 needs real-document evaluation data. |
-| [ ] **IN PROGRESS** | Scalability - inference tier (SL) | SL.1 independent OpenAI-compatible chat/embedding configuration and SL.5 query embedding cache are implemented. SL.2 gateway, SL.4 audit-backed token metering, SL.3/SL.7 hardware-specific serving, and provider contract/fallback tests remain. Phase 9 overlaps this work. |
-| [ ] **BLOCKED** | Scalability - Docker scale-out (SX) | Depends on SW, SI, SO and SL.2; GPU-host steps remain blocked on hardware. |
-| [ ] **BLOCKED** | Scalability - load test and capacity sign-off (SV) | Depends on SX and GPU serving. |
-| [ ] **BLOCKED** | Scalability - Kubernetes deployment/autoscaling (SD) | Phase 2; follows SV phase 1 and requires an on-premises Kubernetes cluster. |
-| [ ] | Document format coverage (DF.0-DF.19) | Planned, not implemented. DF.0 spike is ready. Some persistence/payload work depends on SC/SS; OCR capacity measurements need ST.3; handwriting OCR needs real samples and GPU capacity for production volume. |
-| [ ] | Multilingual retrieval and UI (ML.0-ML.8) | Planned, not implemented. ML.0 evaluation is ready; select the multilingual embedding model before indexing real content. |
-| [ ] | Source records and web files (RF.0-RF.11) | Planned, not implemented. RF.0 discovery is ready with DBA/web-owner access and a sample URL. Mapping/indexing depends on DF and SC; RF.9 depends on AC. Production rollout needs the real base URL and authentication mechanism. |
+- [x] 🟢 Track each URL row's previous URL so changes and deletes remove stale
+      vectors correctly (`UrlRowSyncState`, migration `AddUrlRowSyncStates`;
+      unit-tested, uncommitted).
+- [x] 🟢 Test queue processing after worker interruption and lock loss
+      (shutdown, timeouts, unexpected errors, lost claims; unit-tested).
+      Detecting a lost advisory lock *during* processing is part of crash
+      recovery (SI.8).
+- [x] 🟢 Complete queue-backed `All` mode (`QueuedAllIngestionRunner`: admin
+      commands → detector → queue processor each cycle; legacy inline
+      `IngestionRunner` removed; unit-tested).
+- [x] 🟢 Finish retry/dead-letter operations: Admin page **Requeue** (closed
+      as superseded when newer work exists) and **Discard** (keeps the last
+      error); PostgreSQL-tested.
 
-## External inputs and production gates
+### 4. 🔴 Connect real sources
 
-- [ ] **BLOCKED** - Actual SQL schema, permitted queries and per-user SQL scope; required for M.5(c), Stage SQ and production SQL use.
-- [ ] **BLOCKED** - Legacy document permission model and directory group mapping; required for AC and RF.9.
-- [ ] **BLOCKED** - Identity-provider and production group decision; required for AU.
-- [ ] **BLOCKED** - Representative real document/sample set and evaluation questions; required for sizing, OCR, multilingual and retrieval quality acceptance.
-- [ ] **BLOCKED** - GPU serving hardware and on-premises Kubernetes cluster; required for the dependent capacity and deployment gates.
-- [ ] **BLOCKED** - Legacy web application's file base URL, access method and service account; required for RF production rollout.
+- [ ] 🔴 Obtain the SQL schema, sample records, file base URL, and the legacy
+      file service's connection method.
+- [ ] ⚪ Replace placeholder SQL functions with reviewed, bounded queries.
+- [ ] ⚪ Implement source mappings for SQL text and file paths; test changes,
+      removals, downloads, and citations using representative data.
+- [ ] ⚪ Wire the saved SQL connection settings to the components that need them.
 
-**Production readiness:** not achieved. The POC has no authentication/authorization, does not enforce per-user document access, and uses placeholder SQL functions. Keep it on a trusted development network and do not load protected or production data until the applicable security, schema, ingestion and operational gates pass. The local `localrag-qdrant` container observed during this checkpoint still publishes 6333/6334 on all host interfaces and predates the required API-key configuration. Existing containers are not changed by editing Compose files; secure runtime status requires a controlled recreation after confirming data and downtime.
+### 5. ⚪ Improve document and language support
 
-## Checkpoint log
+- [ ] ⚪ Add content-based format detection and clear extraction failures.
+- [ ] ⚪ Improve document structure and page/sheet citations; test scanned
+      documents and handwriting with representative samples.
+- [ ] ⚪ Evaluate English, Urdu, and Arabic retrieval, then choose the
+      embedding model before the initial full index.
+- [ ] ⚪ Add multilingual OCR and right-to-left UI support.
 
-| Date | Stopped after | Completed in checkpoint | Next |
-|---|---|---|---|
-| 2026-11-20 | Security H.4 configuration | Added optional digest-pinned Caddy TLS deployment and ASP.NET forwarded-header trust limited to the configured proxy IP. Compose and Caddy configuration validated with a disposable test certificate; actual deployment needs an approved certificate. | Start SC.1 bounded SQL change reads; separately plan safe recreation of the existing Qdrant container with the required key and internal-only ports. |
-| 2026-11-20 | Scalability SC.1 | Paged CHANGETABLE reads by version/key cursor and captured high-water mark; included operation, bounded BLOB batches, configurable command timeout, and tested cancellation and 501-row paging. Full suite: 62 passed, 1 manual evaluation skipped. No SQL Server integration fixture is available yet. | Implement SC.2 change-tracking validity checks and initial snapshot recovery. |
-| 2026-11-20 | Scalability SC.2 | Added explicit missing-watermark state, minimum-valid version checks, paged initial/stale snapshots, warning logs and captured-version persistence. Full suite: 65 passed, 1 manual evaluation skipped. SQL Server integration fixture remains pending. | Implement SC.3 source-version replacement and delete behavior. |
-| 2026-11-20 | Scalability SC.3 | Added Qdrant source-version payloads and indexes, replacement cleanup, URL content-hash versions, SQL change-version stamping, and `D` tombstone deletion. Qdrant integration tests verified retention of the current version and cleanup of older/legacy points. Full suite: 69 passed, 1 manual evaluation skipped. SQL Server integration fixture remains pending. | Implement ready SC.5 bounded embedding batches; SC.4 remains blocked on PostgreSQL/EF migrations. |
-| 2026-11-20 | Scalability SC.5 | Added configurable `Ingestion:EmbeddingBatchSize` (default 32, maximum 256) and chunk-level batched embedding/upsert, wired through worker DI and Compose. Worker tests verify batch boundaries, stable chunk positions and deletion only after all batches. Full suite: 71 passed, 1 manual evaluation skipped; Compose config validated. | Implement SC.6 conditional URL revalidation, due-item caps and response-size limits; SC.4 remains blocked on PostgreSQL/EF migrations. |
-| 2026-11-20 | Scalability SC.6 / SC.8 tests | Added ETag/Last-Modified conditional requests, `304` handling, persisted check timestamps with an additive SQLite upgrade, due/cycle limits, and bounded streaming downloads (20 MiB default, 100 MiB maximum). Full suite after SC.6: 77 passed, 1 manual evaluation skipped. Worker tests now also verify 2,101 changes are paged in batches no larger than 500. Poison-document isolation remains pending SC.4. | Start ready SO.1 OpenTelemetry; SC.4 and its dependent poison-document test remain blocked on SS.1/AU.7 migrations. |
-| 2026-11-20 | SO.1 OpenTelemetry baseline | Added ASP.NET Core, HTTP, SQL, Semantic Kernel and gRPC activity/meter subscriptions in both hosts, conditional OTLP export, redacted HTTP URL tags, custom chat/retrieval/tool/ingestion metrics and tests. Full build passed; orchestration 22 passed/1 manual evaluation skipped; worker 22 passed. Locked restore and Compose validation passed. True TTFT, actual collector correlation and Semantic Kernel token-usage output remain open; the running chat API is non-streaming. | Implement SO.2 health checks and worker heartbeat; revisit SO.1 TTFT with SW.2 streaming and validate telemetry with a collector. |
-| 2026-11-20 | SO.2 health checks | Added web live/readiness probes for sync-state, Qdrant, LLM, and configured SQL, plus an internal worker liveness endpoint on port 8081. Responses expose only aggregate status; worker image/Compose wiring updated. Full build passed; orchestration 27 passed/1 manual evaluation skipped; worker 22 passed; Rag plugin 4 passed. Locked restore and Compose config passed. | Continue SO.3 resilience policies; return to SO.1 TTFT with SW.2 streaming and validate OTLP/token usage with a collector. |
-| 2026-11-20 | SO.3 resilience | Added standard resilience pipelines for web chat/embedding and worker source-file/embedding HTTP clients, with unsafe-method retry suppression and timeout-aligned circuit breakers. Worker SQL retries only SqlClient-classified transient errors (three total attempts); web SQL remains retry-free. Full build and locked restore passed; orchestration 27 passed/1 manual evaluation skipped; worker 23 passed including resilience-registration coverage. Compose validation passed with a nonsecret Qdrant API-key placeholder. SQL Server retry integration remains unverified without a fixture. | Continue SO.4 startup schema work; revisit SO.1 TTFT with SW.2 streaming and validate OTLP/token usage with a collector. |
-| 2026-11-20 | SO.4 startup initialization | Removed Qdrant collection creation from web startup. Added worker `--init` mode and a Compose `rag-init` one-shot prerequisite that creates/verifies the collection and payload indexes before web/ingestion start. EF migrations are reserved for the shared-state PostgreSQL stage. Full solution build passed; worker tests 24/24 passed; Compose validation passed. Live deployment was not run to avoid changing existing containers/data. | Start unblocked SS.1/SS.2 shared-state implementation; keep database integration tests marked pending until PostgreSQL tooling/runtime is available. |
-| 2026-11-20 | SC.4, SW.1-SW.5 and SI.1 | SC.4 status persistence, bounded retries/dead-lettering, failure UI and poison-document isolation verified (26 worker tests; 17 SyncState tests at that point). SW.1 adds PostgreSQL conversations, route loading, citations, 90-day cleanup; SW.2-SW.3 add streamed responses, throttled rendering and Stop/circuit cancellation; SW.4 adds 10 turns/minute per user, 2 concurrent turns and 8 queued per replica; SW.5 adds Caddy DNS discovery/sticky sessions, bounded circuit retention and scale Compose override. SI.1 adds the PostgreSQL queue with pending coalescing, fenced leases, SKIP LOCKED claims, retries and dead-lettering. Latest verification: Web build passed; SyncState 23/23, Orchestration 30 passed/1 manual evaluation skipped, Worker 26/26; scaled/TLS Compose config and Caddy adaptation validated. A failed one-off Caddy validation revealed Qdrant already occupies 172.30.0.2; default Caddy IP was changed to .3. Existing Qdrant container/volume was not recreated. | Connect the queue to detector/processor roles (SI.2-SI.4); multi-replica SW.6 remains unverified. |
-| 2026-11-20 | SI.2-SI.3 blob detector | Added typed worker-role dispatch, PostgreSQL advisory-lock leadership, paged blob snapshot/change detection, replay-safe queue batching, final batch + watermark transaction, and a configurable snapshot rate cap. URL mappings fail explicitly in Detector mode; Processor role and All-mode queue execution remain pending SI.4. Solution build passed; SyncState tests passed 25/25, including lock exclusivity/release and queue-watermark persistence; worker tests passed 31/31; Compose configuration validated for Detector role. | Implement SI.3 URL detection and SI.4 queue processors; make `All` run both queue roles. |
-| 2026-11-21 | SI.3-SI.4 URL queue path | Detector now enqueues due URL rows within the per-mapping check cap, hashing the URL into a bounded source version. Processor routes URL upserts to conditional GET/ETag/Last-Modified handling, hashes downloaded content, skips stale URL versions and enforces response caps. URL deletes/missing rows are explicitly dead-lettered because the old URL source key cannot yet be resolved from its row key. Added keyed SQL lookup and direct detector/URL processor tests. URL row scans remain unpaged and SQL mapping updates/deletes are not yet tracked, so changing a row's URL can leave old URL-indexed points; `All` remains legacy inline. Validation: full solution build passed (two existing warnings), worker tests 41/41, SyncState/PostgreSQL tests 25/25, Compose base/scale validation and `git diff --check` passed. | Page URL reads and reconcile mapping updates/deletes; then compose `All` safely and continue SI.5-SI.8. |
-| 2026-11-21 | SI.3 bounded URL scan | Added parameterized, keyset-paged SQL URL reads bounded by the existing `Ingestion:ChangePageSize`; the detector traverses only as many pages as needed to find its due-check cap. The repository contract requires page implementations rather than silently falling back to materializing every URL. Added pagination/cursor and page-limit tests. Validation: full solution build passed, Worker 42/42, SyncState/PostgreSQL 25/25, base/scale Compose validation and `git diff --check` passed. | Persist mapping-row-to-URL identity and detect URL row changes/deletes; then compose `All` safely. |
-| 2026-11-21 | GPU execution requirement clarified | Reclassified G.1-G.3 from optional optimization to mandatory runtime behavior: supported inference workloads must use an available GPU; CPU-only is permitted only when no GPU exists, and a detected-but-unusable GPU must not silently fall back. Updated the plan, solution design and project guidelines. Documentation-only change; no runtime behavior implemented yet. | Implement and verify G.1-G.3; continue SI work from the preceding checkpoint. |
-| 2026-11-21 | G.1/G.3 native GPU investigation | Isolated Ollama 0.40.16 with Vulkan and integrated-GPU discovery enabled ran chat and embeddings on Intel Arc 140T; both reported GPU-resident memory. Added an on-demand verifier, 11 passing Pester tests and real GPU/CPU positive and negative checks. Current services were not changed. WSL exposed `/dev/dxg`, not `/dev/dri`; container passthrough remains unverified. | Implement automatic device discovery and fail-closed runtime/readiness enforcement, validate deployment-specific GPU passthrough and vision OCR, then complete G.1-G.3 acceptance. |
-| 2026-11-21 | G.1/G.3 Windows detection checkpoint | Added manual verifier `Auto` mode: checks native loopback listener ownership, detects supported Windows PCI display GPUs and rejects ambiguous hardware or CPU fallback. On the Intel Arc host, an isolated CPU-only Ollama was rejected and isolated Vulkan chat/embeddings passed. Does not determine CPU-only hosts or enforce runtime readiness. | Integrate trustworthy model-host detection and fail-closed startup/readiness, support other deployments and vision OCR, then complete G.1-G.3 acceptance. |
-| 2026-11-21 | G.3 native startup gate | Added optional Windows launcher that checks the native Ollama server and both model residencies before starting web or worker, and supplies those same endpoint/model settings as command-line configuration. Seven launcher unit tests passed; isolated real-server tests rejected CPU-only inference and accepted Vulkan GPU inference, using a fake application executable. This does not guard direct starts or later CPU fallback. | Implement continuous fail-closed runtime/readiness enforcement, support direct starts and model-host/container detection, then verify vision OCR and G.1-G.3 acceptance. |
-| 2026-11-21 | G.1 native GPU server launcher | Added an isolated Windows Ollama 0.40.16 launcher enabling Vulkan and integrated-GPU detection, using an existing model directory and verifying chat/embedding GPU residency before declaring success. A real Intel Arc run reported GPU-resident models; occupied-port, missing-model and forced CPU-fallback checks verified failure and process cleanup. Build, 30 regression tests and 2 opt-in real-server integration tests passed. | Implement continuous fail-closed runtime/readiness enforcement, direct-start and container support, and vision OCR validation. |
-| 2026-11-21 | SR.1 payload indexes | Initialization now also creates keyword indexes for `source_type` and `acl`. Existing string `source_version` supports content hashes and remains keyword-indexed; the planned typed integer index needs a separate field and migration. Isolated Qdrant tests verified both new and existing collections, repeated initialization, schema types and point preservation; all six vector-store tests passed. This does not implement ACL enforcement. | Complete integer-version design/migration, AC enforcement, and remaining GPU/SI work. |
-| 2026-11-21 | SR.5 dense query API | Migrated dense retrieval to Qdrant `QueryAsync` and removed the obsolete search suppression. Isolated Qdrant 1.20.2 tests verified ranking, top-K, combined filters, payload round-tripping and existing deletion behavior; seven vector-store tests passed. | Implement sparse vectors, fusion and re-indexing after SR.3, and validate retrieval quality with the required evaluation set. |
-| 2026-11-21 | SR.2 embedding dimension guard | `rag-init` embeds a fixed short probe using the configured ingestion model and fails before migrations/index creation on empty or mismatched vectors. Compose supplies its Ollama endpoint/model and waits for Ollama to start. A live `nomic-embed-text` call returned 768 dimensions; all 44 worker tests and the solution build passed. | Add collection tuning options; ensure deployment provisions the embedding model before init. Continue required GPU and SI work. |
-| 2026-11-23 | SI.6 queue metrics | Added pending, claimed and dead-lettered counts and oldest-pending age to the admin page. Review found earlier queue composition, URL reconciliation and selected re-ingestion changes were unsafe or incomplete; these were withdrawn rather than marked complete. | Implement crash-safe URL row identity and reconciliation before composing queue-based `All` mode; complete SI.5-SI.8. |
-| 2026-11-23 | SI.6 dead-letter listing | Added a bounded, deterministic read-only queue dead-letter query and refreshable admin list. PostgreSQL integration tests exercise filtering, ordering, limits and invalid arguments; no retry or purge is provided. | Add safe retry/purge semantics. The admin page remains unauthenticated. |
-| 2026-11-23 | SI.6 tracked document counts | Added refreshable indexed, failed and dead-lettered counts of stored document-status records. PostgreSQL tests cover status transitions and deletion. These are not total source-document counts and do not include URL ingestion. | Extend coverage when source/status tracking is redesigned; continue queue retry/purge and other SI work. |
-| 2026-11-23 | SI.6 queue ordering index | Added an EF migration for the queue status/update/ID index. PostgreSQL tests verified upgrade from the previous migration, item preservation and an index-backed ordering plan with sequential scans disabled; no production performance claim is implied. | Plan a maintenance window on existing large queues: the migration creates the index non-concurrently and may block writes. |
-| 2026-11-23 | SI.8 detector transaction tests | PostgreSQL integration tests verify advisory-lock exclusion and voluntary handoff, plus rollback of queue inserts and coalescing when the watermark update fails, successful retry and monotonic watermarks. All 33 SyncState tests passed. | Test actual crash/failover and commit interruption; complete remaining SI.8 end-to-end scenarios. |
-| 2026-11-23 | SI.8 lock-session termination | An isolated PostgreSQL test terminated the advisory-lock session and exposed unfenced writes in the then-current implementation. | See the following fencing checkpoint. |
-| 2026-11-23 | SI.3 detector write fencing | Detector queue transactions now run on the advisory-lock session without reconnecting. PostgreSQL tests terminate the session, commit newer work through a successor and verify both stale write paths fail without altering it; disposed leases also reject writes. | Validate actual process/network failover and interruption around commit. Do not mix older unfenced detector versions during rollout. |
-| 2026-11-23 | SI.8 interrupted detector transaction | A PostgreSQL integration test blocks the watermark row after queue statements, terminates the detector session before commit, verifies queue changes and watermark rolled back, and replays successfully through a successor. | Validate ambiguous commit outcomes and actual process/network failover; the test does not simulate either. |
-| 2026-11-23 | SC.3 vector identity review | Code inspection found blob point replacement and deletion filter by raw row key, allowing collisions across tables or with URL source keys. This affects both worker roles and legacy ingestion; no production data was changed. | Design and test source-qualified identities with existing-data migration/reindex and shared-URL handling before claiming multi-source isolation. |
-| 2026-11-23 | SI.8 vector replay components | Worker unit tests verify stable chunk IDs when retrying after a partial batch failure. An isolated Qdrant test verifies repeated upserts, shorter replacement, and preservation of a distinct source; all 10 vector-store tests and five chunk-embedder tests passed. | Test queue-to-vector replay and stale processor races. Claim tokens fence queue transitions, not external Qdrant side effects; no end-to-end idempotence claim is made. |
-| 2026-11-23 | SI.8 queue-to-vector replay | An isolated PostgreSQL/Qdrant integration test processes a Word blob, simulates abandonment before queue completion by expiring the claim, then reclaims and completes it without duplicate points. SQL source and embeddings are fakes; no process is killed. | Test stale-processor races, real process/network failure and broader end-to-end cases; vector side effects are not fenced. |
-| 2026-11-23 | SI.8 stale-processor characterization | An isolated PostgreSQL/Qdrant test pauses an old blob worker, reclaims its expired claim, completes a newer version, and confirms that the resumed stale worker overwrites both vectors and document status despite rejected completion. SQL source and embeddings are fakes; queue claims and pipelines are orchestrated directly, not separate worker processes. This is a reproduced defect, not a fix. | Design safe fencing for in-flight operations, deletes and status, together with source identity and URL reconciliation; test real process/network failures separately. |
-| 2026-11-23 | SL.5 query embedding cache | Added a local-only, five-minute `HybridCache` for retrieval queries, with a 16 MiB serialized-entry limit and hashed endpoint/model/query keys. Tests cover reuse, capacity rejection, failure, cancellation, concurrent callers, mutation isolation and DI integration. Cache is shared within each process and does not provide user timing isolation. | Continue SI stale-processor protection and source identity design; enforce AU/AC and assess cross-user cache timing before protected production use. |
-| 2026-11-23 | SL.1 independent embedding client | Added separate chat/embedding endpoint, model, key and timeout options; worker now calls OpenAI-compatible `/v1/embeddings` via Microsoft.Extensions.AI without Semantic Kernel. Compose and appsettings migrated; legacy settings are fallbacks. Worker HTTP/config tests pass, and the web generator passed its local Ollama/native embedding parity integration test. Target deployment endpoint/model still require validation. | Decide/prototype the SL.2 gateway contract; do not make production pool/hardware or data-residency choices without their required inputs. |
-| 2026-11-21 | SR.2 Qdrant collection tuning | Added config for on-disk vectors, optional int8 quantization, HNSW settings, shards, replication and write consistency. Compose init exposes the settings. Isolated Qdrant 1.20.2 integration tests verified persisted settings on new collections; all nine vector-store tests passed. Existing collections are not mutated by init; defaults preserve the in-memory, single-node, unquantized POC. | Tune against a representative corpus and add alias-based reindex/migration before changing live collection settings. |
-| 2026-11-25 | Documentation review | Reconciled current setup, implementation status, parser packages, Admin UI capabilities, architecture flow, and plan links. No application code or feature status was changed. Build/test validation is blocked by the missing .NET 10 SDK noted above. | Install/use the required .NET 10 SDK in an approved environment, run the solution build and tests, then resume the top open source-identity/queue-safety work. |
+### 6. ⚪ Prepare for the target workload
 
-## How to maintain this tracker
+- [ ] ⚪ Complete GPU startup/readiness checks and verify the deployment's
+      GPU support.
+- [ ] ⚪ Complete retrieval, model gateway, observability, and resilience work.
+- [ ] 🔴 Obtain representative data and suitable hardware; test capacity,
+      multi-instance operation, backup, recovery, and deployment.
+- [ ] ⚪ Consider Kubernetes and additional model providers only after the
+      preceding deployment and load tests.
 
-1. At the start of work, use the **Current position** and **Next** entry in the latest checkpoint row.
-2. During a task, leave its box unchecked until implementation and its verification are complete. Mark blockers explicitly rather than treating them as done.
-3. When stopping, update the date, current position, recommended next work and checkpoint row; check off only verified work. Keep detailed acceptance criteria and dependencies in [01-development-plan.md](./01-development-plan.md) and link to it instead of duplicating long task descriptions.
-4. Commit the tracker update with the work it records so the next session starts from a durable checkpoint.
+## More detail
+
+- [Development plan](./01-development-plan.md) - technical tasks and historical decisions.
+- [Solution design](./solution-design.md) - architecture and known limitations.
+- [Getting started](./getting-started.md) - developer setup.
+
+The latest committed checkpoint is `6d118e5`; the current development and
+documentation changes are uncommitted. Older tracker history is available in
+Git. Update this checklist when a task is completed or its blocker changes.

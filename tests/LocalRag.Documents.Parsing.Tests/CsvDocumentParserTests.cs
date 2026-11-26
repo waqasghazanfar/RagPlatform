@@ -19,4 +19,16 @@ public class CsvDocumentParserTests
         Assert.Contains("| Alice | 30 |", text);
         Assert.Contains("| Bob | 25 |", text);
     }
+
+    [Fact]
+    public async Task ExtractTextAsync_PreservesQuotedFields()
+    {
+        var parser = new CsvDocumentParser();
+        var csv = "Name,Note\nAlice,\"likes tea, coffee\"\n";
+        var bytes = Encoding.UTF8.GetBytes(csv);
+
+        var text = await parser.ExtractTextAsync(bytes);
+
+        Assert.Contains("| Alice | likes tea, coffee |", text);
+    }
 }

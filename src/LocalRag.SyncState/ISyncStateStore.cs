@@ -14,6 +14,28 @@ public interface ISyncStateStore
 
     Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default);
 
+    Task<UrlRowSyncState?> GetUrlRowStateAsync(
+        string mappingScope,
+        string tableName,
+        string rowKey,
+        CancellationToken cancellationToken = default);
+
+    Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default);
+
+    Task DeleteUrlRowStateAsync(
+        string mappingScope,
+        string tableName,
+        string rowKey,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>True when another row in the same mapping scope still points at <paramref name="url"/>.</summary>
+    Task<bool> IsUrlUsedByOtherRowAsync(
+        string mappingScope,
+        string url,
+        string excludingTableName,
+        string excludingRowKey,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Clears all ingestion sync state (table versions and URL hashes).</summary>
     Task ClearAllAsync(CancellationToken cancellationToken = default);
 }

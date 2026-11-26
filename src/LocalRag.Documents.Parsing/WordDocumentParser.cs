@@ -11,7 +11,7 @@ public sealed class WordDocumentParser : IDocumentParser
         using var stream = new MemoryStream(content);
         using var document = WordprocessingDocument.Open(stream, false);
 
-        var body = document.MainDocumentPart?.Document.Body;
+        var body = document.MainDocumentPart?.Document?.Body;
         if (body is null)
         {
             return Task.FromResult(string.Empty);

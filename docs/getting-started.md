@@ -53,7 +53,7 @@ Browse to the URL printed by ASP.NET Core. To run the worker in a separate termi
 dotnet run --project .\src\LocalRag.Ingestion.Worker
 ```
 
-The worker defaults to the `All` role, which uses the legacy inline ingestion path. Queue-based `Detector` and `Processor` roles are not equivalent to a fully reconciled end-to-end ingestion deployment; see the current limitations in the root README and [progress-tracker.md](./progress-tracker.md).
+The worker defaults to the `All` role, which runs admin commands, the detector and the queue processor in one process. `Detector` and `Processor` roles can be run separately to scale out, but admin commands only run in `All` mode; see the current limitations in the root README and [progress-tracker.md](./progress-tracker.md).
 
 ## 6. Build and test
 
@@ -62,7 +62,7 @@ dotnet build .\RagPlatform.sln
 dotnet test .\RagPlatform.sln
 ```
 
-Integration tests may skip when external dependencies are unavailable. Set `LOCALRAG_REQUIRE_INTEGRATION=1` for tests that support it to make missing dependencies fail instead of skip. At the documentation review on 2026-11-25, these commands could not be run in the available environment because only .NET SDK 9.0.320 was installed while `global.json` requires .NET 10. Do not change the pinned SDK to work around that environment limitation.
+Integration tests may skip when external dependencies are unavailable. Set `LOCALRAG_REQUIRE_INTEGRATION=1` for tests that support it to make missing dependencies fail instead of skip. The project was validated with .NET SDK 10.0.100 without changing `global.json`; current focused test results and environment-dependent gaps are recorded in [progress-tracker.md](./progress-tracker.md). PostgreSQL-backed tests require Docker, and Qdrant/model integration tests require their respective services.
 
 ## 7. Admin UI and safety limits
 

@@ -10,12 +10,12 @@ public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddDocumentParsing(this IServiceCollection services)
     {
-        // The Tesseract.Data.English package copies eng.traineddata into a
-        // "tessdata" folder alongside the built output, so the engine can
-        // locate it relative to the running process's base directory.
+        // The executable host must reference Tesseract.Data.English so its
+        // build output contains eng.traineddata in the "tessdata" folder.
         var tessDataPath = Path.Combine(AppContext.BaseDirectory, "tessdata");
 
-        services.AddSingleton(new TesseractOcrEngine(tessDataPath));
+        services.AddSingleton<TesseractOcrEngine>(_ => new TesseractOcrEngine(tessDataPath));
+        services.AddSingleton<IOcrEngine>(serviceProvider => serviceProvider.GetRequiredService<TesseractOcrEngine>());
         services.AddSingleton<PdfDocumentParser>();
         services.AddSingleton<WordDocumentParser>();
         services.AddSingleton<HtmlDocumentParser>();

@@ -12,8 +12,9 @@ using Microsoft.Extensions.Options;
 namespace LocalRag.Ingestion.Worker;
 
 /// <summary>
-/// Revalidates due URL sources with conditional HTTP requests, enforces per-cycle
-/// and response-size limits, and indexes changed content with a SHA-256 version.
+/// Revalidates due URL rows with conditional HTTP requests, enforces per-cycle and
+/// response-size limits, indexes changed content with a SHA-256 version, and reconciles
+/// row deletes and URL changes using per-row sync state.
 /// </summary>
 public sealed class UrlIngestionPipeline
 {
@@ -76,10 +77,8 @@ public sealed class UrlIngestionPipeline
 
         if (workItem.Operation == IngestionWorkOperation.Delete)
         {
-            return new IngestionProcessingResult(
-                false,
-                true,
-                "URL mapping deletes cannot yet be reconciled to their previously indexed URL source key.");
+            await RemoveRowAsync(mapping, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
+            return IngestionProcessingResult.Success;
         }
 
         if (workItem.Operation != IngestionWorkOperation.Upsert)
@@ -95,10 +94,8 @@ public sealed class UrlIngestionPipeline
             cancellationToken).ConfigureAwait(false);
         if (row is null)
         {
-            return new IngestionProcessingResult(
-                false,
-                true,
-                "The URL mapping row no longer exists; its previously indexed URL source key cannot yet be reconciled.");
+            await RemoveRowAsync(mapping, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
+            return IngestionProcessingResult.Success;
         }
 
         var currentUrlVersion = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.Url)));
@@ -107,8 +104,9 @@ public sealed class UrlIngestionPipeline
             return IngestionProcessingResult.Success;
         }
 
-        var existing = await _syncState.GetUrlStateAsync(row.Url, cancellationToken).ConfigureAwait(false);
-        if (!IsDue(existing, DateTimeOffset.UtcNow))
+        var scope = IngestionSourceIdentity.GetScope(mapping);
+        var existing = await _syncState.GetUrlRowStateAsync(scope, mapping.TableName, row.Key, cancellationToken).ConfigureAwait(false);
+        if (!IsDue(existing, row.Url, DateTimeOffset.UtcNow))
         {
             return IngestionProcessingResult.Success;
         }
@@ -116,7 +114,7 @@ public sealed class UrlIngestionPipeline
         using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.url");
         try
         {
-            await ProcessAsync(mapping, row, existing, cancellationToken).ConfigureAwait(false);
+            await ProcessRowAsync(mapping, scope, row, existing, cancellationToken).ConfigureAwait(false);
             LocalRagTelemetry.RecordDocumentProcessed();
             return IngestionProcessingResult.Success;
         }
@@ -135,6 +133,7 @@ public sealed class UrlIngestionPipeline
     public async Task RunAsync(IngestionSourceMapping mapping, CancellationToken cancellationToken = default)
     {
         var urlRows = await _sql.GetUrlRowsAsync(mapping.TableName, mapping.KeyColumn, mapping.SourceColumn, cancellationToken).ConfigureAwait(false);
+        var scope = IngestionSourceIdentity.GetScope(mapping);
         var checkedCount = 0;
 
         foreach (var urlRow in urlRows)
@@ -144,8 +143,8 @@ public sealed class UrlIngestionPipeline
                 break;
             }
 
-            var existing = await _syncState.GetUrlStateAsync(urlRow.Url, cancellationToken).ConfigureAwait(false);
-            if (!IsDue(existing, DateTimeOffset.UtcNow))
+            var existing = await _syncState.GetUrlRowStateAsync(scope, mapping.TableName, urlRow.Key, cancellationToken).ConfigureAwait(false);
+            if (!IsDue(existing, urlRow.Url, DateTimeOffset.UtcNow))
             {
                 continue;
             }
@@ -154,7 +153,7 @@ public sealed class UrlIngestionPipeline
             using var activity = LocalRagTelemetry.ActivitySource.StartActivity("ingestion.url");
             try
             {
-                await ProcessAsync(mapping, urlRow, existing, cancellationToken).ConfigureAwait(false);
+                await ProcessRowAsync(mapping, scope, urlRow, existing, cancellationToken).ConfigureAwait(false);
                 LocalRagTelemetry.RecordDocumentProcessed();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -170,8 +169,18 @@ public sealed class UrlIngestionPipeline
         }
     }
 
-    private bool IsDue(UrlSyncState? state, DateTimeOffset now) =>
-        state?.LastCheckedUtc is null || now - state.LastCheckedUtc.Value >= _recheckInterval;
+    /// <summary>
+    /// A row is due when it has never been checked, when its URL changed since the last
+    /// indexed URL, or when the recheck interval has elapsed.
+    /// </summary>
+    internal static bool IsDue(UrlRowSyncState? state, string currentUrl, DateTimeOffset now, TimeSpan recheckInterval) =>
+        state is null ||
+        !string.Equals(state.Url, currentUrl, StringComparison.Ordinal) ||
+        state.LastCheckedUtc is null ||
+        now - state.LastCheckedUtc.Value >= recheckInterval;
+
+    private bool IsDue(UrlRowSyncState? state, string currentUrl, DateTimeOffset now) =>
+        IsDue(state, currentUrl, now, _recheckInterval);
 
     private static bool IsPermanentUrlFailure(Exception exception) =>
         exception is InvalidDataException or UriFormatException or FormatException ||
@@ -180,10 +189,67 @@ public sealed class UrlIngestionPipeline
         statusCode < HttpStatusCode.InternalServerError &&
         statusCode is not HttpStatusCode.RequestTimeout and not HttpStatusCode.TooManyRequests;
 
+    /// <summary>
+    /// Removes a deleted or missing row: its previously indexed URL vectors are deleted unless
+    /// another row in the same mapping still indexes that URL, then the row state is removed.
+    /// </summary>
+    private async Task RemoveRowAsync(IngestionSourceMapping mapping, string rowKey, CancellationToken cancellationToken)
+    {
+        var scope = IngestionSourceIdentity.GetScope(mapping);
+        var state = await _syncState.GetUrlRowStateAsync(scope, mapping.TableName, rowKey, cancellationToken).ConfigureAwait(false);
+        if (state is null)
+        {
+            return;
+        }
+
+        await DeleteUrlVectorsIfUnusedAsync(mapping, scope, state.Url, rowKey, cancellationToken).ConfigureAwait(false);
+        await _syncState.DeleteUrlRowStateAsync(scope, mapping.TableName, rowKey, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task DeleteUrlVectorsIfUnusedAsync(
+        IngestionSourceMapping mapping,
+        string scope,
+        string url,
+        string rowKey,
+        CancellationToken cancellationToken)
+    {
+        var usedElsewhere = await _syncState.IsUrlUsedByOtherRowAsync(
+            scope,
+            url,
+            mapping.TableName,
+            rowKey,
+            cancellationToken).ConfigureAwait(false);
+        if (!usedElsewhere)
+        {
+            await _chunkEmbedder.DeleteBySourceAsync(url, cancellationToken, scope).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ProcessRowAsync(
+        IngestionSourceMapping mapping,
+        string scope,
+        UrlRow urlRow,
+        UrlRowSyncState? existing,
+        CancellationToken cancellationToken)
+    {
+        var previousUrl = existing?.Url;
+        var urlChanged = existing is not null && !string.Equals(previousUrl, urlRow.Url, StringComparison.Ordinal);
+
+        // Validators and content hash belong to the previously indexed URL, so a changed URL
+        // is fetched unconditionally and indexed as a new source.
+        await ProcessAsync(mapping, scope, urlRow, urlChanged ? null : existing, cancellationToken).ConfigureAwait(false);
+
+        if (urlChanged)
+        {
+            await DeleteUrlVectorsIfUnusedAsync(mapping, scope, previousUrl!, urlRow.Key, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private async Task ProcessAsync(
         IngestionSourceMapping mapping,
+        string scope,
         UrlRow urlRow,
-        UrlSyncState? existing,
+        UrlRowSyncState? existing,
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, urlRow.Url);
@@ -210,15 +276,18 @@ public sealed class UrlIngestionPipeline
         var responseLastModified = response.Content.Headers.LastModified;
         var etag = response.Headers.ETag?.ToString() ?? existing?.ETag;
 
-        if (response.StatusCode == System.Net.HttpStatusCode.NotModified)
+        if (response.StatusCode == HttpStatusCode.NotModified)
         {
             if (existing?.ContentHash is null)
             {
                 throw new InvalidOperationException($"URL '{urlRow.Url}' returned 304 without a previously indexed representation.");
             }
 
-            await _syncState.SetUrlStateAsync(new UrlSyncState
+            await _syncState.SetUrlRowStateAsync(new UrlRowSyncState
             {
+                MappingScope = scope,
+                TableName = mapping.TableName,
+                RowKey = urlRow.Key,
                 Url = urlRow.Url,
                 ContentHash = existing.ContentHash,
                 ETag = etag,
@@ -236,7 +305,7 @@ public sealed class UrlIngestionPipeline
 
         if (contentChanged)
         {
-            var parser = _parsers.GetParser(IngestionContentKind.Url);
+            var parser = _parsers.GetParser(IngestionContentKind.Url, bytes);
             var text = await parser.ExtractTextAsync(bytes, cancellationToken).ConfigureAwait(false);
 
             await _chunkEmbedder.IngestAsync(
@@ -246,11 +315,15 @@ public sealed class UrlIngestionPipeline
                 IngestionLabeling.BuildLabel(mapping, urlRow.Key),
                 hash,
                 text,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                scope).ConfigureAwait(false);
         }
 
-        await _syncState.SetUrlStateAsync(new UrlSyncState
+        await _syncState.SetUrlRowStateAsync(new UrlRowSyncState
         {
+            MappingScope = scope,
+            TableName = mapping.TableName,
+            RowKey = urlRow.Key,
             Url = urlRow.Url,
             ContentHash = hash,
             ETag = etag,

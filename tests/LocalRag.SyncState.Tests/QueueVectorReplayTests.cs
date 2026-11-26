@@ -19,6 +19,79 @@ namespace LocalRag.SyncState.Tests;
 public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFixture<PostgreSqlFixture>
 {
     [Fact]
+    [Trait("Category", "Integration")]
+    public async Task MatchingRowKeysInDifferentMappings_PreserveVectorsOnUpsertReplayAndDelete()
+    {
+        await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
+            .WithPortBinding(6334, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(6334))
+            .Build();
+        await qdrant.StartAsync();
+        var vectors = new QdrantVectorStore(Options.Create(new VectorStoreOptions
+        {
+            Host = qdrant.Hostname,
+            Port = qdrant.GetMappedPublicPort(6334),
+            CollectionName = $"mapping_{Guid.NewGuid():N}",
+            VectorSize = 4,
+        }), NullLogger<QdrantVectorStore>.Instance);
+        await vectors.EnsureCollectionAsync();
+
+        var mappingA = new IngestionSourceMapping
+        {
+            TableName = "Documents", KeyColumn = "Id", SourceColumn = "First", ContentKind = IngestionContentKind.WordBlob,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+        var mappingB = new IngestionSourceMapping
+        {
+            TableName = "Documents", KeyColumn = "Id", SourceColumn = "Second", ContentKind = IngestionContentKind.WordBlob,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+        var scopeA = IngestionSourceIdentity.GetScope(mappingA);
+        var scopeB = IngestionSourceIdentity.GetScope(mappingB);
+        Assert.NotEqual(scopeA, scopeB);
+        const string key = "shared-row";
+        const string prefix = "Documents-shared-row";
+        float[] vector = [1f, 0f, 0f, 0f];
+        var embedder = new ChunkEmbedder(new TextChunker(1, 0), new FixedEmbedder(), vectors);
+
+        await vectors.UpsertAsync(
+            [new ChunkMetadata { ChunkId = $"{prefix}-0", SourceType = CitationSourceType.Document, SourceKey = key, Text = "legacy", Label = "legacy" }],
+            [vector]);
+        await embedder.IngestAsync(prefix, key, CitationSourceType.Document, "A", "1", "alpha extra", sourceScope: scopeA);
+        await embedder.IngestAsync(prefix, key, CitationSourceType.Document, "B", "1", "bravo", sourceScope: scopeB);
+        await embedder.IngestAsync(prefix, key, CitationSourceType.Document, "B", "1", "bravo", sourceScope: scopeB);
+
+        var initial = await vectors.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = key });
+        Assert.Equal(4, initial.Count);
+        Assert.Equal(new[] { "alpha", "extra" }, initial.Where(hit => hit.Chunk.SourceScope == scopeA)
+            .OrderBy(hit => hit.Chunk.Position).Select(hit => hit.Chunk.Text));
+        Assert.Equal("bravo", Assert.Single(initial, hit => hit.Chunk.SourceScope == scopeB).Chunk.Text);
+        Assert.Equal("legacy", Assert.Single(initial, hit => hit.Chunk.SourceScope is null).Chunk.Text);
+
+        await embedder.IngestAsync(prefix, key, CitationSourceType.Document, "A", "2", "updated", sourceScope: scopeA);
+        var updated = await vectors.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = key });
+        Assert.Equal(3, updated.Count);
+        var newA = Assert.Single(updated, hit => hit.Chunk.SourceScope == scopeA);
+        Assert.Equal("updated", newA.Chunk.Text);
+        Assert.Equal("2", newA.Chunk.SourceVersion);
+        Assert.Equal("bravo", Assert.Single(updated, hit => hit.Chunk.SourceScope == scopeB).Chunk.Text);
+        Assert.Equal("legacy", Assert.Single(updated, hit => hit.Chunk.SourceScope is null).Chunk.Text);
+
+        await embedder.DeleteBySourceAsync(key, sourceScope: scopeA);
+        var remaining = await vectors.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = key });
+        Assert.Equal(2, remaining.Count);
+        Assert.Equal("bravo", Assert.Single(remaining, hit => hit.Chunk.SourceScope == scopeB).Chunk.Text);
+        Assert.Equal("legacy", Assert.Single(remaining, hit => hit.Chunk.SourceScope is null).Chunk.Text);
+
+        await embedder.IngestAsync(prefix, key, CitationSourceType.Document, "A", "3", "restored", sourceScope: scopeA);
+        await embedder.DeleteBySourceAsync(key, sourceScope: scopeB);
+        var afterDeletingB = await vectors.SearchAsync(vector, 10, new VectorSearchFilter { SourceKey = key });
+        Assert.Equal(2, afterDeletingB.Count);
+        Assert.Equal("restored", Assert.Single(afterDeletingB, hit => hit.Chunk.SourceScope == scopeA).Chunk.Text);
+        Assert.Equal("legacy", Assert.Single(afterDeletingB, hit => hit.Chunk.SourceScope is null).Chunk.Text);
+    }
+
+    [Fact]
     public async Task ReclaimedWork_ReplaysBlobWithoutDuplicateVectorsAndCompletes()
     {
         await using var qdrant = new ContainerBuilder("qdrant/qdrant:v1.20.2")
@@ -56,7 +129,7 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
         var options = Options.Create(new IngestionOptions { QueueClaimBatchSize = 1 });
         var pipeline = new BlobIngestionPipeline(
             new SingleBlobRepository(key, MakeDocument("one two three")),
-            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            TestDocumentParserResolver.Create(),
             new ChunkEmbedder(new TextChunker(1, 0), new FixedEmbedder(), vectors, embeddingBatchSize: 2),
             provider.GetRequiredService<ISyncStateStore>(),
             provider.GetRequiredService<IDocumentIngestionStatusStore>(),
@@ -141,7 +214,7 @@ public sealed class QueueVectorReplayTests(PostgreSqlFixture fixture) : IClassFi
         var blockedEmbedder = new BlockingEmbedder();
         BlobIngestionPipeline CreatePipeline(string content, ITextEmbedder embedder) => new(
             new SingleBlobRepository(key, MakeDocument(content)),
-            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            TestDocumentParserResolver.Create(),
             new ChunkEmbedder(new TextChunker(10, 0), embedder, vectors),
             provider.GetRequiredService<ISyncStateStore>(),
             provider.GetRequiredService<IDocumentIngestionStatusStore>(),

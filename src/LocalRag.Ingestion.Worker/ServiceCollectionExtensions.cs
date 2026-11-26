@@ -115,6 +115,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<UrlIngestionPipeline>();
         services.AddSingleton<IIngestionWorkItemProcessor, RoutedIngestionWorkItemProcessor>();
         services.AddSingleton<IngestionQueueProcessor>();
+        services.AddSingleton<IngestionDetectorRunner>();
         services.AddSingleton<PendingCommandProcessor>();
 
         services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(
@@ -124,13 +125,13 @@ public static class ServiceCollectionExtensions
         switch (options.Role)
         {
             case IngestionWorkerRole.All:
-                services.AddSingleton<IIngestionRunner, IngestionRunner>();
+                services.AddSingleton<IIngestionRunner, QueuedAllIngestionRunner>();
                 break;
             case IngestionWorkerRole.Detector:
-                services.AddSingleton<IIngestionRunner, IngestionDetectorRunner>();
+                services.AddSingleton<IIngestionRunner>(sp => sp.GetRequiredService<IngestionDetectorRunner>());
                 break;
             case IngestionWorkerRole.Processor:
-                services.AddSingleton<IIngestionRunner, IngestionQueueProcessor>();
+                services.AddSingleton<IIngestionRunner>(sp => sp.GetRequiredService<IngestionQueueProcessor>());
                 break;
         }
 

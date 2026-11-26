@@ -18,7 +18,9 @@ internal sealed class SqlAutoFunctionInvocationFilter : IAutoFunctionInvocationF
     {
         using var activity = LocalRagTelemetry.ActivitySource.StartActivity("sql.tool");
         activity?.SetTag("sql.function", context.Function.Name);
-        var argumentNames = string.Join(", ", context.Arguments.Keys.OrderBy(name => name, StringComparer.Ordinal));
+        var argumentNames = context.Arguments is { } arguments
+            ? string.Join(", ", arguments.Keys.OrderBy(name => name, StringComparer.Ordinal))
+            : "<none>";
         _logger.LogInformation(
             "Invoking SQL function {PluginName}.{FunctionName} with arguments {ArgumentNames} in round {RequestSequenceIndex}.",
             context.Function.PluginName,

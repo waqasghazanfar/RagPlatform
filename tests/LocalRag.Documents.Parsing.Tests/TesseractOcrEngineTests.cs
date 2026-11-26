@@ -30,7 +30,7 @@ public class TesseractOcrEngineTests
         using var font = new SKFont(SKTypeface.Default, size: 48);
         using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
 
-        canvas.DrawText(text, 20, 90, font, paint);
+        canvas.DrawText(text, 20, 90, SKTextAlign.Left, font, paint);
         canvas.Flush();
 
         using var image = SKImage.FromBitmap(bitmap);

@@ -18,7 +18,7 @@ public sealed record OcrResult(string Text, float Confidence);
 /// ever becomes concurrent, since <see cref="TesseractEngine"/> is not
 /// thread-safe.
 /// </summary>
-public sealed class TesseractOcrEngine : IDisposable
+public sealed class TesseractOcrEngine : IOcrEngine, IDisposable
 {
     private readonly TesseractEngine _engine;
 

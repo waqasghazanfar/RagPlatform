@@ -8,7 +8,7 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class IngestionRoleRegistrationTests
 {
     [Theory]
-    [InlineData("All", typeof(IngestionRunner))]
+    [InlineData("All", typeof(QueuedAllIngestionRunner))]
     [InlineData("Detector", typeof(IngestionDetectorRunner))]
     [InlineData("Processor", typeof(IngestionQueueProcessor))]
     public void AddIngestion_RegistersRunnerForConfiguredRole(string role, Type runnerType)

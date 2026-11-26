@@ -544,6 +544,112 @@ public sealed class IngestionQueueTests(PostgreSqlFixture fixture) : IClassFixtu
         Assert.Equal("unsupported format", deadLetter.LastError);
     }
 
+    [Fact]
+    public async Task RequeueDeadLetterAsync_ResetsItemToPendingWithFreshAttempts()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var (id, _, _) = await CreateDeadLetterAsync(queue);
+
+        Assert.Equal(DeadLetterRequeueResult.Requeued, await queue.RequeueDeadLetterAsync(id));
+
+        var item = await LoadWorkItemAsync(provider, id);
+        Assert.Equal(IngestionWorkItemStatus.Pending, item.Status);
+        Assert.Equal(0, item.Attempts);
+        Assert.Null(item.ClaimToken);
+        Assert.Null(item.ClaimedUntilUtc);
+        var reclaimed = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.Equal(id, reclaimed.Id);
+    }
+
+    [Fact]
+    public async Task RequeueDeadLetterAsync_WhenNewerPendingItemExists_ClosesDeadLetterAsSuperseded()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var (id, mappingId, sourceKey) = await CreateDeadLetterAsync(queue);
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-2", IngestionWorkOperation.Upsert);
+
+        Assert.Equal(DeadLetterRequeueResult.Superseded, await queue.RequeueDeadLetterAsync(id));
+
+        var item = await LoadWorkItemAsync(provider, id);
+        Assert.Equal(IngestionWorkItemStatus.Completed, item.Status);
+        var pending = Assert.Single(await queue.ClaimAsync(5, TimeSpan.FromMinutes(1)));
+        Assert.NotEqual(id, pending.Id);
+        Assert.Equal("version-2", pending.SourceVersion);
+    }
+
+    [Fact]
+    public async Task RequeueDeadLetterAsync_WhenNewerItemCompleted_ClosesDeadLetterAsSuperseded()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var (id, mappingId, sourceKey) = await CreateDeadLetterAsync(queue);
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-2", IngestionWorkOperation.Upsert);
+        var newer = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.CompleteAsync(newer.Id, newer.ClaimToken!.Value));
+
+        Assert.Equal(DeadLetterRequeueResult.Superseded, await queue.RequeueDeadLetterAsync(id));
+
+        var item = await LoadWorkItemAsync(provider, id);
+        Assert.Equal(IngestionWorkItemStatus.Completed, item.Status);
+        Assert.Empty(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+    }
+
+    [Fact]
+    public async Task DiscardDeadLetterAsync_ClosesItemAndKeepsLastError()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        var (id, _, _) = await CreateDeadLetterAsync(queue);
+
+        Assert.True(await queue.DiscardDeadLetterAsync(id));
+
+        var item = await LoadWorkItemAsync(provider, id);
+        Assert.Equal(IngestionWorkItemStatus.Completed, item.Status);
+        Assert.Equal("permanent failure", item.LastError);
+        Assert.DoesNotContain(await queue.GetDeadLettersAsync(100), deadLetter => deadLetter.Id == id);
+        Assert.False(await queue.DiscardDeadLetterAsync(id));
+    }
+
+    [Fact]
+    public async Task DeadLetterCommands_IgnoreMissingAndNonDeadLetteredItems()
+    {
+        await using var provider = await CreateProviderAsync();
+        var queue = provider.GetRequiredService<IIngestionQueue>();
+        await queue.EnqueueAsync(
+            $"mapping-{Guid.NewGuid():N}",
+            $"source-{Guid.NewGuid():N}",
+            "version-1",
+            IngestionWorkOperation.Upsert);
+        var claim = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+
+        Assert.Equal(DeadLetterRequeueResult.NotFound, await queue.RequeueDeadLetterAsync(claim.Id));
+        Assert.False(await queue.DiscardDeadLetterAsync(claim.Id));
+        Assert.Equal(DeadLetterRequeueResult.NotFound, await queue.RequeueDeadLetterAsync(long.MaxValue));
+        Assert.False(await queue.DiscardDeadLetterAsync(long.MaxValue));
+
+        var item = await LoadWorkItemAsync(provider, claim.Id);
+        Assert.Equal(IngestionWorkItemStatus.Claimed, item.Status);
+    }
+
+    private static async Task<(long Id, string MappingId, string SourceKey)> CreateDeadLetterAsync(IIngestionQueue queue)
+    {
+        var mappingId = $"mapping-{Guid.NewGuid():N}";
+        var sourceKey = $"source-{Guid.NewGuid():N}";
+        await queue.EnqueueAsync(mappingId, sourceKey, "version-1", IngestionWorkOperation.Upsert);
+        var claim = Assert.Single(await queue.ClaimAsync(1, TimeSpan.FromMinutes(1)));
+        Assert.True(await queue.DeadLetterAsync(claim.Id, claim.ClaimToken!.Value, "permanent failure"));
+        return (claim.Id, mappingId, sourceKey);
+    }
+
+    private static async Task<IngestionWorkItem> LoadWorkItemAsync(ServiceProvider provider, long id)
+    {
+        var contextFactory = provider.GetRequiredService<IDbContextFactory<SyncStateDbContext>>();
+        await using var db = await contextFactory.CreateDbContextAsync();
+        return await db.IngestionWorkItems.AsNoTracking().SingleAsync(item => item.Id == id);
+    }
+
     private async Task<ServiceProvider> CreateProviderAsync()
     {
         var services = new ServiceCollection();

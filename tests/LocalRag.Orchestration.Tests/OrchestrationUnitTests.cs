@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.ChatCompletion;
 using OpenAI;
 using Xunit;
 
@@ -162,6 +163,31 @@ public class OrchestrationUnitTests
         Assert.False(SqlAutoFunctionInvocationFilter.ShouldTerminate(0));
         Assert.False(SqlAutoFunctionInvocationFilter.ShouldTerminate(2));
         Assert.True(SqlAutoFunctionInvocationFilter.ShouldTerminate(3));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SqlAutoFunctionInvocationFilter_InvokesNext_WithOptionalArguments(bool hasArguments)
+    {
+        var kernel = Kernel.CreateBuilder().Build();
+        var function = KernelFunctionFactory.CreateFromMethod(() => "result", functionName: "Test");
+        var context = new AutoFunctionInvocationContext(
+            kernel, function, new FunctionResult(function), new ChatHistory(), new ChatMessageContent())
+        {
+            Arguments = hasArguments ? new KernelArguments { ["id"] = 123 } : null,
+        };
+        var filter = new SqlAutoFunctionInvocationFilter(NullLogger<SqlAutoFunctionInvocationFilter>.Instance);
+        var invoked = false;
+
+        await filter.OnAutoFunctionInvocationAsync(context, _ =>
+        {
+            invoked = true;
+            return Task.CompletedTask;
+        });
+
+        Assert.True(invoked);
+        Assert.False(context.Terminate);
     }
 
     [Fact]

@@ -234,6 +234,98 @@ public sealed class EfIngestionQueue(IDbContextFactory<SyncStateDbContext> conte
         return updated == 1;
     }
 
+    public async Task<DeadLetterRequeueResult> RequeueDeadLetterAsync(
+        long id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var item = await db.IngestionWorkItems
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                candidate => candidate.Id == id && candidate.Status == IngestionWorkItemStatus.DeadLettered,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (item is null)
+        {
+            return DeadLetterRequeueResult.NotFound;
+        }
+
+        var superseded = await db.IngestionWorkItems
+            .AsNoTracking()
+            .AnyAsync(other => other.Id != item.Id &&
+                               other.MappingId == item.MappingId &&
+                               other.SourceKey == item.SourceKey &&
+                               (other.Status == IngestionWorkItemStatus.Pending ||
+                                (other.Id > item.Id &&
+                                 (other.Status == IngestionWorkItemStatus.Claimed ||
+                                  other.Status == IngestionWorkItemStatus.Completed))),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (superseded)
+        {
+            return await CloseDeadLetterAsync(db, id, cancellationToken).ConfigureAwait(false)
+                ? DeadLetterRequeueResult.Superseded
+                : DeadLetterRequeueResult.NotFound;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        try
+        {
+            var updated = await db.IngestionWorkItems
+                .Where(candidate => candidate.Id == id && candidate.Status == IngestionWorkItemStatus.DeadLettered)
+                .ExecuteUpdateAsync(updates => updates
+                    .SetProperty(candidate => candidate.Status, IngestionWorkItemStatus.Pending)
+                    .SetProperty(candidate => candidate.Attempts, 0)
+                    .SetProperty(candidate => candidate.NotBeforeUtc, now)
+                    .SetProperty(candidate => candidate.ClaimToken, (Guid?)null)
+                    .SetProperty(candidate => candidate.ClaimedUntilUtc, (DateTimeOffset?)null)
+                    .SetProperty(candidate => candidate.UpdatedUtc, now), cancellationToken)
+                .ConfigureAwait(false);
+            return updated == 1 ? DeadLetterRequeueResult.Requeued : DeadLetterRequeueResult.NotFound;
+        }
+        catch (Exception exception) when (IsUniqueViolation(exception))
+        {
+            // A Pending item for the same mapping/source was enqueued concurrently.
+            return await CloseDeadLetterAsync(db, id, cancellationToken).ConfigureAwait(false)
+                ? DeadLetterRequeueResult.Superseded
+                : DeadLetterRequeueResult.NotFound;
+        }
+    }
+
+    public async Task<bool> DiscardDeadLetterAsync(long id, CancellationToken cancellationToken = default)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await CloseDeadLetterAsync(db, id, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> CloseDeadLetterAsync(
+        SyncStateDbContext db,
+        long id,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var updated = await db.IngestionWorkItems
+            .Where(item => item.Id == id && item.Status == IngestionWorkItemStatus.DeadLettered)
+            .ExecuteUpdateAsync(updates => updates
+                .SetProperty(item => item.Status, IngestionWorkItemStatus.Completed)
+                .SetProperty(item => item.UpdatedUtc, now), cancellationToken)
+            .ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    private static bool IsUniqueViolation(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void ValidateIdentifier(string value, string parameterName, int maximumLength)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, parameterName);

@@ -74,13 +74,13 @@ public sealed class IngestionDetectorRunnerTests
                 new UrlRow("c-key", dueUrl),
                 new UrlRow("d-key", "https://example.test/later"),
             ]);
-        var states = new Dictionary<string, UrlSyncState>(StringComparer.Ordinal)
+        var mapping = CreateUrlMapping();
+        var states = new[]
         {
-            [recentUrl] = new UrlSyncState { Url = recentUrl, LastCheckedUtc = DateTimeOffset.UtcNow },
-            [secondRecentUrl] = new UrlSyncState { Url = secondRecentUrl, LastCheckedUtc = DateTimeOffset.UtcNow },
+            CreateRowState(mapping, "a-key", recentUrl, DateTimeOffset.UtcNow),
+            CreateRowState(mapping, "b-key", secondRecentUrl, DateTimeOffset.UtcNow),
         };
         var queue = new FakeDetectionStore();
-        var mapping = CreateUrlMapping();
         var runner = CreateRunner(
             sql,
             queue,
@@ -97,6 +97,31 @@ public sealed class IngestionDetectorRunnerTests
         Assert.Equal(IngestionWorkOperation.Upsert, item.Operation);
         Assert.Null(queue.WatermarkTable);
         Assert.Equal(new[] { (2, (string?)null), (2, "b-key") }, sql.UrlPageQueries);
+    }
+
+    [Fact]
+    public async Task RunOnceAsync_QueuesRecentlyCheckedRowWhenItsUrlChanged()
+    {
+        var newUrl = "https://example.test/new";
+        var sql = new FakeSqlRepository(
+            currentVersion: 0,
+            minimumValidVersion: 0,
+            urlRows: [new UrlRow("a-key", newUrl)]);
+        var mapping = CreateUrlMapping();
+        var states = new[] { CreateRowState(mapping, "a-key", "https://example.test/old", DateTimeOffset.UtcNow) };
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(
+            sql,
+            queue,
+            new FakeSyncStateStore(null, states),
+            new IngestionOptions { UrlRecheckInterval = TimeSpan.FromHours(1) },
+            mapping: mapping);
+
+        await runner.RunOnceAsync();
+
+        var item = Assert.Single(Assert.Single(queue.Batches));
+        Assert.Equal("a-key", item.SourceKey);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(newUrl))), item.SourceVersion);
     }
 
     [Fact]
@@ -120,6 +145,19 @@ public sealed class IngestionDetectorRunnerTests
         ContentKind = IngestionContentKind.Url,
         CitationLabelTemplate = "Document #{KeyValue}",
     };
+
+    private static UrlRowSyncState CreateRowState(
+        IngestionSourceMapping mapping,
+        string rowKey,
+        string url,
+        DateTimeOffset lastCheckedUtc) => new()
+        {
+            MappingScope = IngestionSourceIdentity.GetScope(mapping),
+            TableName = mapping.TableName,
+            RowKey = rowKey,
+            Url = url,
+            LastCheckedUtc = lastCheckedUtc,
+        };
 
     private static IngestionDetectorRunner CreateRunner(
         FakeSqlRepository sql,
@@ -187,8 +225,10 @@ public sealed class IngestionDetectorRunnerTests
 
     private sealed class FakeSyncStateStore(
         long? storedVersion,
-        IReadOnlyDictionary<string, UrlSyncState>? urlStates = null) : ISyncStateStore
+        IReadOnlyList<UrlRowSyncState>? rowStates = null) : ISyncStateStore
     {
+        private readonly IReadOnlyList<UrlRowSyncState> _rowStates = rowStates ?? [];
+
         public Task<long?> GetLastChangeVersionAsync(string tableName, CancellationToken cancellationToken = default) =>
             Task.FromResult(storedVersion);
 
@@ -196,10 +236,36 @@ public sealed class IngestionDetectorRunnerTests
             Task.CompletedTask;
 
         public Task<UrlSyncState?> GetUrlStateAsync(string url, CancellationToken cancellationToken = default) =>
-            Task.FromResult(urlStates is not null && urlStates.TryGetValue(url, out var state) ? state : null);
+            Task.FromResult<UrlSyncState?>(null);
 
         public Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
+
+        public Task<UrlRowSyncState?> GetUrlRowStateAsync(
+            string mappingScope,
+            string tableName,
+            string rowKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(_rowStates.FirstOrDefault(state =>
+                state.MappingScope == mappingScope && state.TableName == tableName && state.RowKey == rowKey));
+
+        public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task DeleteUrlRowStateAsync(
+            string mappingScope,
+            string tableName,
+            string rowKey,
+            CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task<bool> IsUrlUsedByOtherRowAsync(
+            string mappingScope,
+            string url,
+            string excludingTableName,
+            string excludingRowKey,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
 
         public Task ClearAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }

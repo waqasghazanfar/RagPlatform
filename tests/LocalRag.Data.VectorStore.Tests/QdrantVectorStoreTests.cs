@@ -109,7 +109,7 @@ public class QdrantVectorStoreTests
                 await store.EnsureCollectionAsync();
 
                 var info = await client.GetCollectionInfoAsync(collection);
-                foreach (var field in new[] { "source_key", "source_type", "source_version", "acl" })
+                foreach (var field in new[] { "source_key", "source_scope", "source_type", "source_version", "acl" })
                 {
                     Assert.True(info.PayloadSchema.TryGetValue(field, out var index), $"Missing index {field}.");
                     Assert.Equal(PayloadSchemaType.Keyword, index.DataType);
@@ -314,6 +314,45 @@ public class QdrantVectorStoreTests
             Assert.Empty(deleted);
             var unrelated = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "source-2" });
             Assert.Equal("other-source-chunk", Assert.Single(unrelated).Chunk.ChunkId);
+        }
+        finally
+        {
+            await store.DeleteCollectionAsync();
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
+    public async Task DeleteBySourceAsync_RestrictsDeletionToSourceScope_WhenQdrantAvailable()
+    {
+        IntegrationGuard.Require(await IsQdrantAvailableAsync(), $"Qdrant is not reachable at {Host}:{Port}.");
+
+        var store = CreateStore(collectionName: $"localrag_test_{Guid.NewGuid():N}");
+        float[] vector = [1f, 0f, 0f, 0f];
+        try
+        {
+            await store.EnsureCollectionAsync();
+            var chunks = new[]
+            {
+                new ChunkMetadata { ChunkId = "scope-a-old", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceScope = "mapping-a", SourceVersion = "1", Text = "old", Label = "old" },
+                new ChunkMetadata { ChunkId = "scope-a-current", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceScope = "mapping-a", SourceVersion = "2", Text = "current", Label = "current" },
+                new ChunkMetadata { ChunkId = "scope-b", SourceType = CitationSourceType.Document, SourceKey = "shared", SourceScope = "mapping-b", SourceVersion = "1", Text = "other mapping", Label = "other mapping" },
+                new ChunkMetadata { ChunkId = "legacy-unscoped", SourceType = CitationSourceType.Url, SourceKey = "shared", SourceVersion = "1", Text = "legacy", Label = "legacy" },
+            };
+            await store.UpsertAsync(chunks, Enumerable.Repeat(vector, chunks.Length).ToArray());
+
+            await store.DeleteBySourceAsync("shared", exceptVersion: "2", sourceScope: "mapping-a");
+
+            var retained = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "shared" });
+            Assert.Equal(
+                new[] { "legacy-unscoped", "scope-a-current", "scope-b" },
+                retained.Select(result => result.Chunk.ChunkId).OrderBy(id => id));
+            Assert.Equal("mapping-a", retained.Single(result => result.Chunk.ChunkId == "scope-a-current").Chunk.SourceScope);
+
+            await store.DeleteBySourceAsync("shared", sourceScope: "mapping-a");
+
+            var afterDelete = await store.SearchAsync(vector, topK: 10, filter: new VectorSearchFilter { SourceKey = "shared" });
+            Assert.Equal(new[] { "legacy-unscoped", "scope-b" }, afterDelete.Select(result => result.Chunk.ChunkId).OrderBy(id => id));
         }
         finally
         {

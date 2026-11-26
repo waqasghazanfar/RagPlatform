@@ -14,10 +14,10 @@ namespace LocalRag.Documents.Parsing;
 /// </summary>
 public sealed class PdfDocumentParser : IDocumentParser
 {
-    private readonly TesseractOcrEngine _ocrEngine;
+    private readonly IOcrEngine _ocrEngine;
     private readonly ILogger<PdfDocumentParser> _logger;
 
-    public PdfDocumentParser(TesseractOcrEngine ocrEngine, ILogger<PdfDocumentParser> logger)
+    public PdfDocumentParser(IOcrEngine ocrEngine, ILogger<PdfDocumentParser> logger)
     {
         _ocrEngine = ocrEngine;
         _logger = logger;
@@ -63,9 +63,29 @@ public sealed class PdfDocumentParser : IDocumentParser
     private async Task<OcrResult> RunOcrOnPageAsync(byte[] pdfContent, int pageNumber, CancellationToken cancellationToken)
     {
         // PDFtoImage pages are 0-indexed; PdfPig page numbers are 1-indexed.
-        using var bitmap = Conversion.ToImage(pdfContent, pageNumber - 1);
-        using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, quality: 100);
+        SKBitmap bitmap;
+        if (OperatingSystem.IsWindows())
+        {
+            bitmap = Conversion.ToImage(pdfContent, pageNumber - 1);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            bitmap = Conversion.ToImage(pdfContent, pageNumber - 1);
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            bitmap = Conversion.ToImage(pdfContent, pageNumber - 1);
+        }
+        else
+        {
+            throw new PlatformNotSupportedException(
+                "PDF page rasterization for OCR is supported on Windows, Linux, and macOS.");
+        }
 
-        return await _ocrEngine.ExtractTextAsync(encoded.ToArray(), cancellationToken).ConfigureAwait(false);
+        using (bitmap)
+        {
+            using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, quality: 100);
+            return await _ocrEngine.ExtractTextAsync(encoded.ToArray(), cancellationToken).ConfigureAwait(false);
+        }
     }
 }

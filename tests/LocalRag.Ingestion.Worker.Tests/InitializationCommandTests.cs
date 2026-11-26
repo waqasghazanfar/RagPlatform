@@ -114,7 +114,8 @@ public sealed class InitializationCommandTests
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default) => Task.CompletedTask;
+            CancellationToken cancellationToken = default,
+            string? sourceScope = null) => Task.CompletedTask;
 
         public Task<IReadOnlyList<VectorSearchResult>> SearchAsync(
             float[] queryVector,

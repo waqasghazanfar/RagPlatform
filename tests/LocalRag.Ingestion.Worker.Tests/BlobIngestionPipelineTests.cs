@@ -13,6 +13,24 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class BlobIngestionPipelineTests
 {
     [Fact]
+    public void SourceScope_IsStableAndSeparatesMappingsThatShareRowKeys()
+    {
+        var mapping = CreateMapping();
+        var sameMapping = CreateMapping();
+        var anotherColumnMapping = new IngestionSourceMapping
+        {
+            TableName = mapping.TableName,
+            KeyColumn = mapping.KeyColumn,
+            SourceColumn = "AlternateContent",
+            ContentKind = mapping.ContentKind,
+            CitationLabelTemplate = mapping.CitationLabelTemplate,
+        };
+
+        Assert.Equal(IngestionSourceIdentity.GetScope(mapping), IngestionSourceIdentity.GetScope(sameMapping));
+        Assert.NotEqual(IngestionSourceIdentity.GetScope(mapping), IngestionSourceIdentity.GetScope(anotherColumnMapping));
+    }
+
+    [Fact]
     public async Task RunAsync_PagesMoreThan2100ChangesAndLimitsBlobRequestsTo500Keys()
     {
         var changes = Enumerable.Range(1, 2101)
@@ -107,6 +125,7 @@ public sealed class BlobIngestionPipelineTests
         Assert.False(result.PermanentFailure);
         Assert.Equal(new[] { 1 }, sql.BlobBatchSizes);
         Assert.Equal(new[] { "doc-1" }, vectorStore.UpsertedSourceKeys);
+        Assert.Equal(IngestionSourceIdentity.GetScope(CreateMapping()), Assert.Single(vectorStore.UpsertedSourceScopes));
         Assert.Equal(DocumentIngestionStatusCode.Indexed, Assert.Single(statuses.Statuses).Status);
     }
 
@@ -132,6 +151,7 @@ public sealed class BlobIngestionPipelineTests
 
         Assert.True(result.Succeeded);
         Assert.Equal(new[] { ("doc-1", (string?)null) }, vectorStore.Deletions);
+        Assert.Equal(IngestionSourceIdentity.GetScope(CreateMapping()), Assert.Single(vectorStore.DeletionScopes));
         Assert.Empty(statuses.Statuses);
     }
 
@@ -143,7 +163,7 @@ public sealed class BlobIngestionPipelineTests
             currentVersion: 1,
             blobRows:
             [
-                new BlobRow("bad-key", Encoding.ASCII.GetBytes("not a pdf")),
+                new BlobRow("bad-key", Encoding.ASCII.GetBytes("%PDF-1.7 corrupt body")),
                 new BlobRow("good-key", CreateMinimalPdf("Healthy document")),
             ]);
         var syncState = new FakeSyncStateStore();
@@ -155,7 +175,7 @@ public sealed class BlobIngestionPipelineTests
 
         Assert.Equal(1L, syncState.StoredVersion);
         Assert.Equal(new[] { "good-key" }, vectorStore.UpsertedSourceKeys);
-        var failure = Assert.Single(statuses.Statuses.Where(status => status.DocumentKey == "bad-key"));
+        var failure = Assert.Single(statuses.Statuses, status => status.DocumentKey == "bad-key");
         Assert.Equal(DocumentIngestionStatusCode.Failed, failure.Status);
         Assert.Equal(1, failure.Attempts);
         Assert.Contains("Pdf", failure.LastError, StringComparison.OrdinalIgnoreCase);
@@ -168,7 +188,7 @@ public sealed class BlobIngestionPipelineTests
         var sql = new FakeSqlRepository(
             [new ChangedRow("bad-key", 1, "I")],
             currentVersion: 1,
-            blobRows: [new BlobRow("bad-key", Encoding.ASCII.GetBytes("not a pdf"))]);
+            blobRows: [new BlobRow("bad-key", Encoding.ASCII.GetBytes("%PDF-1.7 corrupt body"))]);
         var syncState = new FakeSyncStateStore();
         var statuses = new FakeDocumentIngestionStatusStore();
         var pipeline = CreatePipeline(sql, syncState, new IngestionOptions(), statusStore: statuses);
@@ -227,7 +247,7 @@ public sealed class BlobIngestionPipelineTests
         FakeVectorStore? vectorStore = null,
         FakeDocumentIngestionStatusStore? statusStore = null) => new(
             sql,
-            new DocumentParserResolver(new PdfDocumentParser(), new WordDocumentParser(), new HtmlDocumentParser()),
+            TestDocumentParserResolver.Create(),
             new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectorStore ?? new FakeVectorStore()),
             syncState,
             statusStore ?? new FakeDocumentIngestionStatusStore(),
@@ -395,6 +415,17 @@ public sealed class BlobIngestionPipelineTests
 
         public Task SetUrlStateAsync(UrlSyncState state, CancellationToken cancellationToken = default) => Task.CompletedTask;
 
+        public Task<UrlRowSyncState?> GetUrlRowStateAsync(string mappingScope, string tableName, string rowKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult<UrlRowSyncState?>(null);
+
+        public Task SetUrlRowStateAsync(UrlRowSyncState state, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task DeleteUrlRowStateAsync(string mappingScope, string tableName, string rowKey, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task<bool> IsUrlUsedByOtherRowAsync(string mappingScope, string url, string excludingTableName, string excludingRowKey, CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
+
         public Task ClearAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
@@ -533,7 +564,9 @@ public sealed class BlobIngestionPipelineTests
     private sealed class FakeVectorStore : IVectorStore
     {
         public List<(string SourceKey, string? ExceptVersion)> Deletions { get; } = [];
+        public List<string?> DeletionScopes { get; } = [];
         public List<string> UpsertedSourceKeys { get; } = [];
+        public List<string?> UpsertedSourceScopes { get; } = [];
 
         public Task<bool> CheckHealthAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -545,15 +578,18 @@ public sealed class BlobIngestionPipelineTests
             CancellationToken cancellationToken = default)
         {
             UpsertedSourceKeys.AddRange(chunks.Select(chunk => chunk.SourceKey));
+            UpsertedSourceScopes.AddRange(chunks.Select(chunk => chunk.SourceScope));
             return Task.CompletedTask;
         }
 
         public Task DeleteBySourceAsync(
             string sourceKey,
             string? exceptVersion = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? sourceScope = null)
         {
             Deletions.Add((sourceKey, exceptVersion));
+            DeletionScopes.Add(sourceScope);
             return Task.CompletedTask;
         }
 

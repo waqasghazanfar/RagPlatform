@@ -2,6 +2,8 @@
 
 > **Scope of this document**: Phased, sequenced implementation plan across all projects in the solution. The concise live checklist and latest stopping point are in [`progress-tracker.md`](./progress-tracker.md); this file remains the source of detailed tasks, dependencies and acceptance criteria. See [`solution-design.md`](./solution-design.md) for architecture/rationale and [`project-guidelines.md`](./project-guidelines.md) for conventions and dependency graph.
 
+> **Scope change (2026-11-25):** User roles, permissions, per-user SQL filtering and document ACL enforcement are no longer active requirements. Former stages AU, AC and SQ, RF.9, assumptions PA8/PA9, and their references in older tables, diagrams, task details and exit criteria are historical and superseded, not dependencies or tasks. Keep the application on a trusted network and do not load protected or production data; this scope change does not add protection. Authentication needed to connect the worker to a legacy file service remains a separate integration concern. The [simple progress tracker](./progress-tracker.md) is the authoritative current sequence.
+
 ---
 
 ## Current status (reviewed 2026-11-25)
@@ -9,9 +11,9 @@
 - This file contains both the current work plan and dated historical assumptions. The section immediately below is a **2026-11-20 baseline snapshot**, not a description of today's implementation; use [progress-tracker.md](./progress-tracker.md) for the latest checkpoint.
 - The solution targets .NET 10. Modernization Stages 0-4 are complete for the POC; remaining blockers and unverified acceptance criteria are summarized in the progress tracker.
 - Implemented ingestion includes native-text PDF, PDF/image OCR through Tesseract, Word body text, Excel, CSV, image, and full-URL HTML handling. The Admin UI exposes only PDF BLOB, Word BLOB, and URL mapping choices. File-path/base-URL resolution and SQL text-column ingestion are planned, not implemented.
-- Shared state uses PostgreSQL. Queue detector/processor roles exist, but default `All` still uses the legacy inline pipeline; source identity and URL reconciliation risks remain.
+- Shared state uses PostgreSQL. Queue detector/processor roles exist and default `All` composes commands, detector and processor through the queue; shared-URL edge cases and SI.8 lock-loss detection remain.
 - The system has no authentication/authorization or enforced document ACLs. The SQL plugin still has placeholder `Orders` queries; do not use it with production data.
-- Validation note (2026-11-25): local `dotnet build`/`dotnet test` could not run because the environment had SDK 9.0.320 only, while `global.json` requests .NET SDK 10.0.100. This is an environment limitation, not a passing verification result.
+- Validation note (2026-11-25): SDK 10.0.100 is available user-locally without changing `global.json`. With `CI=true`, locked restore and the full Release build passed (0 warnings, 0 errors). The CI unit-test command (`Category!=Integration`) passed 156 tests with one model-evaluation test skipped; all 36 sync-state tests passed. Eight Qdrant integration tests and one queue-lock integration test passed against isolated containers. The five model integration tests failed prerequisite checks because `qwen3:8b` and `nomic-embed-text` were unavailable: downloading the embedding model failed TLS certificate validation, and Docker has only 1.9 GB of memory. The separately opted-in model quality evaluation remains unrun. See the [progress tracker](./progress-tracker.md).
 
 ## Historical baseline snapshot (2026-11-20; not current state)
 
@@ -61,8 +63,8 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | PA5 | The Blazor UI is the only client; no separate `LocalRag.Api`. | SW | - |
 | PA6 | **Revised 2026-11-20 (English, Urdu and Arabic content):** the embedding model must handle all three languages, including questions in one language about documents in another. POC default: `qwen3-embedding:0.6b` (1024 dimensions, 100+ languages, Apache-2.0, 639 MB), confirmed or replaced by the ML.0 evaluation against `bge-m3` and the current `nomic-embed-text` (768 dimensions, English-centric). Stage 2 keeps `nomic-embed-text` for its parity check (C.5); ML.1 switches the model. No production content is indexed yet, so the switch is configuration plus a new collection; later changes go through the alias re-index (SR.3). | C.5, ML.1, SL.1, SR | The initial full load. |
 | PA7 | **Revised 2026-11-21:** every GPU-capable inference workload (chat, embeddings and vision OCR) must use an available GPU. CPU execution is permitted only on hosts without a GPU; if a GPU is detected but cannot be initialized or passed through, startup/readiness must fail clearly rather than silently use CPU. The earlier CPU-only Gate 3 run is historical baseline evidence, not the target runtime policy. | G.1-G.3, ST.2, SL.3, SL.7, SX.2, SV | GPU backend/runtime and hardware validation. |
-| PA8 | The POC identity provider is a Keycloak development realm over OIDC (the recommended option in AU.1). Moving to AD FS or Entra ID later is configuration only, because the application depends only on standard OIDC and group claims. | AU | Production rollout. |
-| PA9 | POC document ACLs use `AclMode=Fixed` per mapping (AC.4) until the legacy permission model is known; the `Column` and `Lookup` modes follow. Default deny still applies. | AC | Loading protected content. |
+| PA8 | Superseded: identity-provider selection is outside the current scope. | - | - |
+| PA9 | Superseded: document ACLs are outside the current scope. | - | - |
 | PA10 | The SQL plugin keeps the placeholder `Orders` functions, tested through a fake repository, until the real schema is supplied (M.5c). | Stage 3, SQ | Production SQL use. |
 | PA11 | The LLM gateway (SL.2) is the open-source LiteLLM proxy (OpenAI-compatible, no application code). A YARP-based service is considered only if LiteLLM fails a requirement. | SL.2 | Phase 1 deployment. |
 | PA12 | **Confirmed 2026-11-20:** OCR languages are English, Urdu and Arabic (`Extraction:Ocr:Languages=eng+urd+ara`, overridable per mapping). The Tika image is a derived image that adds the Urdu and Arabic Tesseract models (DF.13). Urdu in Nastaliq script is a known weak spot for Tesseract; pages with low OCR quality escalate to the vision engine (DF.18). | DF.4, DF.8, DF.13, DF.18 | - |
@@ -85,9 +87,7 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | Modernization Stage 3 (M.1-M.4, M.5a-b, M.6-M.11) | **Done** (2026-11-20) | Gate 2 | M.5c remains blocked on PA10; Gate 3 used a fake repository. |
 | Modernization Stage 4 (R.1-R.5) | **Done** (2026-11-20) | Gate 3 | Local POC tag `v0.1.0`; not pushed. |
 | Security H | Ready | Any time | H.4 needs a certificate: an internal CA or self-signed certificate for the POC. |
-| Security AU | Ready with PA8 | Stage 1 and SS.1-SS.3 | Production IdP and group names (AU.1) before production. |
-| Security AC | Partly ready (PA9) | AU and SR.1 | The legacy permission model, for the `Column` and `Lookup` modes. |
-| Security SQ | **Blocked** | AU | The real SQL schema and the scoping attributes. |
+| AU, AC, SQ | Out of current scope | - | See the scope change above. |
 | ST.1 | Done | - | - |
 | ST.2 | **Blocked** | - | A GPU server (PA7). |
 | ST.3 | **Blocked** | - | A representative sample of about 1,000 documents. |
@@ -120,7 +120,7 @@ These replace the open confirmations in `solution-design.md` section 10 for POC 
 | RF.0 (discovery) | Ready | - | DBA access to the catalog and a few sample rows; network access from the worker host to one file URL. |
 | RF.1-RF.5, RF.7, RF.8, RF.10, RF.11 | Ready | DF.1 and SC.1-SC.3 (RF.1 also SS for the EF migration) | Developed against a SQL Server test database and an in-process file server. |
 | RF.6 (web application authentication) | Partly ready | RF.0 | `None`, `Basic` and `Header` are ready; `Windows` and `FormsLogin` depend on the RF.0 probe (PA18). |
-| RF.9 (record ACLs) | **Blocked** | AC | The legacy permission model (PA9). |
+| RF.9 (record ACLs) | Out of current scope | - | See the scope change above. |
 | RF production rollout | **Blocked** | RF.0-RF.11 | The real base URL, login mechanism and service account (PA18). |
 | Phase 9 | Optional | Stage 2 | Data-residency approval. |
 
@@ -166,11 +166,11 @@ flowchart LR
 2. After Stage 1, in parallel: SC (except SC.4 and SC.9), SO, and SR.1-SR.3 and SR.5.
 3. SS as one change set covering SS.1-SS.3, which also delivers AU.7. Then SC.4.
 4. SW.1-SW.3, SI, and SL.1-SL.2 (after Stage 2); then SW.4-SW.5.
-5. AU (PA8), then AC with `Fixed` ACLs (PA9).
+5. AU and AC are outside the current scope; they are not prerequisites.
 6. SX on a single host, with Ollama as the model server behind the gateway.
 7. Document format coverage: the DF.0 spike can run any time after Stage 1. DF.1-DF.10 follow, in parallel with item 2. DF.11-DF.12 start after SC.1-SC.3 because both change the chunk payload and the ingestion pipeline. DF must be complete before the initial full load; the SI OCR lane (dashed edge) applies once both exist.
 8. Multilingual: ML.0 after Stage 2. **ML.1 (embedding model and vector size) must land before any real content is indexed**, because changing it later needs a full re-index. ML.6 follows Stage 3.
-9. Source records and web files: RF.0 discovery can run now (no code). RF.1-RF.8 follow DF.1 and SC.1-SC.3, in parallel with the rest of DF; DF.19 uses the RF.1 mapping model. RF.9 follows AC. RF must be complete before the initial full load, because files reach the system only through it.
+9. Source records and web files: RF.0 discovery can run now (no code). RF.1-RF.8 follow DF.1 and SC.1-SC.3, in parallel with the rest of DF; DF.19 uses the RF.1 mapping model. RF.9 is outside the current scope. Complete the applicable RF work before the initial full load.
 10. Blocked items start as their inputs arrive (see the table above).
 
 ---
@@ -353,7 +353,7 @@ Rather than fully building each project in isolation, the plan below builds a **
 - 8.2: `ISecretProtector` + `DataProtectionSecretProtector` (ASP.NET Data Protection) encrypts the SQL connection string at rest; `GetSecretAsync` decrypts and returns null if the key ring changed.
 - 8.3: `SyncStateSystemInstructionProvider` reads the system instruction from the admin settings on every request (live reload) with a default fallback; registered by `AddOrchestration`.
 - 8.4: `Admin.razor` page (`/admin`) - system instruction editor, masked SQL connection editor, `IngestionSourceMapping` CRUD, and "Reset Vector Store" / "Re-ingest From Scratch" buttons (write `PendingCommand`s).
-- 8.5: `PendingCommandProcessor` (in `IngestionRunner.RunOnceAsync`) handles `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear sync checkpoints); `IVectorStore.DeleteCollectionAsync` added.
+- 8.5: `PendingCommandProcessor` (run by `QueuedAllIngestionRunner` in `All` mode only; originally in the now-removed `IngestionRunner`) handles `ResetVectorStore` (drop/recreate Qdrant collection + clear sync state) and `ReingestFromScratch` (clear sync checkpoints); `IVectorStore.DeleteCollectionAsync` added.
 - 8.6: `ISqlRepository.TableExistsAsync`/`ColumnExistsAsync` validate admin-supplied names against `INFORMATION_SCHEMA` (parameterized).
 - The web app and worker share PostgreSQL state and the Data Protection key ring. SQLite remains only for the one-time legacy-state import.
 
@@ -594,6 +594,8 @@ GPU acceleration is a required runtime behavior, not an optional optimization. E
 
 ## Security - Authentication and Role-Based Access - PROPOSED
 
+> **Historical, superseded (2026-11-25):** Stages AU, AC and SQ below, their exit criteria, and references to RF.9 are not current requirements. The platform-hardening configuration in Stage H remains applicable. This section is retained as historical context; see the scope change at the top and the current [progress tracker](./progress-tracker.md).
+
 **Goal**: Only authenticated users can use LocalRag. Only admins can change configuration. Every user sees only the documents and SQL rows they are entitled to, regardless of what they type, because access control is enforced before content reaches the LLM. Design and rationale: `solution-design.md` section 8.
 
 **Dependencies**:
@@ -726,7 +728,7 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 |---|---|---|
 | SC.1 | `SqlServerRepository` (A7, A14) | Page `CHANGETABLE` reads (`ORDER BY SYS_CHANGE_VERSION`, `Ingestion:ChangePageSize`) and return `SYS_CHANGE_OPERATION`. Fetch BLOBs by key in batches of at most 500 (well below the 2,100-parameter limit), or one row at a time streamed with `CommandBehavior.SequentialAccess`, so memory is bounded by one document. Route every Dapper call through `CommandDefinition` with the `CancellationToken` and a configured `CommandTimeout`. |
 | SC.2 | Change-tracking validity (A10) | Each cycle, compare the stored watermark with `CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID(table))`. If the watermark is older, or this is the first run, run a snapshot: capture `CHANGE_TRACKING_CURRENT_VERSION()` first, page through all keys ordered by key, then store the captured version as the watermark. Log snapshots as warnings. |
-| SC.3 | Replace and delete semantics (A9) | **PARTIAL:** Version-filtered replacement and source-key deletion exist, but blob `source_key` is the unqualified row key. Equal keys across tables or a blob key equal to a URL can cause deletion of unrelated vectors. Fix source identity and existing data through RF.7 and a safe migration/reindex; test collisions and shared URLs before claiming isolation. |
+| SC.3 | Replace and delete semantics (A9) | **PARTIAL:** New point IDs incorporate deterministic mapping scope and chunk ID; replacement/deletion filters also use the scope. An isolated Qdrant regression test verifies matching row keys in different mappings across writes, replay, updates and deletes. Pre-release decision: no migration of legacy unscoped points or points with earlier point IDs is supported. Development collections are deleted and rebuilt from scratch with sync state reset (no environment had data to delete on the verification machine). A backup/reindex/cutover plan is only needed for point-ID changes after the first release. Shared-URL state and deletion/replacement reconciliation remain unresolved. RF.7 still defines the future record/part identity model. |
 | SC.4 | Failure isolation (A8) | Add a per-document status table: key, version, status, attempts, last error and timestamps. A failed document is recorded and skipped, the watermark still advances, and failed documents are retried on later cycles up to `Ingestion:MaxDocumentAttempts`. The admin UI lists failures with a retry button. **Requires EF migrations (SS.1 / AU.7).** |
 | SC.5 | Embedding batches (A12) | Add `Ingestion:EmbeddingBatchSize` (default 32) and embed each document's chunks in bounded batches. |
 | SC.6 | URL / file-path checks (A11) | Store `ETag` / `Last-Modified` and send `If-None-Match` / `If-Modified-Since`; a `304` skips the download. Add `LastCheckedUtc` and `Ingestion:UrlRecheckInterval` so each cycle rechecks only the due URLs, capped per cycle. Enforce a maximum response size. Apply the same rules to web-served files (RF.5). |
@@ -751,10 +753,10 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 | SS.1 | EF migrations | **COMPLETE:** PostgreSQL-only baseline migration for admin settings, pending commands, sync state and Data Protection keys. The `--init` command runs migrations; web and worker hosts do not mutate schema. This is also the AU.7 schema foundation. |
 | SS.2 | Provider switch (A4) | **COMPLETE:** runtime shared state uses PostgreSQL under `State:ConnectionString`; SQLite remains only as a read-only source for `--import-sqlite <path>`. The importer transactionally copies settings, watermarks, URL validators and pending commands, and refuses a non-empty target. |
 | SS.3 | Data Protection keys | **COMPLETE:** `PersistKeysToDbContext` shares keys across replicas. The importer loads sibling `dp-keys/key-*.xml` files; integration tests confirm the imported key decrypts the saved SQL connection string. |
-| SS.4 | Caching | **PARTIAL:** system instructions and source mappings stored in admin settings use in-process `HybridCache` with a 30-second TTL and write invalidation. Cache coverage for role mappings follows the AU identity/group mapping implementation, which is externally blocked. |
+| SS.4 | Caching | **IMPLEMENTED for current scope:** system instructions and source mappings stored in admin settings use in-process `HybridCache` with a 30-second TTL and write invalidation. Role-mapping caching is outside the current scope. |
 | SS.5 | Docker Compose | **COMPLETE:** PostgreSQL is pinned, volume-backed and password-secret protected. Runtime app containers no longer mount SQLite state; the legacy volume is mounted read-only by the opt-in migration profile. |
 | SS.6 | Tests | **COMPLETE:** Testcontainers PostgreSQL integration tests cover migrations, watermarks/URL validators, SQLite state import, Data Protection key import/secret decryption, and refusal to overwrite initialized state. |
-| SS.7 | Growth | **PARTLY COMPLETE:** SW.1 introduced conversations and a 90-day inactivity cleanup. Monthly partitioning and audit-table retention remain pending AU.8 and measured volume; the peak write rate is about 35-50 inserts/s (`solution-design.md` section 9.6). |
+| SS.7 | Growth | **PARTLY COMPLETE:** SW.1 introduced conversations and a 90-day inactivity cleanup. Monthly partitioning remains pending measured volume; the peak write rate is about 35-50 inserts/s (`solution-design.md` section 9.6). The former audit-table dependency is outside the current scope. |
 
 ### Stage SW - Scale-out web tier
 
@@ -772,11 +774,11 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 | Step | Area | Task |
 |---|---|---|
 | SI.1 | Work queue | **COMPLETE:** PostgreSQL `IngestionWorkItems` and `IIngestionQueue` support parameterized enqueue/coalescing, `SKIP LOCKED` batch claims, expiring leases with per-claim fencing tokens, completion, retry/backoff state and dead-lettering. PostgreSQL tests verify coalescing before and during claims, concurrent claiming, lease recovery/stale-token rejection, retries and permanent failures. Detector/processor integration follows in SI.2-SI.4. |
-| SI.2 | Worker roles (A6) | **PARTIAL:** `Detector` and `Processor` roles are implemented. `All` remains the legacy inline pipeline until safe queue composition is complete. |
-| SI.3 | Detector | **PARTIAL:** A PostgreSQL advisory lock elects a detector. Blob changes and final watermarks are transactionally queued; URL checks use bounded keyset pages. Queue writes use the lock-holding session without reconnecting, and tests reject stale writes after session termination. Do not mix older unfenced detector versions during rollout. Full process/network failover testing and URL row identity reconciliation remain pending. |
-| SI.4 | Processor | **PARTIAL:** Queue processors acquire a PostgreSQL session advisory lock per mapping/source key before side effects, then revalidate the claim after waiting. This serializes lease-reclaimed work across updated processor replicas; lock waits are bounded by the claim duration and expired waiters skip without processing. Locks must use direct PostgreSQL access or session pooling, and old unfenced processor binaries must be drained before rollout. This is not an atomic fence at Qdrant: if the lock session is lost while the old process continues an in-flight vector call, overlap is still possible. Process/network failover and ambiguous outcomes remain pending. Handle blob and URL upserts and blob deletes; URL deletes/missing rows are dead-lettered until previous URL identity is available. Typed extraction failure classification remains pending. |
+| SI.2 | Worker roles (A6) | **IMPLEMENTED:** `Detector` and `Processor` roles are implemented; `All` (`QueuedAllIngestionRunner`) runs admin commands → detector → queue processor each cycle. The legacy inline `IngestionRunner` was removed. |
+| SI.3 | Detector | **PARTIAL:** A PostgreSQL advisory lock elects a detector. Blob changes and final watermarks are transactionally queued; URL checks use bounded keyset pages. Queue writes use the lock-holding session without reconnecting, and tests reject stale writes after session termination. Do not mix older unfenced detector versions during rollout. URL row identity is reconciled: PostgreSQL `UrlRowSyncState` records each mapping row's current URL and content hash, and the detector uses it to decide revalidation. Full process/network failover testing remains pending. |
+| SI.4 | Processor | **PARTIAL:** Queue processors acquire a PostgreSQL session advisory lock per mapping/source key before side effects, then revalidate the claim after waiting. This serializes lease-reclaimed work across updated processor replicas; lock waits are bounded by the claim duration and expired waiters skip without processing. Locks must use direct PostgreSQL access or session pooling, and old unfenced processor binaries must be drained before rollout. This is not an atomic fence at Qdrant: if the lock session is lost while the old process continues an in-flight vector call, overlap is still possible. Process/network failover and ambiguous outcomes remain pending. Handle blob and URL upserts, blob deletes and URL deletes. URL deletes, or upserts whose source row is missing, remove the row state and delete the URL's vectors only when no other tracked row uses that URL; a URL change ingests the new URL, then removes the old URL's vectors if unused. Invalid data/URLs and HTTP 4xx (except 408/429) are permanent failures; a 304 without a stored hash is transient. Typed extraction failure classification remains pending. |
 | SI.5 | Admin commands | **PENDING:** Move commands to work items, implement selected-source snapshots, and use the SR.3 alias rebuild for reset. Current reset still deletes the live collection; selected-source payloads are rejected and left pending. |
-| SI.6 | Admin UI | **PARTIAL:** Queue pending, claimed and dead-lettered counts, oldest-pending age and a refreshable read-only list of the latest 100 dead-lettered queue items are shown, alongside counts of stored document statuses. Document counts do not represent all source records, pending work or URL ingestion. A PostgreSQL index supports the queue list ordering; its migration creates the index non-concurrently and can block writes, so plan a maintenance window for an existing large queue. Queue dead-letter retry and purge and comprehensive source-status coverage remain pending. The admin page is not authenticated and must not be publicly exposed or used with protected production data. |
+| SI.6 | Admin UI | **PARTIAL:** Queue pending, claimed and dead-lettered counts, oldest-pending age and a refreshable read-only list of the latest 100 dead-lettered queue items are shown, alongside counts of stored document statuses. Document counts do not represent all source records, pending work or URL ingestion. A PostgreSQL index supports the queue list ordering; its migration creates the index non-concurrently and can block writes, so plan a maintenance window for an existing large queue. Each dead-lettered item has **Requeue** and **Discard** actions (available in `All` mode). Requeue resets the item to `Pending` with zero attempts; when a newer pending, claimed or completed item exists for the same mapping/source (or the pending unique index rejects the update), the dead letter is closed as superseded instead. Discard closes the item and keeps its last error. PostgreSQL tests cover requeue, superseded requeue, not-found and discard. Comprehensive source-status coverage remains pending. The admin page is not authenticated and must not be publicly exposed or used with protected production data. |
 | SI.7 | Docker Compose | No new service for the queue (it is in PostgreSQL). Split the worker into `rag-ingestion-detector` (1) and `rag-ingestion-processor` (`deploy.replicas` N). The `tika` service (DF.13) gets `deploy.replicas` sized from the DF capacity estimate; Compose's internal DNS spreads requests across them. |
 | SI.8 | Tests | **PARTIAL:** PostgreSQL tests cover concurrent claims, expired leases, retries, coalescing, advisory-lock exclusion and handoff, stale-write rejection after forced lock-session termination, rollback when the watermark statement fails, and rollback/replay after session termination while the watermark statement is blocked before commit. A PostgreSQL/Qdrant integration test simulates an abandoned blob claim after successful vector writes and verifies replay without duplicate points. The stale-processor regression test pauses a processor during embedding, expires and reclaims its claim, then verifies that the per-source session lock makes the successor wait and that the newest queued version ultimately owns the Qdrant vector and document status. It uses fake SQL source and embeddings. Worker unit tests verify expired claims are skipped after lock waits, lock waits time out at the claim lease, and partial upsert failure is isolated. Lock-session loss during an in-flight external call, actual process/network failover, ambiguous commit outcomes, and cross-replica rollout remain unverified. |
 
@@ -880,6 +882,8 @@ Stages ST, SC (except SC.4), SO and SR.1-SR.2 have no new infrastructure depende
 | RF-D6 | **Change detection is chosen per mapping:** change tracking (tables), a modified-date or `rowversion` column, or a scheduled full scan with row hashes (views and small tables). | Views and many legacy tables cannot use change tracking. |
 
 ### Steps
+
+**Current scope override:** Ignore references to ACL settings, user-based access, Admin-only enforcement and audit in RF.1-RF.8 below. RF.9 is not an active task. The source identity, validation, bounded download and record-linkage requirements remain applicable.
 
 | Step | Task | Details |
 |---|---|---|
@@ -1128,6 +1132,8 @@ Tika is stateless, so capacity is added with replicas (`deploy.replicas` in Comp
 ---
 
 ## Sequence Summary (High-Level Order)
+
+> **Historical sequence:** The current sequence is in the [progress tracker](./progress-tracker.md). AU, AC, SQ and RF.9 mentioned below are superseded and are not dependencies.
 
 1. **Phase 0** � Shared contracts. ? **Complete**
 2. **Phase 1** - Qdrant wiring. **Complete**

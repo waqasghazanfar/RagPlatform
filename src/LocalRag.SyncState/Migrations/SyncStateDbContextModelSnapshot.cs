@@ -256,6 +256,49 @@ namespace LocalRag.SyncState.Migrations
                     b.ToTable("TableSyncStates");
                 });
 
+            modelBuilder.Entity("LocalRag.SyncState.UrlRowSyncState", b =>
+                {
+                    b.Property<string>("MappingScope")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("TableName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("RowKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("ContentHash")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("ETag")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset?>("LastCheckedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("LastModifiedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LastSyncedUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Url")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.HasKey("MappingScope", "TableName", "RowKey");
+
+                    b.HasIndex("MappingScope", "Url");
+
+                    b.ToTable("UrlRowSyncStates");
+                });
+
             modelBuilder.Entity("LocalRag.SyncState.UrlSyncState", b =>
                 {
                     b.Property<string>("Url")

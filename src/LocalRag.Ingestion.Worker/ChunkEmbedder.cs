@@ -41,12 +41,13 @@ public sealed class ChunkEmbedder
         string label,
         string sourceVersion,
         string text,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? sourceScope = null)
     {
         var chunks = _chunker.Chunk(text);
         if (chunks.Count == 0)
         {
-            await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken).ConfigureAwait(false);
+            await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken, sourceScope).ConfigureAwait(false);
             return;
         }
 
@@ -59,6 +60,7 @@ public sealed class ChunkEmbedder
                 ChunkId = $"{chunkIdPrefix}-{batchStart + index}",
                 SourceType = sourceType,
                 SourceKey = sourceKey,
+                SourceScope = sourceScope,
                 SourceVersion = sourceVersion,
                 Position = batchStart + index,
                 Text = chunk,
@@ -68,9 +70,12 @@ public sealed class ChunkEmbedder
             await _vectorStore.UpsertAsync(metadata, embeddings, cancellationToken).ConfigureAwait(false);
         }
 
-        await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken).ConfigureAwait(false);
+        await _vectorStore.DeleteBySourceAsync(sourceKey, sourceVersion, cancellationToken, sourceScope).ConfigureAwait(false);
     }
 
-    public Task DeleteBySourceAsync(string sourceKey, CancellationToken cancellationToken = default) =>
-        _vectorStore.DeleteBySourceAsync(sourceKey, cancellationToken: cancellationToken);
+    public Task DeleteBySourceAsync(
+        string sourceKey,
+        CancellationToken cancellationToken = default,
+        string? sourceScope = null) =>
+        _vectorStore.DeleteBySourceAsync(sourceKey, cancellationToken: cancellationToken, sourceScope: sourceScope);
 }

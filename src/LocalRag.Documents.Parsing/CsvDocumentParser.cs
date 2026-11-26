@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using CsvHelper;
 
@@ -17,7 +16,9 @@ public sealed class CsvDocumentParser : IDocumentParser
 
         using var stream = new MemoryStream(content);
         using var reader = new StreamReader(stream);
-        using var csv = new CsvReader(reader, CultureInfo.InvariantCulture);
+        using var csv = CsvReader.Create(
+            reader,
+            CsvReaderOptions.Default with { Separator = ',', HasHeader = false });
 
         var isHeaderRow = true;
         var columnCount = 0;
@@ -26,11 +27,14 @@ public sealed class CsvDocumentParser : IDocumentParser
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var row = csv.Parser.Record;
-            if (row is null || row.Length == 0)
+            if (csv.FieldCount == 0)
             {
                 continue;
             }
+
+            var row = Enumerable.Range(0, csv.FieldCount)
+                .Select(csv.GetString)
+                .ToArray();
 
             AppendMarkdownRow(text, row);
 

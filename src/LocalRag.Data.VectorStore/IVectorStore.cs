@@ -34,7 +34,8 @@ public interface IVectorStore
     Task DeleteBySourceAsync(
         string sourceKey,
         string? exceptVersion = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? sourceScope = null);
 
     /// <summary>
     /// Returns the <paramref name="topK"/> most similar chunks to
