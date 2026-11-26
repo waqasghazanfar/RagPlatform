@@ -27,6 +27,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
     private readonly IPendingCommandStore? _commands;
     private readonly IIndexGenerationStore? _indexGenerations;
     private readonly IndexGenerationContext? _generationContext;
+    private readonly ISqlRecordFileStateStore? _recordFileStates;
 
     public const string FullScanVersion = "fullscan";
 
@@ -44,7 +45,8 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         IIngestionLifecycleLock? lifecycleLock = null,
         IPendingCommandStore? commands = null,
         IIndexGenerationStore? indexGenerations = null,
-        IndexGenerationContext? generationContext = null)
+        IndexGenerationContext? generationContext = null,
+        ISqlRecordFileStateStore? recordFileStates = null)
     {
         _sources = sources;
         _sql = sql;
@@ -60,6 +62,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         _commands = commands;
         _indexGenerations = indexGenerations;
         _generationContext = generationContext;
+        _recordFileStates = recordFileStates;
         if (_options.ChangePageSize is < 1 or > SqlRepositoryOptions.MaximumBlobBatchSize)
         {
             throw new ArgumentOutOfRangeException(
@@ -122,8 +125,31 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
             {
                 await DetectDueFileRechecksAsync(mapping, lease, cancellationToken).ConfigureAwait(false);
             }
+            else if (mapping.ContentKind == IngestionContentKind.SqlRecord && mapping.RecordFileColumns.Count > 0)
+            {
+                await DetectDueRecordFileRechecksAsync(mapping, lease, cancellationToken).ConfigureAwait(false);
+            }
         }
 
+    }
+
+    private async Task DetectDueRecordFileRechecksAsync(
+        IngestionSourceMapping mapping,
+        IIngestionDetectionStore detectionStore,
+        CancellationToken cancellationToken)
+    {
+        var store = _recordFileStates ?? throw new InvalidOperationException("The SQL record file-state store is not available.");
+        var now = DateTimeOffset.UtcNow;
+        var dueKeys = await store.GetDueRecordKeysAsync(
+            IngestionSourceIdentity.GetScope(mapping), mapping.TableName, now - _options.UrlRecheckInterval,
+            _options.UrlMaxChecksPerCycle, cancellationToken).ConfigureAwait(false);
+        if (dueKeys.Count > 0)
+        {
+            var version = FileRecheckVersionPrefix + now.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            await EnqueueInBatchesAsync(detectionStore,
+                dueKeys.Select(key => new DetectedIngestionWorkItem(mapping.TableName, key, version, IngestionWorkOperation.Upsert)).ToArray(),
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task<IDisposable?> EnterGenerationAsync(CancellationToken cancellationToken)

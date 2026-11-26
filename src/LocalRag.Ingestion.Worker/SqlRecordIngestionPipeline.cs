@@ -5,6 +5,8 @@ using LocalRag.Data.Sql;
 using LocalRag.Documents.Parsing;
 using LocalRag.Shared;
 using LocalRag.SyncState;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace LocalRag.Ingestion.Worker;
 
@@ -14,7 +16,11 @@ public sealed class SqlRecordIngestionPipeline(
     ChunkEmbedder embedder,
     IDocumentIngestionStatusStore statuses,
     ISqlRecordScanStore? scanStore = null,
-    ISqlKeylessRecordStore? keylessStore = null) : IIngestionWorkItemProcessor
+    ISqlKeylessRecordStore? keylessStore = null,
+    FileLinkIngestionPipeline? filePipeline = null,
+    ISqlRecordFileStateStore? fileStates = null,
+    IOptions<IngestionOptions>? options = null,
+    ILogger<SqlRecordIngestionPipeline>? logger = null) : IIngestionWorkItemProcessor
 {
     public async Task<IngestionProcessingResult> ProcessQueuedAsync(
         IngestionSourceMapping mapping,
@@ -25,6 +31,10 @@ public sealed class SqlRecordIngestionPipeline(
         if (workItem.Operation == IngestionWorkOperation.Delete)
         {
             await embedder.DeleteBySourceAsync(workItem.SourceKey, cancellationToken, scope).ConfigureAwait(false);
+            if (mapping.RecordFileColumns.Count > 0)
+            {
+                await RequireFileStates().DeleteRecordAsync(scope, mapping.TableName, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
+            }
             await statuses.DeleteAsync(mapping.TableName, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
             return IngestionProcessingResult.Success;
         }
@@ -37,6 +47,14 @@ public sealed class SqlRecordIngestionPipeline(
         if (string.IsNullOrEmpty(mapping.SchemaName) || string.IsNullOrEmpty(mapping.ObjectName))
         {
             throw new InvalidOperationException("The selected SQL record mapping has no schema or table name.");
+        }
+
+        mapping.GetRecordReadColumns();
+        if (mapping.RecordFileColumns.Count > 0)
+        {
+            await reader.ValidateFileColumnsAsync(
+                mapping.SchemaName, mapping.ObjectName,
+                mapping.RecordFileColumns.Select(binding => binding.Column).ToArray(), cancellationToken).ConfigureAwait(false);
         }
 
         IReadOnlyDictionary<string, string?>? record;
@@ -62,6 +80,10 @@ public sealed class SqlRecordIngestionPipeline(
         if (record is null)
         {
             await embedder.DeleteBySourceAsync(workItem.SourceKey, cancellationToken, scope).ConfigureAwait(false);
+            if (mapping.RecordFileColumns.Count > 0)
+            {
+                await RequireFileStates().DeleteRecordAsync(scope, mapping.TableName, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
+            }
             await statuses.DeleteAsync(mapping.TableName, workItem.SourceKey, cancellationToken).ConfigureAwait(false);
             return IngestionProcessingResult.Success;
         }
@@ -126,7 +148,8 @@ public sealed class SqlRecordIngestionPipeline(
 
         if (content.Length == 0)
         {
-            await embedder.DeleteBySourceAsync(workItem.SourceKey, cancellationToken, scope).ConfigureAwait(false);
+            await embedder.DeleteBySourceAsync(workItem.SourceKey, cancellationToken, scope,
+                mapping.RecordFileColumns.Count > 0 ? "record" : null).ConfigureAwait(false);
         }
         else
         {
@@ -144,8 +167,63 @@ public sealed class SqlRecordIngestionPipeline(
                 record: recordMetadata).ConfigureAwait(false);
         }
 
+        List<string> errors = [];
+        var permanent = false;
+        foreach (var binding in mapping.RecordFileColumns)
+        {
+            if (!record.TryGetValue(binding.Column, out var link))
+            {
+                throw new InvalidDataException($"File link column '{binding.Column}' was not returned by the SQL record reader.");
+            }
+
+            try
+            {
+                var error = await RequireFilePipeline().ProcessPartAsync(
+                    mapping, scope, workItem.SourceKey, binding, link, record, recordMetadata, recordHeader, cancellationToken)
+                    .ConfigureAwait(false);
+                if (error is not null)
+                {
+                    errors.Add($"{binding.Column}: {error}");
+                    permanent = true;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                logger?.LogWarning("File part {Column} of {TableName}/{RecordKey} failed: {ErrorType}: {Error}",
+                    binding.Column, mapping.TableName, workItem.SourceKey, exception.GetType().Name, exception.Message);
+                errors.Add($"{binding.Column}: {exception.GetType().Name}: {exception.Message}");
+                permanent |= FileLinkIngestionPipeline.IsPermanentFailure(exception);
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            var error = string.Join("; ", errors);
+            await statuses.RecordFailureAsync(mapping.TableName, workItem.SourceKey, sourceVersion, error,
+                permanent ? 1 : options?.Value.MaxDocumentAttempts ?? new IngestionOptions().MaxDocumentAttempts,
+                cancellationToken).ConfigureAwait(false);
+            return new IngestionProcessingResult(false, permanent, error);
+        }
+
+        if (workItem.SourceVersion.StartsWith(IngestionDetectorRunner.FileRecheckVersionPrefix, StringComparison.Ordinal) &&
+            scanStore is not null)
+        {
+            sourceVersion = await scanStore.GetIndexedVersionAsync(mapping.TableName, workItem.SourceKey, cancellationToken)
+                .ConfigureAwait(false) ?? sourceVersion;
+        }
+
         await statuses.MarkIndexedAsync(mapping.TableName, workItem.SourceKey, sourceVersion, cancellationToken)
             .ConfigureAwait(false);
         return IngestionProcessingResult.Success;
     }
+
+    private ISqlRecordFileStateStore RequireFileStates() =>
+        fileStates ?? throw new InvalidOperationException("The SQL record file-state store is not available.");
+
+    private FileLinkIngestionPipeline RequireFilePipeline() =>
+        filePipeline ?? throw new InvalidOperationException("The SQL record file pipeline is not available.");
 }

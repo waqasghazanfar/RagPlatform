@@ -23,6 +23,8 @@ public sealed class PendingCommandProcessor
     private readonly IIngestionLifecycleLock? _lifecycleLock;
     private readonly IIndexGenerationStore? _indexGenerations;
     private readonly IndexGenerationContext? _generationContext;
+    private readonly FileSourceRegistry? _fileSources;
+    private readonly ISqlRecordReader? _recordReader;
 
     public PendingCommandProcessor(
         IPendingCommandStore commands,
@@ -33,7 +35,9 @@ public sealed class PendingCommandProcessor
         ISqlDatabaseIdentityProvider? databaseIdentity = null,
         IIngestionLifecycleLock? lifecycleLock = null,
         IIndexGenerationStore? indexGenerations = null,
-        IndexGenerationContext? generationContext = null)
+        IndexGenerationContext? generationContext = null,
+        FileSourceRegistry? fileSources = null,
+        ISqlRecordReader? recordReader = null)
     {
         _commands = commands;
         _vectorStore = vectorStore;
@@ -44,6 +48,8 @@ public sealed class PendingCommandProcessor
         _lifecycleLock = lifecycleLock;
         _indexGenerations = indexGenerations;
         _generationContext = generationContext;
+        _fileSources = fileSources;
+        _recordReader = recordReader;
     }
 
     public async Task ProcessAsync(CancellationToken cancellationToken = default)
@@ -160,6 +166,32 @@ public sealed class PendingCommandProcessor
         if (database.ServerName != selection.ServerName || database.DatabaseName != selection.DatabaseName)
         {
             throw new InvalidOperationException("The worker's SQL database differs from the database used to select sources.");
+        }
+
+        foreach (var mapping in selection.Sources.Where(mapping => mapping.RecordFileColumns.Count > 0))
+        {
+            if (mapping.ContentKind != IngestionContentKind.SqlRecord ||
+                string.IsNullOrWhiteSpace(mapping.SchemaName) || string.IsNullOrWhiteSpace(mapping.ObjectName))
+            {
+                throw new InvalidOperationException("File columns require a valid SQL record mapping.");
+            }
+
+            mapping.GetRecordReadColumns();
+            foreach (var binding in mapping.RecordFileColumns)
+            {
+                if (_fileSources is null || !_fileSources.TryGet(binding.FileSource, out _))
+                {
+                    throw new InvalidOperationException($"File source '{binding.FileSource}' is not configured on the worker.");
+                }
+            }
+
+            if (_recordReader is null)
+            {
+                throw new InvalidOperationException("The worker cannot validate SQL record file columns.");
+            }
+
+            await _recordReader.ValidateFileColumnsAsync(mapping.SchemaName, mapping.ObjectName,
+                mapping.RecordFileColumns.Select(binding => binding.Column).ToArray(), cancellationToken).ConfigureAwait(false);
         }
 
         await ResetIndexAsync(cancellationToken).ConfigureAwait(false);

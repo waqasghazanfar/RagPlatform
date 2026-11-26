@@ -9,6 +9,55 @@ namespace LocalRag.Ingestion.Worker.Tests;
 public sealed class IngestionOptionsValidatorTests
 {
     [Fact]
+    public void AddIngestion_BindsAndValidatesSqlRecordFileColumns()
+    {
+        using var provider = BuildProvider(new Dictionary<string, string?>
+        {
+            ["Ingestion:FileSources:Legacy:BaseUrl"] = "https://legacy.example/files",
+            ["Ingestion:Sources:0:TableName"] = "dbo.CaseFiles",
+            ["Ingestion:Sources:0:KeyColumn"] = "CaseId",
+            ["Ingestion:Sources:0:SourceColumn"] = "record",
+            ["Ingestion:Sources:0:ContentKind"] = "SqlRecord",
+            ["Ingestion:Sources:0:CitationLabelTemplate"] = "{KeyValue}",
+            ["Ingestion:Sources:0:RecordFileColumns:0:Column"] = "FilePath",
+            ["Ingestion:Sources:0:RecordFileColumns:0:FileSource"] = "legacy",
+        });
+
+        var mapping = Assert.Single(provider.GetRequiredService<IOptions<IngestionOptions>>().Value.Sources);
+        Assert.Equal("FilePath", Assert.Single(mapping.RecordFileColumns).Column);
+        Assert.Equal(["FilePath"], mapping.GetRecordReadColumns());
+    }
+
+    [Fact]
+    public void Validate_RejectsUnknownOrDuplicateSqlRecordFileSources()
+    {
+        var options = new IngestionOptions
+        {
+            Sources =
+            [
+                new IngestionSourceMapping
+                {
+                    TableName = "Cases", KeyColumn = "Id", SourceColumn = "record",
+                    ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+                    RecordFileColumns =
+                    [
+                        new() { Column = "Path", FileSource = "missing" },
+                        new() { Column = "Path", FileSource = "missing" },
+                    ],
+                },
+            ],
+        };
+        AssertFails(options, "unique column name");
+        options = new IngestionOptions { Sources = [new IngestionSourceMapping
+        {
+            TableName = "Cases", KeyColumn = "Id", SourceColumn = "record",
+            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+            RecordFileColumns = [new() { Column = "Path", FileSource = "missing" }],
+        }] };
+        AssertFails(options, "unknown file source");
+    }
+
+    [Fact]
     public void Validate_AcceptsAFileLinkMappingBoundToAConfiguredSource()
     {
         var result = new IngestionOptionsValidator().Validate(null, Options(Source(), fileSource: "legacy"));

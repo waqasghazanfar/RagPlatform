@@ -86,6 +86,34 @@ public class PendingCommandProcessorTests
     }
 
     [Fact]
+    public async Task ApplySourceSelection_RejectsUnknownFileSourceBeforeReset()
+    {
+        var commands = new FakePendingCommandStore();
+        commands.Enqueue(PendingCommandType.ApplySourceSelection, "request-1");
+        var settings = new FakeSettingsStore();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.Items", SchemaName = "dbo", ObjectName = "Items",
+            KeyColumn = "Id", SourceColumn = "record", ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{KeyValue}",
+            RecordFileColumns = [new() { Column = "Path", FileSource = "missing" }],
+        };
+        settings.Values[AdminSettingKeys.PendingSourceSelection] = JsonSerializer.Serialize(
+            new PendingSourceSelection("request-1", [mapping], "server", "database"));
+        var vectors = new FakeVectorStore();
+        var state = new FakeSyncStateStore();
+        var processor = new PendingCommandProcessor(commands, vectors, state, NullLogger<PendingCommandProcessor>.Instance,
+            settings, new FakeDatabaseIdentity());
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => processor.ProcessAsync());
+
+        Assert.Contains("not configured", error.Message);
+        Assert.Equal(0, vectors.DeleteCount);
+        Assert.Equal(0, state.ClearCount);
+        Assert.False(commands.AllProcessed);
+    }
+
+    [Fact]
     public async Task ApplySourceSelection_SupersededRequestDoesNotResetIndex()
     {
         var commands = new FakePendingCommandStore();

@@ -481,7 +481,7 @@ public sealed class FileLinkIngestionPipelineTests
         public Task ClearAllAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
-    private sealed class FakeSqlRepository : ISqlRepository
+    internal sealed class FakeSqlRepository : ISqlRepository
     {
         public Dictionary<string, string?> Links { get; } = new(StringComparer.Ordinal);
 

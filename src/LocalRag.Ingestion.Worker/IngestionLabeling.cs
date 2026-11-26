@@ -18,11 +18,16 @@ public static class IngestionLabeling
         IngestionSourceMapping mapping,
         string key,
         IReadOnlyDictionary<string, string?> record) =>
-        RenderTemplate(mapping.CitationLabelTemplate, mapping, key, null, record);
+        RenderTemplate(mapping.CitationLabelTemplate, mapping, key,
+            mapping.RecordFileColumns.Count > 0 ? "" : null, record);
 
     /// <summary>File-link mappings: also resolves <c>{FileName}</c> to the downloaded file's name.</summary>
     public static string BuildLabel(IngestionSourceMapping mapping, string key, string fileName) =>
         RenderTemplate(mapping.CitationLabelTemplate, mapping, key, fileName, null);
+
+    public static string BuildLabel(
+        IngestionSourceMapping mapping, string key, string fileName, IReadOnlyDictionary<string, string?> record) =>
+        RenderTemplate(mapping.CitationLabelTemplate, mapping, key, fileName, record);
 
     public static string? BuildRecordHeader(
         IngestionSourceMapping mapping,

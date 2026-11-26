@@ -44,8 +44,10 @@ The worker's source mappings are configured through worker settings/environment 
 Mappings can use schema-qualified tables (`Production.ProductDescription`). Content kinds are `PdfBlob`, `WordBlob`, `Excel`, `Csv`, `Image` (`VARBINARY` columns), `Url`, `Text` for text, HTML or XML columns (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`), and `FileLink` for a column holding a file path or link; markup is stripped and `NULL` or empty values are skipped, not failed.
 
 The Admin page can browse visible SQL Server tables and columns, select content
-columns and optional metadata columns independently, and stage one `SqlRecord`
-mapping per table. An optional record-header template (for example
+columns and optional metadata columns independently, enter a worker file-source
+ID next to each file-link column, and stage one `SqlRecord` mapping per table.
+The worker validates each file source and SQL character type before a staged
+selection resets the index. An optional record-header template (for example
 `Case {CaseNumber} - {Title}`) is prepended to embedding input only; selected
 metadata is stored with each chunk and is capped at 2 KiB of serialized UTF-8
 JSON per record. Confirm
@@ -70,7 +72,7 @@ as hex, not parsed as documents. Tables without change tracking are scanned
 repeatedly and unchanged records are skipped by hash, which can be expensive
 on large tables. Invalid saved source selections stop ingestion rather than
 fall back to configured mappings. Run the worker's `--init` after upgrading to
-apply the keyless-record and index-generation state migrations before starting
+apply the keyless-record, index-generation and file-part state migrations before starting
 either host.
 The separate live order-lookup tools currently target AdventureWorks; they do
 not make ingestion dependent on that schema. Only SQL Server is supported.
@@ -98,6 +100,17 @@ A `FileLink` mapping names a file source; the worker resolves each record's link
 - Links may be relative paths, backslash paths, or UNC or drive paths covered by `StripPrefixes`; each path segment is decoded once and percent-encoded as UTF-8, so Urdu and Arabic file names work. Traversal (`..`), other schemes, control characters, query strings (unless `AllowQueryString`) and absolute URLs (unless `AllowAbsoluteUrls`, and then only to `AllowedHosts`, which default to the base URL's host) are rejected as `InvalidLink`.
 - `Auth:Mode` is `None`, `Basic` (`UserName` plus `Password` or `PasswordFile`) or `Header` (`HeaderName` plus `HeaderValue` or `HeaderValueFile`); credentials require an HTTPS `BaseUrl` and are never sent over plain HTTP, so an allowed absolute `http://` link fails as `InvalidLink`. Windows and forms login are not implemented yet. The worker refuses to start when a configured file source or file-link mapping is invalid.
 - Redirects are followed only to allowed hosts (at most three). A redirect to a login page or an HTML page is reported as `LoginPage` (other markup, such as XML or SVG files, is indexed as text); `401`/`403` as `AccessDenied`; `404`/`410` as `FileNotFound`. These failures keep what is already indexed; the record's chunks are removed when its link changes to a file that cannot be fetched, when its link is emptied, or when the file is missing on `Ingestion:FileMissingDeleteAfter` (default 2) consecutive checks. A file that cannot be parsed stays reported as failed, without being parsed again, until it changes. Indexed files are rechecked with conditional requests every `Ingestion:UrlRecheckInterval` (default 24 hours). `Ingestion:MaxFileBytes` (default 100 MiB) and `Ingestion:FileDownloadTimeout` (default 10 minutes) bound each download.
+
+For a `SqlRecord`, use `RecordFileColumns` instead of `FileSource`, for example
+`"RecordFileColumns": [{"Column": "FirstPath", "FileSource": "legacy"}, {"Column": "SecondPath", "FileSource": "legacy"}]`.
+Each file is replaced or deleted independently; the selected text fields remain
+one combined part. Rechecks select a bounded page of due file states and queue
+distinct records; processing a queued record checks all of its file columns, so
+the number of downloads can exceed `UrlMaxChecksPerCycle` when records have
+multiple files. Metadata or header changes force an unconditional download and
+re-extraction to avoid stale context (including OCR); if that fails, the stale
+file part is removed until it can be reindexed. The extracted-text cache needed
+to avoid that work is not implemented.
 
 ## 4a. Test with the AdventureWorks sample database
 

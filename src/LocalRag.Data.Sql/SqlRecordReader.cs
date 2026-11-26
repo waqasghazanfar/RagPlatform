@@ -20,6 +20,9 @@ public interface ISqlRecordReader
 
     IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ScanKeylessAsync(
         string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default);
+
+    Task ValidateFileColumnsAsync(
+        string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default);
 }
 
 public sealed class SqlRecordReader(
@@ -47,6 +50,39 @@ public sealed class SqlRecordReader(
 
     public static bool IsMetadataSupportedType(string dataType) =>
         IsSupportedType(dataType) && !BinaryTypes.Contains(dataType);
+
+    public static bool IsFileLinkSupportedType(string dataType) =>
+        dataType.Equals("char", StringComparison.OrdinalIgnoreCase) ||
+        dataType.Equals("nchar", StringComparison.OrdinalIgnoreCase) ||
+        dataType.Equals("varchar", StringComparison.OrdinalIgnoreCase) ||
+        dataType.Equals("nvarchar", StringComparison.OrdinalIgnoreCase) ||
+        dataType.Equals("text", StringComparison.OrdinalIgnoreCase) ||
+        dataType.Equals("ntext", StringComparison.OrdinalIgnoreCase);
+
+    public async Task ValidateFileColumnsAsync(
+        string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(schema);
+        ArgumentException.ThrowIfNullOrEmpty(table);
+        ArgumentNullException.ThrowIfNull(columns);
+        var connectionString = await connectionStrings.GetConnectionStringAsync(cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            throw new InvalidOperationException("No SQL Server connection string is configured.");
+        }
+
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        var definitions = await GetDefinitionsAsync(connection, schema, table, cancellationToken).ConfigureAwait(false);
+        ValidateColumns(definitions, columns);
+        foreach (var column in columns)
+        {
+            if (!IsFileLinkSupportedType(definitions[column].DataType))
+            {
+                throw new NotSupportedException($"File link column '{column}' must have a SQL character type.");
+            }
+        }
+    }
 
     public async Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
         string schema,

@@ -271,6 +271,9 @@ public sealed class BlobIngestionPipelineTests
 
     private sealed class FakeRecordReader(IReadOnlyDictionary<string, string?>? value) : ISqlRecordReader
     {
+        public Task ValidateFileColumnsAsync(string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public string? LastKey { get; private set; }
         public IReadOnlyDictionary<string, string>? LastKeyValues { get; private set; }
         public IReadOnlyList<string>? LastColumns { get; private set; }

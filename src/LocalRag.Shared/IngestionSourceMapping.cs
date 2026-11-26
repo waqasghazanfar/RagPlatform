@@ -63,6 +63,9 @@ public sealed class IngestionSourceMapping
     /// <summary>Selected scalar fields stored as record metadata and available to templates.</summary>
     public IReadOnlyList<string> RecordMetadataColumns { get; init; } = Array.Empty<string>();
 
+    /// <summary>File-link columns and the configured source used to resolve each link.</summary>
+    public IReadOnlyList<SqlRecordFileColumn> RecordFileColumns { get; init; } = Array.Empty<SqlRecordFileColumn>();
+
     /// <summary>Optional embedding-only header template with mapped-column placeholders.</summary>
     public string? RecordHeaderTemplate { get; init; }
 
@@ -80,7 +83,13 @@ public sealed class IngestionSourceMapping
 
     public IReadOnlyList<string> GetRecordReadColumns()
     {
-        var columns = RecordColumns.Concat(RecordMetadataColumns)
+        if (RecordFileColumns.Any(binding => string.IsNullOrWhiteSpace(binding.Column) || string.IsNullOrWhiteSpace(binding.FileSource)) ||
+            RecordFileColumns.Select(binding => binding.Column).Distinct(StringComparer.Ordinal).Count() != RecordFileColumns.Count)
+        {
+            throw new InvalidOperationException("Each SQL record file column must have a unique column name and a file source.");
+        }
+
+        var columns = RecordColumns.Concat(RecordMetadataColumns).Concat(RecordFileColumns.Select(binding => binding.Column))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         if (columns.Length is < 1 or > 1024)
@@ -90,4 +99,11 @@ public sealed class IngestionSourceMapping
 
         return columns;
     }
+}
+
+public sealed class SqlRecordFileColumn
+{
+    public required string Column { get; init; }
+
+    public required string FileSource { get; init; }
 }

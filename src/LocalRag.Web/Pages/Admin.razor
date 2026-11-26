@@ -54,13 +54,14 @@
     {
         <h6 class="mt-3">Columns: @_selectedTable.SchemaName.@_selectedTable.TableName</h6>
         <table class="table table-sm">
-            <thead><tr><th>Include as text</th><th>Metadata</th><th>Column</th><th>SQL type</th><th>Nullable</th><th>Primary key</th></tr></thead>
+            <thead><tr><th>Include as text</th><th>Metadata</th><th>File source ID (optional)</th><th>Column</th><th>SQL type</th><th>Nullable</th><th>Primary key</th></tr></thead>
             <tbody>
                 @foreach (var column in _columns.Take(SqlSchemaCatalog.PageSize))
                 {
                     <tr>
                         <td><input type="checkbox" checked="@_selectedColumnNames.Contains(column.Name)" @onchange="(args) => ToggleColumn(column.Name, args)" aria-label="@($"Select {column.Name}")" /></td>
                         <td><input type="checkbox" checked="@_selectedMetadataColumnNames.Contains(column.Name)" @onchange="(args) => ToggleMetadataColumn(column.Name, args)" aria-label="@($"Use {column.Name} as record metadata")" /></td>
+                        <td><input class="form-control form-control-sm" value="@FileSourceFor(column.Name)" @onchange="(args) => SetColumnFileSource(column.Name, args)" aria-label="@($"File source for {column.Name}")" /></td>
                         <td>@column.Name</td><td>@column.DataType</td><td>@(column.IsNullable ? "Yes" : "No")</td><td>@(column.IsPrimaryKey ? "Yes" : "No")</td>
                     </tr>
                 }
@@ -77,7 +78,7 @@
             <label class="form-label" for="recordHeaderTemplate">Optional record header template</label>
             <input id="recordHeaderTemplate" class="form-control" @bind="_recordHeaderTemplate"
                    placeholder="Case {CaseNumber} - {Title}" />
-            <small class="text-muted">Headers are added to embedding input only. Column placeholders may use any selected text or metadata column.</small>
+            <small class="text-muted">Headers are added to embedding input only. Column placeholders may use any selected text, metadata or file column. File source IDs must be configured on the worker.</small>
         </div>
     }
     @if (!string.IsNullOrEmpty(_schemaError))
@@ -113,6 +114,10 @@
                     @if (source.RecordMetadataColumns.Count > 0)
                     {
                         <span>, metadata <code>@string.Join(", ", source.RecordMetadataColumns)</code></span>
+                    }
+                    @if (source.RecordFileColumns.Count > 0)
+                    {
+                        <span>, files <code>@string.Join(", ", source.RecordFileColumns.Select(file => $"{file.Column} ({file.FileSource})"))</code></span>
                     }
                     @if (!string.IsNullOrWhiteSpace(source.RecordHeaderTemplate))
                     {
@@ -263,6 +268,7 @@
     private readonly Stack<int> _columnCursors = new();
     private readonly HashSet<string> _selectedColumnNames = new(StringComparer.Ordinal);
     private readonly HashSet<string> _selectedMetadataColumnNames = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _selectedFileSources = new(StringComparer.Ordinal);
     private bool _confirmSelectionReset;
     private bool _confirmConnectionReset;
     private bool _connectionPending;
@@ -423,6 +429,7 @@
         _selectedTable = table;
         _selectedColumnNames.Clear();
         _selectedMetadataColumnNames.Clear();
+        _selectedFileSources.Clear();
         _recordHeaderTemplate = "";
         _columnCursor = 0;
         _columnCursors.Clear();
@@ -485,9 +492,26 @@
         {
             _selectedMetadataColumnNames.Add(name);
         }
+
         else
         {
             _selectedMetadataColumnNames.Remove(name);
+        }
+    }
+
+    private string FileSourceFor(string column) =>
+        _selectedFileSources.TryGetValue(column, out var source) ? source : "";
+
+    private void SetColumnFileSource(string column, ChangeEventArgs args)
+    {
+        var source = args.Value?.ToString()?.Trim();
+        if (string.IsNullOrEmpty(source))
+        {
+            _selectedFileSources.Remove(column);
+        }
+        else
+        {
+            _selectedFileSources[column] = source;
         }
     }
 
@@ -553,11 +577,13 @@
             var keys = columns.Where(column => column.IsPrimaryKey).ToArray();
             var selected = columns.Where(column => _selectedColumnNames.Contains(column.Name)).ToArray();
             var metadata = columns.Where(column => _selectedMetadataColumnNames.Contains(column.Name)).ToArray();
+            var files = columns.Where(column => _selectedFileSources.ContainsKey(column.Name)).ToArray();
             var useContentIdentity = !SqlSchemaCatalog.IsUsablePrimaryKey(keys, out var encodeKey);
 
-            if (selected.Length == 0 || selected.Length != _selectedColumnNames.Count)
+            if (selected.Length + files.Length == 0 || selected.Length != _selectedColumnNames.Count ||
+                files.Length != _selectedFileSources.Count || metadata.Length != _selectedMetadataColumnNames.Count)
             {
-                _schemaError = "Select at least one current column from this table.";
+                _schemaError = "Select at least one current text or file column from this table.";
                 return;
             }
 
@@ -575,6 +601,14 @@
             if (unsupportedMetadata.Length > 0)
             {
                 _schemaError = $"Unsupported record metadata types: {string.Join(", ", unsupportedMetadata)}. Deselect them.";
+                return;
+            }
+
+            var unsupportedFiles = files.Where(column => !SqlRecordReader.IsFileLinkSupportedType(column.DataType))
+                .Select(column => column.Name).ToArray();
+            if (unsupportedFiles.Length > 0)
+            {
+                _schemaError = $"File link columns must use a SQL character type: {string.Join(", ", unsupportedFiles)}.";
                 return;
             }
 
@@ -604,6 +638,11 @@
                 SourceColumn = "record",
                 RecordColumns = selected.Select(column => column.Name).ToArray(),
                 RecordMetadataColumns = metadata.Select(column => column.Name).ToArray(),
+                RecordFileColumns = files.Select(column => new SqlRecordFileColumn
+                {
+                    Column = column.Name,
+                    FileSource = _selectedFileSources[column.Name],
+                }).ToArray(),
                 RecordHeaderTemplate = string.IsNullOrWhiteSpace(_recordHeaderTemplate) ? null : _recordHeaderTemplate.Trim(),
                 ContentKind = IngestionContentKind.SqlRecord,
                 CitationLabelTemplate = "{TableName} #{KeyValue}",

@@ -220,17 +220,23 @@ when the web app ran in Development; that override was removed.
         Metadata exceeding 2 KiB of serialized UTF-8 JSON fails before
         embedding. Focused tests cover rendered headers, unchanged chunk text,
         payload metadata and the size limit.
-  - [ ] 🟡 Add file-link columns as independent record parts, with per-part
-        rechecks and replacement; current `SqlRecord` text remains one combined
-        part, and `FileLink` still uses a separate single-column mapping.
+  - [x] 🟢 File-link columns can be selected as independent `SqlRecord` parts.
+        Each is bound to a worker file source, carries record metadata/header
+        and a file URL citation, and has independent rechecks, replacement and
+        missing-file state. A real SQL Server and HTTPS test covered two files,
+        metadata updates and row deletion; unit tests cover failures and
+        conditional rechecks. Metadata changes currently redownload and
+        re-extract files because DF.17's extracted-text cache is not implemented.
+        SQL text columns still form one combined part. The worker suite passed
+        218 tests (16 opt-in tests skipped); the SQL/HTTPS and Qdrant part
+        isolation tests passed separately.
     - [x] 🟢 Added PostgreSQL state for individual record/file parts, including
           validators, content and record-context hashes, missing-file counts,
           bounded oldest-first recheck selection and generation-scoped cleanup.
           PostgreSQL tests cover part isolation, reset and late stale writes.
           The full sync-state suite passes 59 tests, including the historical
           migration test updated for generation-scoped queue indexes.
-          This is groundwork only: ingestion, rechecks, Admin bindings and
-          file-chunk replacement are not yet connected to this store.
+          The worker and Admin selection now use this store.
 - [x] 🟢 Retrieval relevance threshold (SR.8): passages below
       `Rag:ScoreThreshold` (0.45, calibrated for `bge-m3`) are no longer sent to
       the model or cited. Before, every answer cited the top three passages,

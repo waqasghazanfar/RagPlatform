@@ -36,6 +36,29 @@ public sealed partial class IngestionOptionsValidator : IValidateOptions<Ingesti
 
         foreach (var mapping in options.Sources)
         {
+            if (mapping.ContentKind == IngestionContentKind.SqlRecord)
+            {
+                try
+                {
+                    mapping.GetRecordReadColumns();
+                    foreach (var binding in mapping.RecordFileColumns)
+                    {
+                        if (!options.FileSources.ContainsKey(binding.FileSource))
+                        {
+                            errors.Add($"Mapping '{mapping.TableName}' file column '{binding.Column}' refers to an unknown file source.");
+                        }
+                    }
+                }
+                catch (InvalidOperationException exception)
+                {
+                    errors.Add($"Mapping '{mapping.TableName}': {exception.Message}");
+                }
+            }
+            else if (mapping.RecordFileColumns.Count > 0)
+            {
+                errors.Add($"Mapping '{mapping.TableName}' sets record file columns, which only SqlRecord mappings use.");
+            }
+
             if (mapping.ContentKind == IngestionContentKind.FileLink)
             {
                 if (string.IsNullOrWhiteSpace(mapping.FileSource) || !options.FileSources.ContainsKey(mapping.FileSource))

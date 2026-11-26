@@ -47,6 +47,86 @@ public sealed class AdventureWorksFileLinkIntegrationTests
 
     [SkippableFact]
     [Trait("Category", IntegrationGuard.Category)]
+    public async Task SqlRecordFileParts_ReadRealColumnsAndReplaceOnlyChangedFiles()
+    {
+        var repository = await AdventureWorksDatabase.RequireRepositoryAsync();
+        var admin = AdventureWorksDatabase.AdminConnectionString();
+        Skip.If(admin is null, $"Set {AdventureWorksDatabase.AdminPasswordFileVariable} to create a test table.");
+        var name = $"LocalRagParts_{Guid.NewGuid():N}";
+        var table = $"dbo.[{name}]";
+        await ExecuteAsync(admin!, $"""
+            CREATE TABLE {table} (Id int NOT NULL PRIMARY KEY, Title nvarchar(200), Body nvarchar(400), FirstFile nvarchar(400), SecondFile nvarchar(400));
+            GRANT SELECT ON OBJECT::{table} TO localrag_reader;
+            INSERT INTO {table} VALUES (44, N'Original', N'Record body', N'first.txt', N'second.txt');
+            """);
+        try
+        {
+            await using var server = await FileServer.StartAsync(new Dictionary<string, string>
+            {
+                ["/files/first.txt"] = "First file content",
+                ["/files/second.txt"] = "Second file content",
+                ["/files/replacement.txt"] = "Replacement file content",
+            });
+            var sqlOptions = Options.Create(new SqlRepositoryOptions
+            {
+                ConnectionString = Environment.GetEnvironmentVariable(AdventureWorksDatabase.ConnectionVariable),
+                PasswordFile = Environment.GetEnvironmentVariable(AdventureWorksDatabase.PasswordFileVariable),
+            });
+            var reader = new SqlRecordReader(new ConfiguredSqlConnectionStringProvider(sqlOptions), sqlOptions);
+            await Assert.ThrowsAsync<NotSupportedException>(() => reader.ValidateFileColumnsAsync("dbo", name, ["Id"]));
+            var mapping = new IngestionSourceMapping
+            {
+                TableName = table, SchemaName = "dbo", ObjectName = name, KeyColumn = "Id", SourceColumn = "record",
+                RecordColumns = ["Body"], RecordMetadataColumns = ["Title"], RecordHeaderTemplate = "Case {Title}",
+                RecordFileColumns = [new() { Column = "FirstFile", FileSource = "legacy" }, new() { Column = "SecondFile", FileSource = "legacy" }],
+                ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{Title}",
+            };
+            var options = Options.Create(new IngestionOptions
+            {
+                FileSources = new(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["legacy"] = new FileSourceOptions
+                    {
+                        BaseUrl = server.BaseUrl + "files/",
+                        Auth = new FileSourceAuthOptions { Mode = FileSourceAuthMode.Basic, UserName = UserName, Password = Password },
+                    },
+                },
+            });
+            var states = new SqlRecordFilePartsTests.PartStates();
+            var vectors = new SqlRecordFilePartsTests.VectorStore();
+            var embeddings = new SqlRecordFilePartsTests.Embedder();
+            var status = new FileLinkIngestionPipelineTests.RecordingStatusStore();
+            var chunker = new ChunkEmbedder(new TextChunker(500, 0), embeddings, vectors);
+            var files = new FileLinkIngestionPipeline(repository, TestDocumentParserResolver.Create(), chunker,
+                new FileLinkIngestionPipelineTests.FakeSyncStateStore(mapping), status, new FileSourceRegistry(options),
+                new FileDownloader(new TrustingClientFactory(server.Certificate), options), options,
+                NullLogger<FileLinkIngestionPipeline>.Instance, recordFileStates: states);
+            var pipeline = new SqlRecordIngestionPipeline(reader, new HtmlDocumentParser(), chunker, status,
+                filePipeline: files, fileStates: states, options: options);
+            var work = new IngestionWorkItem
+            {
+                MappingId = table, SourceKey = "44", SourceVersion = "1", Operation = IngestionWorkOperation.Upsert,
+            };
+            Assert.True((await pipeline.ProcessQueuedAsync(mapping, work)).Succeeded);
+            Assert.Equal(["file:FirstFile", "file:SecondFile", "record"], vectors.Parts());
+            Assert.All(vectors.Active, chunk => Assert.Equal("Original", chunk.Record!["Title"]));
+            await ExecuteAsync(admin!, $"UPDATE {table} SET FirstFile = N'replacement.txt', Title = N'Updated' WHERE Id = 44");
+            Assert.True((await pipeline.ProcessQueuedAsync(mapping, work)).Succeeded);
+            Assert.Contains(vectors.Active, chunk => chunk.PartKey == "file:FirstFile" && chunk.Text.Contains("Replacement file", StringComparison.Ordinal));
+            Assert.Contains(vectors.Active, chunk => chunk.PartKey == "file:SecondFile" && chunk.Text.Contains("Second file", StringComparison.Ordinal));
+            Assert.All(vectors.Active, chunk => Assert.Equal("Updated", chunk.Record!["Title"]));
+            await ExecuteAsync(admin!, $"DELETE FROM {table} WHERE Id = 44");
+            Assert.True((await pipeline.ProcessQueuedAsync(mapping, work)).Succeeded);
+            Assert.Empty(vectors.Active);
+        }
+        finally
+        {
+            await ExecuteAsync(admin!, $"DROP TABLE {table}");
+        }
+    }
+
+    [SkippableFact]
+    [Trait("Category", IntegrationGuard.Category)]
     public async Task FileLinks_AreIndexedPerRecordAndFollowChangeTracking()
     {
         var repository = await AdventureWorksDatabase.RequireRepositoryAsync();

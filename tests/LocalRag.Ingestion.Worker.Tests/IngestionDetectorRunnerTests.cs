@@ -91,6 +91,7 @@ public sealed class IngestionDetectorRunnerTests
         var mapping = new IngestionSourceMapping
         {
             TableName = "Documents", SchemaName = "dbo", ObjectName = "Documents", KeyColumn = "Id", SourceColumn = "record",
+            RecordColumns = ["Text"],
             ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
         };
         var runner = CreateRunner(sql, queue, new FakeSyncStateStore(null),
@@ -294,6 +295,39 @@ public sealed class IngestionDetectorRunnerTests
     }
 
     [Fact]
+    public async Task RunOnceAsync_QueuesDueRecordFilesWithoutAChangeTrackedRowUpdate()
+    {
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "CaseFiles", KeyColumn = "CaseId", SourceColumn = "record",
+            ContentKind = IngestionContentKind.SqlRecord, CitationLabelTemplate = "{KeyValue}",
+            RecordColumns = ["Title"], RecordFileColumns = [new() { Column = "File", FileSource = "legacy" }],
+        };
+        var states = new SqlRecordFilePartsTests.PartStates();
+        await states.SaveAsync(new SqlRecordFileState
+        {
+            MappingScope = IngestionSourceIdentity.GetScope(mapping), TableName = mapping.TableName,
+            RowKey = "stale", PartKey = "file:File", Url = "https://example.test/a",
+            LastCheckedUtc = DateTimeOffset.UtcNow.AddDays(-2),
+        });
+        await states.SaveAsync(new SqlRecordFileState
+        {
+            MappingScope = IngestionSourceIdentity.GetScope(mapping), TableName = mapping.TableName,
+            RowKey = "fresh", PartKey = "file:File", Url = "https://example.test/b",
+            LastCheckedUtc = DateTimeOffset.UtcNow,
+        });
+        var queue = new FakeDetectionStore();
+        var runner = CreateRunner(new FakeSqlRepository(currentVersion: 12, minimumValidVersion: 5),
+            queue, new FakeSyncStateStore(12), new IngestionOptions(), mapping: mapping, recordFileStates: states);
+
+        await runner.RunOnceAsync();
+
+        var item = Assert.Single(Assert.Single(queue.Batches));
+        Assert.Equal("stale", item.SourceKey);
+        Assert.StartsWith(IngestionDetectorRunner.FileRecheckVersionPrefix, item.SourceVersion);
+    }
+
+    [Fact]
     public async Task RunOnceAsync_SplitsLargeRecheckSetsIntoQueueSizedBatches()
     {
         var mapping = new IngestionSourceMapping
@@ -366,7 +400,8 @@ public sealed class IngestionDetectorRunnerTests
         ISqlRecordScanStore? scanStore = null,
         ISqlRecordReader? recordReader = null,
         ISqlKeylessRecordStore? keylessStore = null,
-        IPendingCommandStore? commands = null) => new(
+        IPendingCommandStore? commands = null,
+        ISqlRecordFileStateStore? recordFileStates = null) => new(
             new FakeSourceProvider(mapping),
             sql,
             syncState,
@@ -376,7 +411,8 @@ public sealed class IngestionDetectorRunnerTests
             scanStore,
             recordReader: recordReader,
             keylessStore: keylessStore,
-            commands: commands);
+            commands: commands,
+            recordFileStates: recordFileStates);
 
     private sealed class IndexedRecordScanStore(Dictionary<string, string> versions) : ISqlRecordScanStore
     {
@@ -390,6 +426,9 @@ public sealed class IngestionDetectorRunnerTests
 
     private sealed class OversizedRecordReader : ISqlRecordReader
     {
+        public Task ValidateFileColumnsAsync(string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
             string schema, string table, IReadOnlyDictionary<string, string> keyValues,
             IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
@@ -402,6 +441,9 @@ public sealed class IngestionDetectorRunnerTests
 
     private sealed class FakeKeylessReader(IReadOnlyList<Dictionary<string, string?>> records, bool fail = false) : ISqlRecordReader
     {
+        public Task ValidateFileColumnsAsync(string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
         public Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
             string schema, string table, IReadOnlyDictionary<string, string> keyValues,
             IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
