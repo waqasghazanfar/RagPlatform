@@ -60,6 +60,12 @@ public sealed class IngestionSourceMapping
     /// <summary>Catalog-selected fields for a <see cref="IngestionContentKind.SqlRecord"/> mapping.</summary>
     public IReadOnlyList<string> RecordColumns { get; init; } = Array.Empty<string>();
 
+    /// <summary>Selected scalar fields stored as record metadata and available to templates.</summary>
+    public IReadOnlyList<string> RecordMetadataColumns { get; init; } = Array.Empty<string>();
+
+    /// <summary>Optional embedding-only header template with mapped-column placeholders.</summary>
+    public string? RecordHeaderTemplate { get; init; }
+
     public string? SchemaName { get; init; }
 
     public string? ObjectName { get; init; }
@@ -71,4 +77,17 @@ public sealed class IngestionSourceMapping
 
     /// <summary>Use content identities and full scans when a table has no suitable primary key.</summary>
     public bool IsKeylessRecord { get; init; }
+
+    public IReadOnlyList<string> GetRecordReadColumns()
+    {
+        var columns = RecordColumns.Concat(RecordMetadataColumns)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (columns.Length is < 1 or > 1024)
+        {
+            throw new InvalidOperationException("SQL record mappings must read between 1 and 1024 distinct columns.");
+        }
+
+        return columns;
+    }
 }

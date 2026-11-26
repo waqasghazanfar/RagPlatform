@@ -47,6 +47,96 @@ public sealed class BlobIngestionPipelineTests
     }
 
     [Fact]
+    public async Task SqlRecordPipeline_EmbedsRenderedHeaderAndStoresSelectedMetadata()
+    {
+        var source = new FakeRecordReader(new Dictionary<string, string?>
+        {
+            ["Title"] = "Land dispute",
+            ["CaseNumber"] = "2019/44",
+            ["Body"] = "The court dismissed the claim.",
+        });
+        var vectors = new FakeVectorStore();
+        var textEmbedder = new RecordingTextEmbedder();
+        var pipeline = new SqlRecordIngestionPipeline(
+            source, new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), textEmbedder, vectors),
+            new FakeDocumentIngestionStatusStore());
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.Cases",
+            SchemaName = "dbo",
+            ObjectName = "Cases",
+            KeyColumn = "Id",
+            SourceColumn = "record",
+            RecordColumns = ["Body"],
+            RecordMetadataColumns = ["CaseNumber", "Title"],
+            RecordHeaderTemplate = "Case {CaseNumber} - {Title}",
+            ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{Title} #{KeyValue}",
+        };
+
+        var result = await pipeline.ProcessQueuedAsync(mapping, new IngestionWorkItem
+        {
+            MappingId = mapping.TableName,
+            SourceKey = "44",
+            SourceVersion = "1",
+            Operation = IngestionWorkOperation.Upsert,
+        });
+
+        Assert.True(result.Succeeded);
+        var chunk = Assert.Single(vectors.UpsertedChunks);
+        Assert.Equal("Body: The court dismissed the claim.", chunk.Text);
+        Assert.Equal("Land dispute #44", chunk.Label);
+        Assert.Equal(new Dictionary<string, string>
+        {
+            ["CaseNumber"] = "2019/44",
+            ["Title"] = "Land dispute",
+        }, chunk.Record);
+        Assert.Equal(["Case 2019/44 - Land dispute\nBody: The court dismissed the claim."], textEmbedder.Texts);
+        Assert.Equal(["Body", "CaseNumber", "Title"], source.LastColumns);
+    }
+
+    [Fact]
+    public async Task SqlRecordPipeline_RejectsOversizedRecordMetadataBeforeEmbedding()
+    {
+        var source = new FakeRecordReader(new Dictionary<string, string?>
+        {
+            ["Title"] = "Body text",
+            ["Metadata"] = new string('x', ChunkMetadata.MaximumRecordMetadataBytes),
+        });
+        var vectors = new FakeVectorStore();
+        var textEmbedder = new RecordingTextEmbedder();
+        var pipeline = new SqlRecordIngestionPipeline(
+            source, new HtmlDocumentParser(),
+            new ChunkEmbedder(new TextChunker(), textEmbedder, vectors),
+            new FakeDocumentIngestionStatusStore());
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.Cases",
+            SchemaName = "dbo",
+            ObjectName = "Cases",
+            KeyColumn = "Id",
+            SourceColumn = "record",
+            RecordColumns = ["Title"],
+            RecordMetadataColumns = ["Metadata"],
+            ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{KeyValue}",
+        };
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => pipeline.ProcessQueuedAsync(mapping, new IngestionWorkItem
+        {
+            MappingId = mapping.TableName,
+            SourceKey = "44",
+            SourceVersion = "1",
+            Operation = IngestionWorkOperation.Upsert,
+        }));
+
+        Assert.Contains("record metadata", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(vectors.UpsertedChunks);
+        Assert.Empty(textEmbedder.Texts);
+    }
+
+    [Fact]
     public async Task SqlRecordPipeline_RemovesVectorsWhenRowDisappears()
     {
         var vectors = new FakeVectorStore();
@@ -67,6 +157,17 @@ public sealed class BlobIngestionPipelineTests
         Assert.True(result.Succeeded);
         Assert.Equal(("7", (string?)null), Assert.Single(vectors.Deletions));
         Assert.Equal(IngestionSourceIdentity.GetScope(mapping), Assert.Single(vectors.DeletionScopes));
+    }
+
+    private sealed class RecordingTextEmbedder : ITextEmbedder
+    {
+        public List<string> Texts { get; } = [];
+
+        public Task<IReadOnlyList<float[]>> EmbedAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken = default)
+        {
+            Texts.AddRange(texts);
+            return Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new[] { 0.1f, 0.2f }).ToArray());
+        }
     }
 
     [Fact]
@@ -102,14 +203,31 @@ public sealed class BlobIngestionPipelineTests
     [Fact]
     public async Task SqlRecordPipeline_FullScanSkipsUnchangedRowsAndIndexesChangedRows()
     {
-        var values = new Dictionary<string, string?> { ["Title"] = "One", ["Details"] = "Original", ["Empty"] = null };
+        var values = new Dictionary<string, string?>
+        {
+            ["Title"] = "One",
+            ["Details"] = "Original",
+            ["Empty"] = null,
+            ["Metadata"] = "Original metadata",
+        };
         var vectors = new FakeVectorStore();
         var statuses = new FakeDocumentIngestionStatusStore();
         var pipeline = new SqlRecordIngestionPipeline(
             new FakeRecordReader(values), new HtmlDocumentParser(),
             new ChunkEmbedder(new TextChunker(), new FakeTextEmbedder(), vectors),
             statuses, new FakeRecordScanStore(statuses));
-        var mapping = CreateRecordMapping();
+        var mapping = new IngestionSourceMapping
+        {
+            TableName = "dbo.Example",
+            SchemaName = "dbo",
+            ObjectName = "Example",
+            KeyColumn = "Id",
+            SourceColumn = "record",
+            RecordColumns = ["Title", "Details", "Empty"],
+            RecordMetadataColumns = ["Metadata"],
+            ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{TableName} #{KeyValue}",
+        };
         var work = new IngestionWorkItem
         {
             MappingId = mapping.TableName, SourceKey = "7",
@@ -123,6 +241,10 @@ public sealed class BlobIngestionPipelineTests
         await pipeline.ProcessQueuedAsync(mapping, work);
         Assert.Equal(2, vectors.UpsertedChunks.Count);
         Assert.Contains("Updated", vectors.UpsertedChunks[^1].Text);
+        values["Metadata"] = "Updated metadata";
+        await pipeline.ProcessQueuedAsync(mapping, work);
+        Assert.Equal(3, vectors.UpsertedChunks.Count);
+        Assert.Equal("Updated metadata", vectors.UpsertedChunks[^1].Record!["Metadata"]);
     }
 
     private sealed class FakeRecordScanStore(FakeDocumentIngestionStatusStore statuses) : ISqlRecordScanStore
@@ -151,6 +273,7 @@ public sealed class BlobIngestionPipelineTests
     {
         public string? LastKey { get; private set; }
         public IReadOnlyDictionary<string, string>? LastKeyValues { get; private set; }
+        public IReadOnlyList<string>? LastColumns { get; private set; }
 
         public IAsyncEnumerable<IReadOnlyDictionary<string, string?>> ScanKeylessAsync(
             string schema, string table, IReadOnlyList<string> columns, CancellationToken cancellationToken = default) =>
@@ -162,6 +285,7 @@ public sealed class BlobIngestionPipelineTests
         {
             LastKey = keyValues["Id"];
             LastKeyValues = keyValues;
+            LastColumns = columns;
             return Task.FromResult(value);
         }
     }

@@ -162,6 +162,10 @@ public class OrchestrationUnitTests
         }));
         Assert.True(ChatOrchestrator.ShouldRequireSqlTool(new[]
         {
+            new ChatMessage { Role = ChatRole.User, Content = "ما حالة الطلب ١٢٣؟" },
+        }));
+        Assert.True(ChatOrchestrator.ShouldRequireSqlTool(new[]
+        {
             new ChatMessage { Role = ChatRole.User, Content = "What is the status of order 123?" },
             new ChatMessage { Role = ChatRole.Assistant, Content = "It is shipped." },
             new ChatMessage { Role = ChatRole.User, Content = "What was its total?" },

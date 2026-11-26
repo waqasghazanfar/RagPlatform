@@ -88,7 +88,7 @@ public class SqlEndToEndIntegrationTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddVectorStore(configuration);
+        services.AddTestVectorStore(configuration);
         services.AddOrchestration(configuration);
 
         // Override the repository with a fake so no real SQL Server is required.

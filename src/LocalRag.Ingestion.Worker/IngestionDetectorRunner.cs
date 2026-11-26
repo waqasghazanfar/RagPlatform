@@ -366,7 +366,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         var count = 0;
         var batch = new List<DetectedIngestionWorkItem>(_options.ChangePageSize);
         await foreach (var record in _recordReader.ScanKeylessAsync(
-            mapping.SchemaName, mapping.ObjectName, mapping.RecordColumns, cancellationToken).ConfigureAwait(false))
+            mapping.SchemaName, mapping.ObjectName, mapping.GetRecordReadColumns(), cancellationToken).ConfigureAwait(false))
         {
             var payload = JsonSerializer.Serialize(record);
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
@@ -447,7 +447,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
                 try
                 {
                     record = await _recordReader.ReadAsync(
-                        mapping.SchemaName, mapping.ObjectName, keyValues, mapping.RecordColumns, cancellationToken).ConfigureAwait(false);
+                        mapping.SchemaName, mapping.ObjectName, keyValues, mapping.GetRecordReadColumns(), cancellationToken).ConfigureAwait(false);
                 }
                 catch (InvalidDataException)
                 {

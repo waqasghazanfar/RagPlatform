@@ -45,6 +45,9 @@ public sealed class SqlRecordReader(
 
     public static bool IsSupportedType(string dataType) => ScalarTypes.Contains(dataType);
 
+    public static bool IsMetadataSupportedType(string dataType) =>
+        IsSupportedType(dataType) && !BinaryTypes.Contains(dataType);
+
     public async Task<IReadOnlyDictionary<string, string?>?> ReadAsync(
         string schema,
         string table,

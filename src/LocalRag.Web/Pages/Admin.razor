@@ -54,12 +54,13 @@
     {
         <h6 class="mt-3">Columns: @_selectedTable.SchemaName.@_selectedTable.TableName</h6>
         <table class="table table-sm">
-            <thead><tr><th>Include</th><th>Column</th><th>SQL type</th><th>Nullable</th><th>Primary key</th></tr></thead>
+            <thead><tr><th>Include as text</th><th>Metadata</th><th>Column</th><th>SQL type</th><th>Nullable</th><th>Primary key</th></tr></thead>
             <tbody>
                 @foreach (var column in _columns.Take(SqlSchemaCatalog.PageSize))
                 {
                     <tr>
                         <td><input type="checkbox" checked="@_selectedColumnNames.Contains(column.Name)" @onchange="(args) => ToggleColumn(column.Name, args)" aria-label="@($"Select {column.Name}")" /></td>
+                        <td><input type="checkbox" checked="@_selectedMetadataColumnNames.Contains(column.Name)" @onchange="(args) => ToggleMetadataColumn(column.Name, args)" aria-label="@($"Use {column.Name} as record metadata")" /></td>
                         <td>@column.Name</td><td>@column.DataType</td><td>@(column.IsNullable ? "Yes" : "No")</td><td>@(column.IsPrimaryKey ? "Yes" : "No")</td>
                     </tr>
                 }
@@ -71,6 +72,12 @@
             <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAllColumns">Select all columns</button>
             <button class="btn btn-sm btn-secondary" @onclick="AddSelectedTable">Add selected columns</button>
             <span>@_selectedColumnNames.Count column(s) selected</span>
+        </div>
+        <div class="mt-2">
+            <label class="form-label" for="recordHeaderTemplate">Optional record header template</label>
+            <input id="recordHeaderTemplate" class="form-control" @bind="_recordHeaderTemplate"
+                   placeholder="Case {CaseNumber} - {Title}" />
+            <small class="text-muted">Headers are added to embedding input only. Column placeholders may use any selected text or metadata column.</small>
         </div>
     }
     @if (!string.IsNullOrEmpty(_schemaError))
@@ -103,6 +110,14 @@
                 @if (source.ContentKind == IngestionContentKind.SqlRecord)
                 {
                     <span>, columns <code>@string.Join(", ", source.RecordColumns)</code></span>
+                    @if (source.RecordMetadataColumns.Count > 0)
+                    {
+                        <span>, metadata <code>@string.Join(", ", source.RecordMetadataColumns)</code></span>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(source.RecordHeaderTemplate))
+                    {
+                        <span>, header <code>@source.RecordHeaderTemplate</code></span>
+                    }
                 }
                 @if (!string.IsNullOrWhiteSpace(source.FileSource))
                 {
@@ -132,7 +147,7 @@
         <div class="col"><input class="form-control" placeholder="Label template" @bind="_newLabelTemplate" /></div>
         <div class="col-auto"><button class="btn btn-secondary" @onclick="AddSource">Add</button></div>
     </div>
-    <p class="text-muted small mt-1">File sources (base URL, allowed hosts, authentication) are configured on the ingestion worker under <code>Ingestion:FileSources</code>; label templates can use <code>{KeyValue}</code>, <code>{TableName}</code> and, for file links, <code>{FileName}</code>.</p>
+    <p class="text-muted small mt-1">File sources (base URL, allowed hosts, authentication) are configured on the ingestion worker under <code>Ingestion:FileSources</code>; label templates can use <code>{KeyValue}</code>, <code>{TableName}</code> and, for file links, <code>{FileName}</code>. Record labels and headers may also use selected column names.</p>
     <p class="text-muted small">Tables without a suitable primary key are fully scanned. Identical selected values share one content identity; changing a value replaces that identity. Their selected values are also stored in the ingestion state database.</p>
     <button class="btn btn-primary mt-2" disabled="@(_connectionPending || _sources.Any(source => source.ContentKind == IngestionContentKind.SqlRecord))" @onclick="SaveSources">Save Sources</button>
     <div class="mt-3">
@@ -247,6 +262,7 @@
     private readonly Stack<int?> _tableCursors = new();
     private readonly Stack<int> _columnCursors = new();
     private readonly HashSet<string> _selectedColumnNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _selectedMetadataColumnNames = new(StringComparer.Ordinal);
     private bool _confirmSelectionReset;
     private bool _confirmConnectionReset;
     private bool _connectionPending;
@@ -261,6 +277,7 @@
     private IngestionContentKind _newKind = IngestionContentKind.PdfBlob;
     private string _newFileSource = "";
     private string _newLabelTemplate = "Document #{KeyValue}";
+    private string _recordHeaderTemplate = "";
 
     protected override async Task OnInitializedAsync()
     {
@@ -405,6 +422,8 @@
     {
         _selectedTable = table;
         _selectedColumnNames.Clear();
+        _selectedMetadataColumnNames.Clear();
+        _recordHeaderTemplate = "";
         _columnCursor = 0;
         _columnCursors.Clear();
         await LoadColumns();
@@ -457,6 +476,18 @@
         else
         {
             _selectedColumnNames.Remove(name);
+        }
+    }
+
+    private void ToggleMetadataColumn(string name, ChangeEventArgs args)
+    {
+        if (args.Value is true)
+        {
+            _selectedMetadataColumnNames.Add(name);
+        }
+        else
+        {
+            _selectedMetadataColumnNames.Remove(name);
         }
     }
 
@@ -521,6 +552,7 @@
             var columns = await ReadAllColumns(table);
             var keys = columns.Where(column => column.IsPrimaryKey).ToArray();
             var selected = columns.Where(column => _selectedColumnNames.Contains(column.Name)).ToArray();
+            var metadata = columns.Where(column => _selectedMetadataColumnNames.Contains(column.Name)).ToArray();
             var useContentIdentity = !SqlSchemaCatalog.IsUsablePrimaryKey(keys, out var encodeKey);
 
             if (selected.Length == 0 || selected.Length != _selectedColumnNames.Count)
@@ -533,6 +565,16 @@
             if (unsupported.Length > 0)
             {
                 _schemaError = $"Unsupported column types: {string.Join(", ", unsupported)}. Deselect them to continue.";
+                return;
+            }
+
+            var unsupportedMetadata = metadata
+                .Where(column => !SqlRecordReader.IsMetadataSupportedType(column.DataType))
+                .Select(column => column.Name)
+                .ToArray();
+            if (unsupportedMetadata.Length > 0)
+            {
+                _schemaError = $"Unsupported record metadata types: {string.Join(", ", unsupportedMetadata)}. Deselect them.";
                 return;
             }
 
@@ -561,6 +603,8 @@
                 IsKeylessRecord = useContentIdentity,
                 SourceColumn = "record",
                 RecordColumns = selected.Select(column => column.Name).ToArray(),
+                RecordMetadataColumns = metadata.Select(column => column.Name).ToArray(),
+                RecordHeaderTemplate = string.IsNullOrWhiteSpace(_recordHeaderTemplate) ? null : _recordHeaderTemplate.Trim(),
                 ContentKind = IngestionContentKind.SqlRecord,
                 CitationLabelTemplate = "{TableName} #{KeyValue}",
             });

@@ -27,9 +27,13 @@ prevent work on another item that does not depend on it.
 - 🟢 After view support and reset fencing, the solution build passed with zero
   warnings/errors; focused runs passed 18 vector-store tests, 14 PostgreSQL
   state tests, and all 14 opt-in AdventureWorks SQL Server integration tests.
-- 🟢 Both opt-in model evaluations pass: the 18-question chat suite (100% SQL
-  routing, 3/3 refusals, 9.9-11.9 s median on CPU) and the English/Urdu/Arabic
-  embedding suite for the chosen `bge-m3` model.
+- 🟢 Both opt-in model evaluations pass: the 24-question chat suite for
+  `qwen3:8b` achieved 100% SQL routing (including an Arabic-Indic order ID),
+  5/5 out-of-scope refusals, valid expected citations, zero localized-script
+  failures, and an 8.5 s median on CPU. The English/Urdu/Arabic embedding
+  suite also passes for `bge-m3`. Manual review still flags Urdu fluency and
+  mixed-script place-name rendering; passing the script check is not a quality
+  guarantee.
 - 🟢 End to end on the AdventureWorks test database: a persistent index built
   from scratch (kept in the `localrag_adventureworks` collection and state
   database), updated through change tracking, and chat answers with SQL and
@@ -199,21 +203,26 @@ when the web app ran in Development; that override was removed.
       `UrlRecheckInterval`. Tested with a real SQL Server table and an HTTPS
       file server with Basic authentication, and end to end in the worker and
       chat (English and Urdu answers citing the linked files).
-- [ ] 🟡 Multi-column records: several text and file columns per record,
-      metadata columns and a record header for embedding (RF.1, RF-D2); the
-      Windows and forms-login modes wait for RF.0 🔴; test with representative
-      data 🔴.
+- [ ] 🟡 Multi-part records: several text and file columns per record (RF.1,
+      RF-D1); Windows and forms-login authentication wait for RF.0 🔴; linked
+      file parts still need representative-data verification 🔴.
   - [x] 🟢 The chunk embedder accepts an optional record header and adds it to
-        every embedding input without changing the stored chunk text. No
-        existing ingestion pipeline supplies it yet.
+        every embedding input without changing stored chunk text. SQL record
+        ingestion now renders the configured header from mapped values.
   - [x] 🟢 The vector-store layer supports part-scoped IDs and deletion, plus
         record metadata limited to 2 KiB of UTF-8 JSON. Qdrant tests verify
         part, row and mapping isolation; the previous non-part ID encoding is
         unchanged. Part replacement also removes stale chunks when the same
-        source version is replayed with shorter content. `SqlRecord` supplies
-        one combined record part; per-file parts and record metadata remain open.
-  - [ ] 🟡 Implement per-file processing and supply record metadata and rendered
-        headers; selected scalar columns already form one `SqlRecord` part.
+        source version is replayed with shorter content.
+  - [x] 🟢 SQL record mappings can separately select scalar metadata columns;
+        those fields are included in change-detection reads, stored on chunks,
+        and usable in citation-label and embedding-only header templates.
+        Metadata exceeding 2 KiB of serialized UTF-8 JSON fails before
+        embedding. Focused tests cover rendered headers, unchanged chunk text,
+        payload metadata and the size limit.
+  - [ ] 🟡 Add file-link columns as independent record parts, with per-part
+        rechecks and replacement; current `SqlRecord` text remains one combined
+        part, and `FileLink` still uses a separate single-column mapping.
 - [x] 🟢 Retrieval relevance threshold (SR.8): passages below
       `Rag:ScoreThreshold` (0.45, calibrated for `bge-m3`) are no longer sent to
       the model or cited. Before, every answer cited the top three passages,
@@ -256,9 +265,13 @@ when the web app ran in Development; that override was removed.
         sources (it previously invented an Arabic answer with a fake link).
   - [ ] ⚪ Urdu and Arabic OCR (Tesseract `urd`/`ara` models, pinned and
         tested); the accuracy check needs real scans 🔴.
-  - [ ] ⚪ Urdu answer quality: one Urdu answer from `qwen3:8b` looped on a
-        repeated phrase; add Urdu/Arabic questions to the chat evaluation and
-        measure before relying on Urdu answers.
+  - [x] 🟢 Add Urdu and Arabic RAG, SQL and out-of-scope questions to the
+        24-case chat evaluation. The `qwen3:8b` run passed routing, citation,
+        refusal and localized-script checks.
+  - [ ] 🟡 Urdu/Arabic answer quality remains open: manual review found awkward
+        Urdu phrasing and mixed-script transliteration despite the automated
+        script checks. Do not rely on these answers until representative
+        questions receive a human quality review.
 
 ### 6. ⚪ Prepare for the target workload
 
@@ -273,8 +286,7 @@ when the web app ran in Development; that override was removed.
 **Next actions:** AdventureWorks is the current primary source. A future
 deployment's representative data and, if applicable, file-service details are
 needed to validate that deployment. Work that can start now: multi-column source
-records with record headers (RF.1, RF-D2), Urdu and Arabic
-questions in the chat evaluation, pinned `urd`/`ara` Tesseract models, the
+records with record headers (RF.1, RF-D2), pinned `urd`/`ara` Tesseract models, the
 remaining DF.1/DF.11 structure, and Step 6's GPU readiness checks (G.1-G.3) and
 retrieval work (SR.3 alias re-index).
 

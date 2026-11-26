@@ -26,7 +26,6 @@ public sealed class QdrantVectorStore : IVectorStore
     private const string PartKeyField = "part_key";
     private const string ReplacementTokenField = "replacement_token";
     private const string RecordField = "record";
-    private const int MaximumRecordBytes = 2048;
     private const string SourceVersionField = "source_version";
     private const string AclField = "acl";
     private const string PositionField = "position";
@@ -366,9 +365,11 @@ public sealed class QdrantVectorStore : IVectorStore
 
         if (chunk.Record is not null)
         {
-            if (JsonSerializer.SerializeToUtf8Bytes(chunk.Record).Length > MaximumRecordBytes)
+            if (JsonSerializer.SerializeToUtf8Bytes(chunk.Record).Length > ChunkMetadata.MaximumRecordMetadataBytes)
             {
-                throw new ArgumentException($"Record metadata cannot exceed {MaximumRecordBytes} UTF-8 JSON bytes.", nameof(chunk));
+                throw new ArgumentException(
+                    $"Record metadata cannot exceed {ChunkMetadata.MaximumRecordMetadataBytes} UTF-8 JSON bytes.",
+                    nameof(chunk));
             }
 
             var fields = chunk.Record.ToDictionary(field => field.Key, field => (Value)field.Value);

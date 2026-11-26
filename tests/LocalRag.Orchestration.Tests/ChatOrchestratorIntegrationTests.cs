@@ -127,7 +127,7 @@ public class ChatOrchestratorIntegrationTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddVectorStore(configuration);
+        services.AddTestVectorStore(configuration);
         services.AddOrchestration(configuration);
         return services.BuildServiceProvider();
     }

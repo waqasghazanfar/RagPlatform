@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System;
 using LocalRag.Data.Sql;
 using LocalRag.Shared;
 using Microsoft.SemanticKernel;
@@ -26,14 +27,15 @@ public sealed class SqlPlugin
     }
 
     [KernelFunction("GetOrderById")]
-    [Description("Gets a single order by its numeric order id. Use when the user asks about a specific order, e.g. 'what is the status of order 123?'.")]
-    public async Task<string> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default)
+    [Description("Gets a single order by its numeric order id. Accepts ASCII or Arabic-Indic digits. Use when the user asks about a specific order, e.g. 'what is the status of order 123?'.")]
+    public async Task<string> GetOrderByIdAsync(string orderId, CancellationToken cancellationToken = default)
     {
-        var order = await _repository.GetOrderByIdAsync(orderId, cancellationToken).ConfigureAwait(false);
+        var parsedOrderId = ParseOrderId(orderId);
+        var order = await _repository.GetOrderByIdAsync(parsedOrderId, cancellationToken).ConfigureAwait(false);
 
         if (order is null)
         {
-            return $"No order found with id {orderId}.";
+            return $"No order found with id {parsedOrderId}.";
         }
 
         _citations.Add(ToCitation(order));
@@ -71,6 +73,17 @@ public sealed class SqlPlugin
 
     private static string FormatTotal(OrderRecord order) =>
         order.TotalAmount.ToString("N2", CultureInfo.InvariantCulture);
+
+    private static int ParseOrderId(string value)
+    {
+        var normalized = ArabicIndicDigitNormalizer.ToAscii(value);
+        if (!int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out var orderId))
+        {
+            throw new ArgumentException("The order id must be an integer written with ASCII or Arabic-Indic digits.", nameof(value));
+        }
+
+        return orderId;
+    }
 
     private static Citation ToCitation(OrderRecord order) => new()
     {

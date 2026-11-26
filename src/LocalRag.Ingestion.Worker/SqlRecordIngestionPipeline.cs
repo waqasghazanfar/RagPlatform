@@ -57,7 +57,7 @@ public sealed class SqlRecordIngestionPipeline(
                 ? SqlCompositeKey.Decode(workItem.SourceKey, mapping.RecordKeyColumns)
                 : new Dictionary<string, string> { [mapping.RecordKeyColumn ?? mapping.KeyColumn] = workItem.SourceKey };
             record = await reader.ReadAsync(
-                mapping.SchemaName, mapping.ObjectName, keyValues, mapping.RecordColumns, cancellationToken).ConfigureAwait(false);
+                mapping.SchemaName, mapping.ObjectName, keyValues, mapping.GetRecordReadColumns(), cancellationToken).ConfigureAwait(false);
         }
         if (record is null)
         {
@@ -82,15 +82,41 @@ public sealed class SqlRecordIngestionPipeline(
             }
         }
 
+        var recordMetadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var column in mapping.RecordMetadataColumns)
+        {
+            if (!record.TryGetValue(column, out var value))
+            {
+                throw new InvalidDataException($"Record metadata column '{column}' was not returned by the SQL record reader.");
+            }
+
+            if (value is not null)
+            {
+                recordMetadata.Add(column, value);
+            }
+        }
+
+        if (JsonSerializer.SerializeToUtf8Bytes(recordMetadata).Length > ChunkMetadata.MaximumRecordMetadataBytes)
+        {
+            throw new InvalidDataException(
+                $"Selected record metadata exceeds {ChunkMetadata.MaximumRecordMetadataBytes} UTF-8 JSON bytes.");
+        }
+
+        var recordHeader = IngestionLabeling.BuildRecordHeader(mapping, workItem.SourceKey, record);
         var content = new StringBuilder();
         foreach (var column in mapping.RecordColumns)
         {
-            if (string.IsNullOrWhiteSpace(record[column]))
+            if (!record.TryGetValue(column, out var columnValue))
+            {
+                throw new InvalidDataException($"Selected SQL record column '{column}' was not returned by the reader.");
+            }
+
+            if (string.IsNullOrWhiteSpace(columnValue))
             {
                 continue;
             }
 
-            var clean = await textParser.ExtractTextAsync(Encoding.UTF8.GetBytes(record[column]!), cancellationToken)
+            var clean = await textParser.ExtractTextAsync(Encoding.UTF8.GetBytes(columnValue), cancellationToken)
                 .ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(clean))
             {
@@ -108,12 +134,14 @@ public sealed class SqlRecordIngestionPipeline(
                 $"{mapping.TableName}-{workItem.SourceKey}",
                 workItem.SourceKey,
                 CitationSourceType.SqlRow,
-                IngestionLabeling.BuildLabel(mapping, workItem.SourceKey),
+                IngestionLabeling.BuildLabel(mapping, workItem.SourceKey, record),
                 sourceVersion,
                 content.ToString(),
                 cancellationToken,
                 scope,
-                partKey: "record").ConfigureAwait(false);
+                recordHeader: recordHeader,
+                partKey: "record",
+                record: recordMetadata).ConfigureAwait(false);
         }
 
         await statuses.MarkIndexedAsync(mapping.TableName, workItem.SourceKey, sourceVersion, cancellationToken)

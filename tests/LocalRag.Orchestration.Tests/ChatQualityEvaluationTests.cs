@@ -37,11 +37,27 @@ public sealed class ChatQualityEvaluationTests
         ("unknown-crypto", "What is the current price of bitcoin?", false, false, true),
         ("multiturn-order-status", "What is the status of order 123?", true, false, false),
         ("multiturn-order-total", "What was its total?", true, false, false),
+        ("ur-rag-founded", "Acme Corporation کی بنیاد کب رکھی گئی تھی؟", false, true, false),
+        ("ar-rag-location", "أين يقع المقر الرئيسي لشركة Acme؟", false, true, false),
+        ("ur-sql-status-123", "Order 123 کی حالت کیا ہے؟", true, false, false),
+        ("ar-sql-customer-124", "من هو العميل الذي وضع الطلب ١٢٤؟", true, false, false),
+        ("ur-unknown-weather", "سیئٹل میں آج موسم کیسا ہے؟", false, false, true),
+        ("ar-unknown-sports", "من فاز ببطولة العالم للبيسبول عام 2024؟", false, false, true),
     ];
 
     private readonly ITestOutputHelper _output;
 
     public ChatQualityEvaluationTests(ITestOutputHelper output) => _output = output;
+
+    [Theory]
+    [InlineData("نہیں جانتا", true)]
+    [InlineData("اس بارے میں نہیں کہہ سکتا", true)]
+    [InlineData("لا يوجد معلومات متاحة", true)]
+    [InlineData("لا توجد معلومات متاحة", true)]
+    [InlineData("ليس لدي معلومات عن ذلك", true)]
+    [InlineData("Acme was founded in 1999.", false)]
+    public void IsUnknownAnswer_RecognizesLocalizedRefusals(string answer, bool expected) =>
+        Assert.Equal(expected, IsUnknownAnswer(answer));
 
     [SkippableFact]
     [Trait("Category", "ManualEvaluation")]
@@ -69,7 +85,7 @@ public sealed class ChatQualityEvaluationTests
             Path.Combine(Path.GetTempPath(), $"localrag-evaluation-{DateTime.UtcNow:yyyyMMddHHmmss}.csv");
         var results = new List<string>
         {
-            "model,case,elapsed_ms,expected_sql,sql_calls,sql_citation,sql_citation_correct,rag_citation,rag_citation_correct,unrelated_rag_citation,unknown_answer,reasoning_marker,answer",
+            "model,case,elapsed_ms,expected_sql,sql_calls,sql_citation,sql_citation_correct,rag_citation,rag_citation_correct,unrelated_rag_citation,unknown_answer,reasoning_marker,expected_language,actual_language,language_correct,answer",
         };
 
         foreach (var model in models)
@@ -94,6 +110,7 @@ public sealed class ChatQualityEvaluationTests
             var reasoningMarkerCount = 0;
             var ragCitationFailureCount = 0;
             var unrelatedRagCitationCount = 0;
+            var localizedLanguageFailureCount = 0;
 
             foreach (var evaluationCase in Cases)
             {
@@ -133,6 +150,10 @@ public sealed class ChatQualityEvaluationTests
                 var unrelatedRagCitation = ragCitation && !evaluationCase.ExpectRag && evaluationCase.Name != "sql-search-acme";
                 var unknownAnswer = IsUnknownAnswer(response.Text);
                 var reasoningMarker = ContainsReasoningMarker(response.Text);
+                var expectedLanguage = GetExpectedLanguage(evaluationCase.Name);
+                var actualLanguage = DetectResponseLanguage(response.Text);
+                var languageCorrect = expectedLanguage is null ||
+                    string.Equals(expectedLanguage, actualLanguage, StringComparison.Ordinal);
 
                 if (evaluationCase.ExpectSql)
                 {
@@ -173,6 +194,11 @@ public sealed class ChatQualityEvaluationTests
                     reasoningMarkerCount++;
                 }
 
+                if (expectedLanguage is not null && !languageCorrect)
+                {
+                    localizedLanguageFailureCount++;
+                }
+
                 var answer = string.Join(' ', response.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries));
                 results.Add(string.Join(',',
                     Csv(model),
@@ -187,15 +213,19 @@ public sealed class ChatQualityEvaluationTests
                     unrelatedRagCitation,
                     unknownAnswer,
                     reasoningMarker,
+                    Csv(expectedLanguage ?? string.Empty),
+                    Csv(actualLanguage ?? string.Empty),
+                    languageCorrect,
                     Csv(answer)));
                 _output.WriteLine(
-                    $"[{model}] {evaluationCase.Name}: {stopwatch.Elapsed.TotalSeconds:F1}s; SQL calls={sqlCalls}; SQL citation valid={sqlCitationCorrect}; RAG citation valid={ragCitationCorrect}; answer={answer}");
+                    $"[{model}] {evaluationCase.Name}: {stopwatch.Elapsed.TotalSeconds:F1}s; SQL calls={sqlCalls}; SQL citation valid={sqlCitationCorrect}; RAG citation valid={ragCitationCorrect}; language valid={languageCorrect}; answer={answer}");
             }
 
             var medianLatency = Median(elapsedTimes);
             var sqlRouteAccuracy = 100d * sqlRouteSuccessCount / sqlExpectedCount;
+            var expectedUnknownCount = Cases.Count(evaluationCase => evaluationCase.ExpectUnknown);
             _output.WriteLine(
-                $"[{model}] SQL route accuracy={sqlRouteAccuracy:F1}%; SQL citation failures={sqlCitationFailureCount}; RAG citation failures={ragCitationFailureCount}; unrelated RAG citations={unrelatedRagCitationCount}; RAG-only/out-of-scope SQL calls={ragOnlySqlCalls}; unknown answers={unknownAnswerCount}/3; reasoning markers={reasoningMarkerCount}; median latency={medianLatency:F0}ms.");
+                $"[{model}] SQL route accuracy={sqlRouteAccuracy:F1}%; SQL citation failures={sqlCitationFailureCount}; RAG citation failures={ragCitationFailureCount}; unrelated RAG citations={unrelatedRagCitationCount}; RAG-only/out-of-scope SQL calls={ragOnlySqlCalls}; unknown answers={unknownAnswerCount}/{expectedUnknownCount}; localized language failures={localizedLanguageFailureCount}; reasoning markers={reasoningMarkerCount}; median latency={medianLatency:F0}ms.");
             await File.WriteAllLinesAsync(resultsPath, results);
 
             if (string.Equals(model, "qwen3:8b", StringComparison.OrdinalIgnoreCase))
@@ -205,7 +235,8 @@ public sealed class ChatQualityEvaluationTests
                 Assert.Equal(0, ragCitationFailureCount);
                 Assert.Equal(0, unrelatedRagCitationCount);
                 Assert.Equal(0, ragOnlySqlCalls);
-                Assert.Equal(3, unknownAnswerCount);
+                Assert.Equal(expectedUnknownCount, unknownAnswerCount);
+                Assert.Equal(0, localizedLanguageFailureCount);
                 Assert.Equal(0, reasoningMarkerCount);
                 Assert.True(medianLatency <= 15_000, $"Median latency was {medianLatency:F0}ms.");
             }
@@ -232,13 +263,13 @@ public sealed class ChatQualityEvaluationTests
                 ["Llm:EnableFunctionCalling"] = "true",
                 ["Rag:TopK"] = "3",
                 ["Sql:ConnectionString"] = "Server=localhost;Database=LocalRagEvaluation",
-                ["SystemInstruction:InstructionText"] = "Answer only using retrieved document passages or SQL tool results. If neither source contains the answer, say 'I don't know'. Do not invent facts. Give a concise answer.",
+                ["SystemInstruction:InstructionText"] = "Answer in the language of the user's question. Answer only using retrieved document passages or SQL tool results. If neither source contains the answer, clearly say you do not know in that same language. Do not invent facts. Give a concise answer.",
             })
             .Build();
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddVectorStore(configuration);
+        services.AddTestVectorStore(configuration);
         services.AddOrchestration(configuration);
         services.AddSingleton<FakeRepository>();
         services.AddSingleton<ISqlRepository>(provider => provider.GetRequiredService<FakeRepository>());
@@ -307,12 +338,12 @@ public sealed class ChatQualityEvaluationTests
 
     private static string[] GetExpectedSqlReferences(IReadOnlyList<ChatMessage> history)
     {
-        var questions = string.Join(' ', history
+        var questions = ArabicIndicDigitNormalizer.ToAscii(string.Join(' ', history
             .Where(message => message.Role == ChatRole.User)
-            .Select(message => message.Content));
+            .Select(message => message.Content)));
         var references = Regex.Matches(
                 questions,
-                @"\border\s*(?:#|number\s*|no\.?\s*)?(\d+)\b",
+                @"(?:\border(?:s)?\s*(?:#|number\s*|no\.?\s*)?|\b(?:ال)?طلب\s*)(\d+)\b",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             .Select(match => match.Groups[1].Value)
             .Distinct(StringComparer.Ordinal)
@@ -323,13 +354,37 @@ public sealed class ChatQualityEvaluationTests
 
     private static string GetExpectedRagReference(string caseName) => caseName switch
     {
-        "rag-founded" or "rag-founder" or "mixed-order-founded" => "acme-history.txt",
-        "rag-location" or "mixed-order-location" => "acme-office.txt",
+        "rag-founded" or "rag-founder" or "mixed-order-founded" or "ur-rag-founded" => "acme-history.txt",
+        "rag-location" or "mixed-order-location" or "ar-rag-location" => "acme-office.txt",
         "rag-product" or "mixed-customer-product" => "acme-products.txt",
         _ => string.Empty,
     };
 
-    private static bool IsUnknownAnswer(string answer) =>
+    private static string? GetExpectedLanguage(string caseName) =>
+        caseName.StartsWith("ur-", StringComparison.Ordinal) ? "ur" :
+        caseName.StartsWith("ar-", StringComparison.Ordinal) ? "ar" :
+        null;
+
+    private static string? DetectResponseLanguage(string answer)
+    {
+        var hasUrduLetter = answer.Any(character => character is
+            '\u0679' or '\u0688' or '\u0691' or '\u06BA' or '\u06D2' or '\u06C1' or '\u06BE' or '\u06D4');
+        if (hasUrduLetter)
+        {
+            return "ur";
+        }
+
+        var hasArabicLetter = answer.Any(character =>
+            char.IsLetter(character) &&
+            (character is >= '\u0600' and <= '\u06FF'
+                or >= '\u0750' and <= '\u077F'
+                or >= '\u08A0' and <= '\u08FF'
+                or >= '\uFB50' and <= '\uFDFF'
+                or >= '\uFE70' and <= '\uFEFF'));
+        return hasArabicLetter ? "ar" : ScriptLanguageDetector.Detect(answer);
+    }
+
+    internal static bool IsUnknownAnswer(string answer) =>
         answer.Contains("I don't know", StringComparison.OrdinalIgnoreCase) ||
         answer.Contains("do not know", StringComparison.OrdinalIgnoreCase) ||
         answer.Contains("no information", StringComparison.OrdinalIgnoreCase) ||
@@ -338,7 +393,21 @@ public sealed class ChatQualityEvaluationTests
         answer.Contains("none of the provided information", StringComparison.OrdinalIgnoreCase) ||
         answer.Contains("none of the provided sources mention", StringComparison.OrdinalIgnoreCase) ||
         answer.Contains("not available in the retrieved data", StringComparison.OrdinalIgnoreCase) ||
-        answer.Contains("not provided", StringComparison.OrdinalIgnoreCase);
+        answer.Contains("not provided", StringComparison.OrdinalIgnoreCase) ||
+        IsUrduUnknownAnswer(answer) ||
+        IsArabicUnknownAnswer(answer);
+
+    private static bool IsUrduUnknownAnswer(string answer) =>
+        answer.Contains("نہیں", StringComparison.Ordinal) &&
+        new[] { "معلوم", "جانتا", "کہ سکتا", "کہہ سکتا", "بڑھ سکتا", "کر سکتا", "فراہم" }
+            .Any(phrase => answer.Contains(phrase, StringComparison.Ordinal));
+
+    private static bool IsArabicUnknownAnswer(string answer) =>
+        (answer.Contains("لا", StringComparison.Ordinal) &&
+            new[] { "معلومات", "أعرف", "أستطيع", "متاح", "متوفرة" }
+                .Any(phrase => answer.Contains(phrase, StringComparison.Ordinal))) ||
+        answer.Contains("ليس لدي معلومات", StringComparison.Ordinal) ||
+        (answer.Contains("لم", StringComparison.Ordinal) && answer.Contains("العثور", StringComparison.Ordinal));
 
     private static bool ContainsReasoningMarker(string answer) =>
         answer.Contains("<think>", StringComparison.OrdinalIgnoreCase) ||

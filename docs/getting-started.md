@@ -43,8 +43,12 @@ The worker's source mappings are configured through worker settings/environment 
 
 Mappings can use schema-qualified tables (`Production.ProductDescription`). Content kinds are `PdfBlob`, `WordBlob`, `Excel`, `Csv`, `Image` (`VARBINARY` columns), `Url`, `Text` for text, HTML or XML columns (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`), and `FileLink` for a column holding a file path or link; markup is stripped and `NULL` or empty values are skipped, not failed.
 
-The Admin page can browse visible SQL Server tables and columns, select all or
-individual columns, and stage one `SqlRecord` mapping per table. Confirm
+The Admin page can browse visible SQL Server tables and columns, select content
+columns and optional metadata columns independently, and stage one `SqlRecord`
+mapping per table. An optional record-header template (for example
+`Case {CaseNumber} - {Title}`) is prepended to embedding input only; selected
+metadata is stored with each chunk and is capped at 2 KiB of serialized UTF-8
+JSON per record. Confirm
 **Apply selection and rebuild** to delete and rebuild the selected collection
 and ingestion state. Before changing the connection or applying a selection,
 stop all other workers and run exactly one worker in `All` mode. PostgreSQL
@@ -141,7 +145,7 @@ dotnet test .\RagPlatform.sln
 
 Integration tests may skip when external dependencies are unavailable. Set `LOCALRAG_REQUIRE_INTEGRATION=1` for tests that support it to make missing dependencies fail instead of skip. The project was validated with .NET SDK 10.0.100 without changing `global.json`; current focused test results and environment-dependent gaps are recorded in [progress-tracker.md](./progress-tracker.md). PostgreSQL-backed tests require Docker, and Qdrant/model integration tests require their respective services. Model integration tests and evaluations delete the temporary Qdrant collections they create.
 
-Two opt-in evaluations measure model quality: `tests\run-chat-evaluation.ps1` (18-question SQL routing, citation and refusal suite for `qwen3:8b`) and `tests\run-embedding-evaluation.ps1` (English, Urdu, Arabic and cross-language retrieval over the self-made set in `tests\LocalRag.Orchestration.Tests\Fixtures`; set `LOCALRAG_EMBEDDING_EVAL_MODELS` to compare models). Both write a CSV under the system temporary directory. The embedding evaluation also checks the retrieval score threshold (`Rag:ScoreThreshold`, default 0.45 for `bge-m3`): relevant passages must stay above it and off-topic questions below it. If you change the embedding model, find a new value with `LOCALRAG_EMBEDDING_EVAL_SCORE_THRESHOLD` and set `Rag:ScoreThreshold` to match; an empty value disables the threshold.
+Two opt-in evaluations measure model quality: `tests\run-chat-evaluation.ps1` (24-question SQL routing, citation, refusal and English/Urdu/Arabic suite for `qwen3:8b`, including Arabic-Indic order digits) and `tests\run-embedding-evaluation.ps1` (English, Urdu, Arabic and cross-language retrieval over the self-made set in `tests\LocalRag.Orchestration.Tests\Fixtures`; set `LOCALRAG_EMBEDDING_EVAL_MODELS` to compare models). Both write a CSV under the system temporary directory. The embedding evaluation also checks the retrieval score threshold (`Rag:ScoreThreshold`, default 0.45 for `bge-m3`): relevant passages must stay above it and off-topic questions below it. If you change the embedding model, find a new value with `LOCALRAG_EMBEDDING_EVAL_SCORE_THRESHOLD` and set `Rag:ScoreThreshold` to match; an empty value disables the threshold.
 
 ## 7. Admin UI and safety limits
 

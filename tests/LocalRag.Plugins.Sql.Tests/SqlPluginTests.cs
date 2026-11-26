@@ -21,7 +21,7 @@ public class SqlPluginTests
         var citations = collector.Begin();
         try
         {
-            var result = await plugin.GetOrderByIdAsync(123);
+            var result = await plugin.GetOrderByIdAsync("123");
 
             Assert.Contains("Order #123", result);
             Assert.Contains("Shipped", result);
@@ -35,6 +35,37 @@ public class SqlPluginTests
         {
             collector.End();
         }
+    }
+
+    [Theory]
+    [InlineData("١٢٣")]
+    [InlineData("۱۲۳")]
+    public async Task GetOrderByIdAsync_ParsesArabicIndicDigits(string orderId)
+    {
+        var repo = new FakeRepository(new OrderRecord(123, "Acme Corp", new DateTime(2024, 1, 15), "Shipped", 1234.56m));
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(repo, collector);
+        var citations = collector.Begin();
+
+        try
+        {
+            var result = await plugin.GetOrderByIdAsync(orderId);
+
+            Assert.Contains("Order #123", result);
+            Assert.Equal("123", Assert.Single(citations).Reference);
+        }
+        finally
+        {
+            collector.End();
+        }
+    }
+
+    [Fact]
+    public async Task GetOrderByIdAsync_RejectsMalformedIdentifier()
+    {
+        var plugin = new SqlPlugin(new FakeRepository(), new SqlCitationCollector());
+
+        await Assert.ThrowsAsync<ArgumentException>(() => plugin.GetOrderByIdAsync("order 123"));
     }
 
     [Theory]
@@ -52,7 +83,7 @@ public class SqlPluginTests
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
 
-            var byId = await plugin.GetOrderByIdAsync(123);
+            var byId = await plugin.GetOrderByIdAsync("123");
             var byCustomer = await plugin.SearchOrdersByCustomerAsync("Acme");
 
             Assert.Equal("Order #123: customer 'Acme Corp', date 2024-01-15, status 'Shipped', total 1,234.56.", byId);
@@ -75,7 +106,7 @@ public class SqlPluginTests
         var citations = collector.Begin();
         try
         {
-            var result = await plugin.GetOrderByIdAsync(999);
+            var result = await plugin.GetOrderByIdAsync("999");
 
             Assert.Contains("No order found", result);
             Assert.Empty(citations);

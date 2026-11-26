@@ -342,14 +342,17 @@ public sealed class ChatOrchestrator : IChatOrchestrator
 
     private static bool IsOrderQuestion(string question)
     {
-        if (!Regex.IsMatch(question, @"\borders?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        var normalizedQuestion = ArabicIndicDigitNormalizer.ToAscii(question);
+        if (!Regex.IsMatch(normalizedQuestion, @"\borders?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+            !normalizedQuestion.Contains("طلب", StringComparison.Ordinal))
         {
             return false;
         }
 
-        return Regex.IsMatch(question, @"\b\d+\b", RegexOptions.CultureInvariant) ||
-            new[] { "status", "customer", "date", "total", "amount", "search", "find", "list", "show", "how many" }
-                .Any(term => question.Contains(term, StringComparison.OrdinalIgnoreCase));
+        return Regex.IsMatch(normalizedQuestion, @"\b\d+\b", RegexOptions.CultureInvariant) ||
+            new[] { "status", "customer", "date", "total", "amount", "search", "find", "list", "show", "how many",
+                "حالة", "عميل", "تاريخ", "إجمالي", "اجمالي", "مبلغ", "ابحث", "اعرض", "قائمة" }
+                .Any(term => normalizedQuestion.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     internal static IReadOnlyList<KernelFunction> GetSqlFunctions(Kernel kernel)

@@ -7,6 +7,8 @@ namespace LocalRag.Shared;
 /// </summary>
 public sealed class ChunkMetadata
 {
+    public const int MaximumRecordMetadataBytes = 2048;
+
     /// <summary>Stable unique identifier for this chunk (used as the vector store point id).</summary>
     public required string ChunkId { get; init; }
 
