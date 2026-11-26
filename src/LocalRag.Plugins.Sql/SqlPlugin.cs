@@ -41,8 +41,8 @@ public sealed class SqlPlugin
         _citations.Add(ToCitation(order));
 
         return $"Order #{order.OrderId}: customer '{order.CustomerName}', " +
-               $"date {FormatDate(order)}, status '{order.Status}', " +
-               $"total {FormatTotal(order)}.";
+               $"{order.DateLabel} {FormatDate(order)}, status '{order.Status}', " +
+               $"{order.TotalLabel} {FormatTotal(order)}.";
     }
 
     [KernelFunction("SearchOrdersByCustomer")]
@@ -63,13 +63,13 @@ public sealed class SqlPlugin
 
         return string.Join("\n", orders.Select(order =>
             $"Order #{order.OrderId}: status '{order.Status}', " +
-            $"date {FormatDate(order)}, total {FormatTotal(order)}."));
+            $"{order.DateLabel} {FormatDate(order)}, {order.TotalLabel} {FormatTotal(order)}."));
     }
 
     // Tool results must not depend on the server's culture: a currency format would claim the server's
     // currency (the database stores none) and some cultures default to non-Gregorian calendars.
     private static string FormatDate(OrderRecord order) =>
-        order.OrderDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        order.OrderDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "not recorded";
 
     private static string FormatTotal(OrderRecord order) =>
         order.TotalAmount.ToString("N2", CultureInfo.InvariantCulture);

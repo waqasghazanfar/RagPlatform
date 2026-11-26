@@ -370,7 +370,7 @@ public sealed class ChatOrchestrator : IChatOrchestrator
             instruction +=
                 "\n\nIf any part of a question contains an order id or asks about customer orders, order status, date, or total, call the appropriate SQL tool before answering that part. " +
                 "This rule still applies when the same question also asks about documents: use SQL for order data and retrieved passages for document facts. " +
-                "Do not infer missing order data from retrieved passages. Use SearchOrdersByCustomer for customer order searches.";
+                "Do not infer missing order data or the meaning of an unmapped status code. Use SearchOrdersByCustomer for customer order searches.";
         }
 
         if (string.IsNullOrWhiteSpace(context))

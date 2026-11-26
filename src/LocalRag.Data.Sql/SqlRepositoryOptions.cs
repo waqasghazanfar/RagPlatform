@@ -24,5 +24,14 @@ public sealed class SqlRepositoryOptions
     /// <summary>Enables bounded SqlClient transient-error retries for the ingestion worker.</summary>
     public bool EnableTransientRetries { get; init; }
 
+    /// <summary>Reviewed schema used by the structured order lookup tools.</summary>
+    public SqlOrderLookupSchema OrderLookupSchema { get; init; } = SqlOrderLookupSchema.AdventureWorks;
+
     public const int MaximumBlobBatchSize = 500;
+}
+
+public enum SqlOrderLookupSchema
+{
+    AdventureWorks,
+    AvelynPro,
 }

@@ -46,6 +46,7 @@
 
 ### LocalRag.Plugins.Sql
 - Specific named functions (e.g., `GetOrderById`, `SearchInvoicesByDate`) � **never** free-form SQL generation.
+- Order queries use the explicitly selected `Sql:OrderLookupSchema` (`AdventureWorks` by default, or `AvelynPro`); it must match the effective connection. AvelynPro returns the raw status code without inventing its meaning, and labels `CreatedDate` and `Gross` precisely.
 - Format tool results with `CultureInfo.InvariantCulture`: dates as `yyyy-MM-dd` (Gregorian), amounts as plain numbers (`N2`). Never use a currency format (`:C`); it reports the server's currency, which the database does not record.
 - Depends on: `LocalRag.Data.Sql`, `LocalRag.Shared`.
 

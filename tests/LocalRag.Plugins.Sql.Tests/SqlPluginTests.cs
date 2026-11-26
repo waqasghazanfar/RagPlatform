@@ -118,6 +118,28 @@ public class SqlPluginTests
     }
 
     [Fact]
+    public async Task GetOrderByIdAsync_ReportsUnknownDateAndSchemaSpecificLabels()
+    {
+        var order = new OrderRecord(123, "Unknown customer", null, "code 7 (meaning not configured)", 12.34m)
+        {
+            DateLabel = "created date",
+            TotalLabel = "gross amount",
+        };
+        var collector = new SqlCitationCollector();
+        var plugin = new SqlPlugin(new FakeRepository(order), collector);
+        collector.Begin();
+        try
+        {
+            var result = await plugin.GetOrderByIdAsync("123");
+            Assert.Equal("Order #123: customer 'Unknown customer', created date not recorded, status 'code 7 (meaning not configured)', gross amount 12.34.", result);
+        }
+        finally
+        {
+            collector.End();
+        }
+    }
+
+    [Fact]
     public async Task SearchOrdersByCustomerAsync_ReturnsAllMatches_WithOneCitationEach()
     {
         var repo = new FakeRepository(

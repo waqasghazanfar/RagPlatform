@@ -1,5 +1,7 @@
 using LocalRag.Data.Sql;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -7,6 +9,21 @@ namespace LocalRag.Ingestion.Worker.Tests;
 
 public sealed class SqlConfigurationTests
 {
+    [Fact]
+    public void OrderLookupSchema_BindsFromConfigurationAndRejectsUnsupportedValues()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Sql:OrderLookupSchema"] = "AvelynPro",
+        }).Build();
+        using var provider = new ServiceCollection().AddSqlRepository(configuration).BuildServiceProvider();
+        Assert.Equal(SqlOrderLookupSchema.AvelynPro, provider.GetRequiredService<IOptions<SqlRepositoryOptions>>().Value.OrderLookupSchema);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new SqlServerRepository(Options.Create(new SqlRepositoryOptions
+        {
+            OrderLookupSchema = (SqlOrderLookupSchema)999,
+        })));
+    }
+
     [Theory]
     [InlineData("Documents", "[Documents]")]
     [InlineData("Production.ProductDescription", "[Production].[ProductDescription]")]

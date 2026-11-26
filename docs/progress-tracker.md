@@ -186,17 +186,30 @@ when the web app ran in Development; that override was removed.
       inputs, not prerequisites for implementing generic ingestion.
   - [x] 🟢 Connected to `AvelynPro` on `localhost\SQLEXPRESS` using Windows
         authentication and verified application catalog discovery without
-        reading or indexing records. The database has 74 visible tables and
+        reading or indexing records during discovery. The database has 74 visible tables and
         no change-tracked tables, so `SqlRecord` mappings need full scans.
-  - [ ] 🔴 End-to-end validation still needs a confirmed non-production,
-        non-sensitive sample and a least-privilege read-only Windows identity.
-        The current Windows login has sysadmin privileges. If the selected
+  - [x] 🟢 On the same SQL Server instance, an isolated temporary database
+        with a synthetic `dbo.Category` (`Id`, `Name`) verified the actual
+        full-scan detector, PostgreSQL queue, Qdrant retrieval, update and
+        delete paths. It used fabricated values and deterministic test vectors,
+        not AvelynPro records or a real embedding model; temporary resources
+        were removed. This is not a representative deployment validation.
+  - [ ] 🔴 The user confirmed AvelynPro is a safe play database. End-to-end
+        ingestion validation still needs selected representative records and an
+        isolated state database and index. Use a least-privilege read-only
+        Windows identity where possible; the current login is sysadmin. If the selected
         records include linked files, their file-service details are also needed.
         Do not switch or reset the existing AdventureWorks index for this test.
-- [ ] ⚪ If a future deployment needs live structured order lookups, replace
-      the separate AdventureWorks-specific SQL functions with reviewed,
-      bounded queries for that use case. These functions are not the generic
-      ingestion mechanism and are not required to index selected columns.
+- [x] 🟢 AvelynPro live order lookup: opt in with
+      `Sql:OrderLookupSchema=AvelynPro`. The existing order-by-ID and customer
+      search tools use parameterized `dbo.Order`/`dbo.Customer` queries, with
+      a 20-result cap. The tool reports the creation date, gross amount and
+      raw status code; its meaning is not known and is not guessed. Tested a
+      real AvelynPro order and isolated synthetic customer, null, wildcard and
+      limit cases. Current play data has no named-customer orders, so a real
+      positive customer search was not verified. Web orders are not included.
+      AdventureWorks remains the default; these tools are separate from generic
+      ingestion. Status-code meanings remain a business input for future work.
 - [x] 🟢 **File-path mappings (RF.4-RF.6, file part of RF.7).** Content kind
       `FileLink`: a column holding a file link (relative, backslash, UNC or
       drive path, or an allowed absolute URL) is resolved against a configured
@@ -271,6 +284,16 @@ when the web app ran in Development; that override was removed.
   - [ ] ⚪ Word headings/tables, spreadsheet row ranges and the structured
         extraction contract (DF.1, DF.5, DF.11).
   - [ ] 🔴 Test scanned documents and handwriting with representative samples.
+    - Local exploratory handwriting probe (2026-11-26): five user-supplied
+      images were processed without retaining OCR text. The application's
+      English-only engine produced no Arabic-script characters. Separately,
+      local Tesseract 5.4 with the `tessdata_fast` Urdu model at commit
+      `87416418657359cb625c412a48b6e1d6d41c29bd` produced Arabic-script
+      characters on three of five images; two produced none. This was not an
+      application integration or an accuracy test: there is no verified
+      transcription, and OCR confidence is not accuracy. One additional
+      image disappeared from the shared folder during the run. Printed book
+      scans were excluded because their reuse rights remain unverified.
 - [x] 🟢 Evaluate English, Urdu, and Arabic retrieval, then choose the
       embedding model before the initial full index. **Chosen: `bge-m3`**
       (1024 dimensions, digest-pinned). On a self-made 30-document,
@@ -288,6 +311,14 @@ when the web app ran in Development; that override was removed.
         sources (it previously invented an Arabic answer with a fake link).
   - [ ] ⚪ Urdu and Arabic OCR (Tesseract `urd`/`ara` models, pinned and
         tested); the accuracy check needs real scans 🔴.
+    - Candidate source: the user-supplied [Internet Archive collection](https://archive.org/details/book-scans-arabic-urdu-w)
+      includes an image-container PDF identified as an Urdu translation of
+      Sahih Ibn Hibban, volume 5; its derived page-image archive lists six
+      pages. The user approved using these scans for testing, but the
+      collection metadata does not specify reuse rights; verify the rights
+      before downloading or incorporating scans into tests. The
+      current application OCR engine is English-only; no Urdu accuracy test has been run.
+      A human-verified transcription is needed for accuracy measurements.
   - [x] 🟢 Add Urdu and Arabic RAG, SQL and out-of-scope questions to the
         24-case chat evaluation. The `qwen3:8b` run passed routing, citation,
         refusal and localized-script checks.

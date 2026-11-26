@@ -149,6 +149,7 @@ public class OrchestrationUnitTests
         Assert.EndsWith(ChatOrchestrator.NoContextWithSqlInstruction, emptyWithSql, StringComparison.Ordinal);
         Assert.DoesNotContain("No knowledge-base passages", retrieved, StringComparison.Ordinal);
         Assert.Contains("[1] Doc: fact", retrieved, StringComparison.Ordinal);
+        Assert.Contains("Do not infer missing order data or the meaning of an unmapped status code", emptyWithSql, StringComparison.Ordinal);
         Assert.All([empty, emptyWithSql, retrieved], prompt =>
             Assert.Contains(ChatOrchestrator.AnswerLanguageInstruction, prompt, StringComparison.Ordinal));
     }

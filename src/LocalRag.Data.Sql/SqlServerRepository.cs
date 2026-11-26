@@ -31,11 +31,14 @@ public sealed class SqlServerRepository : ISqlRepository
                 nameof(options),
                 "Sql:CommandTimeoutSeconds must be greater than zero.");
         }
+        if (!Enum.IsDefined(_options.OrderLookupSchema))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Sql:OrderLookupSchema is not supported.");
+        }
     }
 
-    // POC order lookups against the AdventureWorks sample schema (the test database until the
-    // real schema is supplied). Status codes follow the AdventureWorks documentation.
-    private const string OrderSelect =
+    // AdventureWorks status codes follow its documentation; AvelynPro codes are not mapped.
+    private const string AdventureWorksOrderSelect =
         "SELECT h.SalesOrderID AS OrderId, " +
         "COALESCE(s.Name, p.FirstName + N' ' + p.LastName, N'Unknown customer') AS CustomerName, " +
         "h.OrderDate, " +
@@ -47,32 +50,58 @@ public sealed class SqlServerRepository : ISqlRepository
         "LEFT JOIN Sales.Store AS s ON s.BusinessEntityID = c.StoreID " +
         "LEFT JOIN Person.Person AS p ON p.BusinessEntityID = c.PersonID ";
 
+    private const string AvelynProOrderColumns =
+        "o.Id AS OrderId, COALESCE(CASE WHEN DATALENGTH(c.CustomerName) > 512 THEN LEFT(c.CustomerName, 253) + N'...' " +
+        "ELSE NULLIF(c.CustomerName, N'') END, N'Unknown customer') AS CustomerName, " +
+        "o.CreatedDate AS OrderDate, " +
+        "N'code ' + CONVERT(nvarchar(12), o.OrderStatus) + N' (meaning not configured)' AS Status, " +
+        "o.Gross AS TotalAmount FROM dbo.[Order] AS o LEFT JOIN dbo.Customer AS c ON c.Id = o.CustomerId ";
+
     public async Task<OrderRecord?> GetOrderByIdAsync(int orderId, CancellationToken cancellationToken = default)
     {
         await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var sql = _options.OrderLookupSchema == SqlOrderLookupSchema.AvelynPro
+            ? "SELECT " + AvelynProOrderColumns + "WHERE o.Id = @OrderId"
+            : AdventureWorksOrderSelect + "WHERE h.SalesOrderID = @OrderId";
         var command = new CommandDefinition(
-            OrderSelect + "WHERE h.SalesOrderID = @OrderId",
+            sql,
             new { OrderId = orderId },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
-        return await connection.QuerySingleOrDefaultAsync<OrderRecord>(command).ConfigureAwait(false);
+        var order = await connection.QuerySingleOrDefaultAsync<OrderRecord>(command).ConfigureAwait(false);
+        return order is null ? null : LabelOrder(order);
     }
 
     public async Task<IReadOnlyList<OrderRecord>> SearchOrdersByCustomerAsync(
         string customerName,
         CancellationToken cancellationToken = default)
     {
+        if (_options.OrderLookupSchema == SqlOrderLookupSchema.AvelynPro &&
+            (string.IsNullOrWhiteSpace(customerName) || customerName.Length > 128))
+        {
+            throw new ArgumentException("Customer name must contain 1 to 128 characters.", nameof(customerName));
+        }
+
         await using var connection = await CreateConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var sql = _options.OrderLookupSchema == SqlOrderLookupSchema.AvelynPro
+            ? "SELECT TOP 20 " + AvelynProOrderColumns +
+              "WHERE c.CustomerName LIKE @Pattern ESCAPE N'\\' ORDER BY o.CreatedDate DESC, o.Id DESC"
+            : "SELECT TOP 20 * FROM (" + AdventureWorksOrderSelect + ") AS o WHERE o.CustomerName LIKE @Pattern ESCAPE N'\\' " +
+              "ORDER BY o.OrderDate DESC, o.OrderId DESC";
         var command = new CommandDefinition(
-            "SELECT TOP 20 * FROM (" + OrderSelect + ") AS o WHERE o.CustomerName LIKE @Pattern ESCAPE N'\\' " +
-            "ORDER BY o.OrderDate DESC, o.OrderId DESC",
+            sql,
             new { Pattern = "%" + EscapeLike(customerName) + "%" },
             commandTimeout: CommandTimeoutSeconds,
             cancellationToken: cancellationToken);
         var rows = await connection.QueryAsync<OrderRecord>(command).ConfigureAwait(false);
 
-        return rows.ToList();
+        return rows.Select(LabelOrder).ToList();
     }
+
+    private OrderRecord LabelOrder(OrderRecord order) =>
+        _options.OrderLookupSchema == SqlOrderLookupSchema.AvelynPro
+            ? order with { DateLabel = "created date", TotalLabel = "gross amount" }
+            : order;
 
     // The search text is a literal, not a pattern: wildcard characters from the model are escaped.
     private static string EscapeLike(string value) =>

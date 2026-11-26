@@ -51,6 +51,27 @@ table rows: set `LOCALRAG_SCHEMA_TEST_CONNECTION`,
 `LOCALRAG_SCHEMA_TEST_SCHEMA`, and `LOCALRAG_SCHEMA_TEST_TABLE`, then run the
 test by its class name. It does not configure the application or index data.
 
+For AvelynPro live order tools, set `Sql:OrderLookupSchema` to `AvelynPro`
+in the web host (for PowerShell, `$env:Sql__OrderLookupSchema = 'AvelynPro'`)
+alongside the AvelynPro SQL connection. The default is `AdventureWorks`; the
+connection and schema setting must match, including after an Admin connection
+change. AvelynPro queries `dbo.[Order]` and `dbo.Customer`, by `Order.Id` or
+customer-name substring, returning at most 20 search results. The output labels
+`CreatedDate` as the creation date and `Gross` as gross amount. `OrderStatus`
+is returned as a numeric code with its meaning explicitly unknown; `WebOrder`
+is not searched. For a play database the current Windows identity can run the
+checks, but use a dedicated read-only identity for deployments.
+
+For an isolated synthetic full-scan integration test, set
+`LOCALRAG_SYNTHETIC_SQL_CONNECTION` to a SQL Server connection whose identity
+can create and drop a temporary database, and run
+`dotnet test .\tests\LocalRag.SyncState.Tests\LocalRag.SyncState.Tests.csproj --filter "FullyQualifiedName~SyntheticSqlRecordIntegrationTests"`.
+Docker must be available. The test creates a uniquely named SQL database with
+fabricated rows and disposable PostgreSQL and Qdrant containers, then removes
+them; it does not read the configured database. It uses deterministic test
+vectors, so it does not validate real embedding quality or target data.
+Use a trusted local SQL Server and a test-only identity for this elevated setup.
+
 Mappings can use schema-qualified tables (`Production.ProductDescription`). Content kinds are `PdfBlob`, `WordBlob`, `Excel`, `Csv`, `Image` (`VARBINARY` columns), `Url`, `Text` for text, HTML or XML columns (`char`, `nchar`, `varchar`, `nvarchar`, `text`, `ntext`, `xml`), and `FileLink` for a column holding a file path or link; markup is stripped and `NULL` or empty values are skipped, not failed.
 
 The Admin page can browse visible SQL Server tables and columns, select content
@@ -84,8 +105,8 @@ on large tables. Invalid saved source selections stop ingestion rather than
 fall back to configured mappings. Run the worker's `--init` after upgrading to
 apply the keyless-record, index-generation and file-part state migrations before starting
 either host.
-The separate live order-lookup tools currently target AdventureWorks; they do
-not make ingestion dependent on that schema. Only SQL Server is supported.
+The separate live order-lookup tools use the configured reviewed order schema;
+they do not make ingestion dependent on that schema. Only SQL Server is supported.
 
 ### File-link mappings
 
@@ -174,7 +195,7 @@ Two opt-in evaluations measure model quality: `tests\run-chat-evaluation.ps1` (2
 
 Once the web app is running, `/admin` can edit the system instruction, save an encrypted/masked SQL connection string, manage the UI's supported PDF BLOB/Word BLOB/URL mappings, and queue vector-store maintenance commands.
 
-The Admin page is unauthenticated. A SQL connection string saved there is used by any web app or worker process that has no `Sql:ConnectionString` configured, so anyone who can reach the page can point such a process at a different database; configure the connection explicitly to prevent that. The SQL plugin's order functions query the AdventureWorks sample schema, not the real one. Do not expose the UI to untrusted users, connect it to protected production content, or treat the POC as having document-level access controls.
+The Admin page is unauthenticated. A SQL connection string saved there can redirect the web app and worker after an applied reset; keep access restricted. The SQL plugin's order functions use the explicitly configured schema, not arbitrary schemas. Do not expose the UI to untrusted users, connect it to protected production content, or treat the POC as having document-level access controls.
 
 ## 8. Reference documentation
 
