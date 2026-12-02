@@ -28,6 +28,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
     private readonly IIndexGenerationStore? _indexGenerations;
     private readonly IndexGenerationContext? _generationContext;
     private readonly ISqlRecordFileStateStore? _recordFileStates;
+    private readonly WorkerActivity? _activity;
 
     public const string FullScanVersion = "fullscan";
 
@@ -46,8 +47,10 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         IPendingCommandStore? commands = null,
         IIndexGenerationStore? indexGenerations = null,
         IndexGenerationContext? generationContext = null,
-        ISqlRecordFileStateStore? recordFileStates = null)
+        ISqlRecordFileStateStore? recordFileStates = null,
+        WorkerActivity? activity = null)
     {
+        _activity = activity;
         _sources = sources;
         _sql = sql;
         _syncState = syncState;
@@ -100,6 +103,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         using var generationScope = await EnterGenerationAsync(cancellationToken).ConfigureAwait(false);
         if (_commands is not null && (await _commands.GetPendingAsync(cancellationToken).ConfigureAwait(false)).Count > 0)
         {
+            _activity?.Report("Waiting for a pending admin command before detecting changes");
             _logger.LogInformation("Deferring detection while an administrative command is pending.");
             return;
         }
@@ -114,6 +118,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
         var sources = await _sources.GetSourcesAsync(cancellationToken).ConfigureAwait(false);
         foreach (var mapping in sources)
         {
+            _activity?.Report($"Detecting changes in {mapping.TableName}");
             if (mapping.ContentKind == IngestionContentKind.Url)
             {
                 await DetectDueUrlsAsync(mapping, _options.UrlMaxChecksPerCycle, lease, cancellationToken).ConfigureAwait(false);
@@ -497,6 +502,7 @@ public sealed class IngestionDetectorRunner : IIngestionRunner
             }
 
             scanned += keys.Count;
+            _activity?.Report($"Full scan of {mapping.TableName}: {scanned:N0} rows checked (no Change Tracking)");
             await ThrottleSnapshotAsync(scanned, timer, cancellationToken).ConfigureAwait(false);
             if (batch.Count > 0)
             {

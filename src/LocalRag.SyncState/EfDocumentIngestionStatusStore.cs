@@ -29,6 +29,27 @@ public sealed class EfDocumentIngestionStatusStore(
             .ConfigureAwait(false) ?? new DocumentIngestionStatusCounts();
     }
 
+    public async Task<IReadOnlyList<TableIngestionStatusCounts>> GetCountsByTableAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var generation = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.DocumentIngestionStatuses
+            .AsNoTracking()
+            .Where(status => status.IndexGeneration == generation)
+            .GroupBy(status => status.TableName)
+            .Select(group => new TableIngestionStatusCounts
+            {
+                TableName = group.Key,
+                IndexedCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.Indexed),
+                FailedCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.Failed),
+                DeadLetteredCount = group.LongCount(status => status.Status == DocumentIngestionStatusCode.DeadLettered),
+            })
+            .OrderBy(counts => counts.TableName)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(
         int maxCount = 100,
         CancellationToken cancellationToken = default)

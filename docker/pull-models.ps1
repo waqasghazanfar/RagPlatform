@@ -1,3 +1,8 @@
+[CmdletBinding()]
+param(
+	[switch] $UseContainer
+)
+
 $ErrorActionPreference = 'Stop'
 
 # Ollama tags are mutable: pin the reviewed digests. Changing the embedding model's weights
@@ -8,7 +13,12 @@ $expectedDigests = [ordered] @{
 }
 
 foreach ($name in $expectedDigests.Keys) {
-	ollama pull $name
+	if ($UseContainer) {
+		docker exec localrag-ollama ollama pull $name
+	}
+	else {
+		ollama pull $name
+	}
 	if ($LASTEXITCODE -ne 0) {
 		throw "Failed to pull $name (exit code $LASTEXITCODE)."
 	}

@@ -217,7 +217,9 @@ recognised.
 1. **Admin → SQL Server Connection (read-only login):** paste a connection
    string for a login that can only read, tick the confirmation and select
    **Save Connection and Rebuild**. The connection is tested and stored
-   encrypted.
+   encrypted. Admin shows the effective endpoint, database and connection
+   string with the password masked; this unauthenticated demo does not reveal
+   database passwords.
 2. The ingestion worker applies it on its next cycle. This **deletes the
    current index and the source selection** and starts a new, empty index
    (uploaded documents are kept and re-indexed). Select **Refresh connection
@@ -239,20 +241,26 @@ connection applied on the Admin page takes precedence over it.
 
 **Tables, views and columns (recommended)**
 
-1. **Admin → SQL Server Schema → Browse tables and views.** The list shows each
-   object, whether it is a view and whether Change Tracking is enabled.
-2. Select **Columns** for a table or view. For each column choose:
+1. SQL ingestion is **off by default**; no SQL tables or columns are indexed
+   until selected. In **Admin → SQL Server Schema → Browse tables and views**,
+   the list shows each object, whether it is a view and whether Change Tracking
+   is enabled.
+2. Check **Ingest** for a table or view to select its supported columns, then
+   choose **Columns** to review or refine that selection. For each column choose:
    - **Include as text** - indexed as searchable text;
    - **Metadata** - stored with the text and usable in labels and headers;
    - **File source ID (optional)** - for a column holding a file path or link,
      the id of a file source configured on the worker by the operator.
 3. Optionally enter an **Optional record header template** such as
    `Case {CaseNumber} - {Title}` to give every passage context.
-4. Select **Add selected columns** (or **Select all columns** first). Repeat
-   for other tables.
-5. Review the list under **Ingestion Sources**, tick the confirmation and
-   select **Apply selection and rebuild**. The worker rebuilds the index with
-   the selection.
+4. Select **Add selected columns** or **Update table selection** to stage this
+   table's choices (use **Select all supported columns** only when desired).
+   Repeat for other tables. You can also apply the currently open column
+   selection directly with **Index selection / Rebuild index**.
+5. Review the selected tables and columns, tick the confirmation and select
+   **Index selection / Rebuild index**. The worker rebuilds the index using
+   only that selection. The Admin page shows per-table indexed, failed,
+   queued and processing counts; refresh progress for current counts.
 
 Tables with Change Tracking are updated incrementally. Tables without it, and
 views, are re-scanned every cycle, which is slower for large tables.
@@ -271,20 +279,28 @@ browser; use **Apply selection and rebuild** instead.
 
 | Section | What you can do |
 |---|---|
-| **System Instruction** | Change the instruction that guides the assistant and select **Save Instruction**. It applies to new questions within about 30 seconds. |
+| **System Instruction** | View the active instruction (the saved Admin instruction or, when none is saved, the built-in default), edit it and select **Save Instruction**. Changes apply to new questions within about 30 seconds. |
 | **Maintenance → Reset Vector Store** | Rebuild the whole index from the sources and uploaded documents. Answers miss content until it is indexed again. |
 | **Maintenance → Re-ingest From Scratch** | Process every source again without first emptying the index. |
 | **Ingestion queue** | See pending, claimed and dead-lettered work. For a dead-lettered item, **Requeue** tries again; **Discard** gives up and keeps the error for reference. |
+| **Ingestion progress** | See indexed and failed row counts and the current queue state for each selected table; refresh to load current counts. |
 | **Tracked document statuses** | See indexed, failed and dead-lettered counts and the latest failures; **Retry** a failed item. |
 
 Maintenance actions run in the background on the worker's next cycle.
+
+The **Ingestion worker** panel in the left sidebar (under Chat and Admin, on
+every page) shows whether ingestion is running: **Working** with the current
+step (for example which table is being scanned or which queued item is being
+indexed), **Idle** with the time until the next cycle, **Retrying after error**
+with a short error, or **Stopped** with when the worker was last seen. It
+refreshes every 5 seconds.
 
 ### 8.7 Common issues
 
 | Problem | What to check |
 |---|---|
 | The page does not open | Is the application running? Are you using the right address (8.1)? |
-| An upload stays `Pending` | Is an ingestion worker running? The worker checks every few minutes. |
+| An upload stays `Pending` | Is an ingestion worker running? The **Ingestion worker** panel in the sidebar shows **Stopped** when none is. |
 | An upload or document `Failed` | Read the details: encrypted, corrupt, unsupported or empty files cannot be indexed. Fix and **Retry**. |
 | A scanned document is not found | Only English text can be read from images; handwriting is not supported. |
 | Database content is missing | Check the connection status, the selected sources, the ingestion queue and failures, and whether the table needs Change Tracking. |

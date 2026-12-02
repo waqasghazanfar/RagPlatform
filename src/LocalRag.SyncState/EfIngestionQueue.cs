@@ -201,6 +201,30 @@ public sealed class EfIngestionQueue(
         };
     }
 
+    public async Task<IReadOnlyList<MappingIngestionQueueMetrics>> GetMetricsByMappingAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var indexGeneration = await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.IngestionWorkItems
+            .AsNoTracking()
+            .Where(item => item.IndexGeneration == indexGeneration &&
+                           (item.Status == IngestionWorkItemStatus.Pending ||
+                            item.Status == IngestionWorkItemStatus.Claimed ||
+                            item.Status == IngestionWorkItemStatus.DeadLettered))
+            .GroupBy(item => item.MappingId)
+            .Select(group => new MappingIngestionQueueMetrics
+            {
+                MappingId = group.Key,
+                PendingCount = group.Count(item => item.Status == IngestionWorkItemStatus.Pending),
+                ClaimedCount = group.Count(item => item.Status == IngestionWorkItemStatus.Claimed),
+                DeadLetteredCount = group.Count(item => item.Status == IngestionWorkItemStatus.DeadLettered),
+            })
+            .OrderBy(metrics => metrics.MappingId)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<IngestionWorkItem>> GetDeadLettersAsync(
         int maxCount = 100,
         CancellationToken cancellationToken = default)

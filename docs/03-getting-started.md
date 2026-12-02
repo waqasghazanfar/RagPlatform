@@ -44,11 +44,36 @@ different SDK version.
 | **A. Host development** (recommended) | Qdrant + Ollama in Compose, PostgreSQL and AdventureWorks SQL Server in containers from scripts, web app and worker with `dotnet run`. | Coding and debugging with the AdventureWorks test data. |
 | **B. Full Docker Compose** | Everything in containers. | Trying the packaged application or a single-host deployment. |
 
-Both options need the local secrets from step 4.1.
+The manual Compose setup needs the local secrets from step 4.1. The existing
+AdventureWorks demo launcher instead reuses its own previously configured secrets.
 
 ---
 
 ## 4. Option A - host development with AdventureWorks
+
+### One-command demo on an existing setup
+
+On Windows, start Docker Desktop and run `.\docker\start-demo.ps1` from the
+repository root. The script starts the existing `localrag-qdrant`,
+`localrag-dev-postgres` and `localrag-adventureworks` containers and the local
+Ollama server if stopped. It checks the pinned models, builds and initializes
+the AdventureWorks profile, then starts the worker and web app in separate
+minimized windows. Open <http://127.0.0.1:5000>. The web app and worker run on
+the Windows host, not in containers.
+
+To stop the demo, run `.\docker\stop-demo.ps1` from the repository root. It
+stops the demo web app, worker and three existing containers, retaining their
+data and secrets. The containers may also be used by other local applications.
+Ollama is left running because it may be shared; pass `-StopOllama` to stop the
+local Ollama server too. To start the demo again, run `.\docker\start-demo.ps1`.
+
+This launcher requires the previously configured containers, password files,
+.NET SDK and Ollama with both models already installed. It preserves existing
+state and does not create SQL Server or accept its licence on the user's behalf.
+For first-time provisioning, follow sections 4.1-4.6 instead. Ports 5000 and
+5081 must be free unless this launcher already started the demo. Keep this
+unauthenticated demo on a trusted network and check that the existing Qdrant
+ports are not exposed to untrusted clients.
 
 ### 4.1 Create local secrets (once)
 
@@ -141,26 +166,52 @@ The first `--init` logs one EF Core connection error while it creates the
 database; that is expected. The `AdventureWorks` profile is the default for
 `dotnet run`, so `--launch-profile` can be omitted.
 
-The worker's first cycle snapshots the four mapped AdventureWorks text columns
-(907 rows) and indexes them in a few minutes on a CPU. Later edits in
-AdventureWorks are picked up through Change Tracking within one poll cycle
-(10 seconds in this profile).
+SQL tables and columns are not indexed by default. In Admin, browse the
+AdventureWorks schema, select the tables and columns you want, then choose
+**Index selection / Rebuild index** to start indexing. Later edits to selected
+tables are picked up through Change Tracking within one poll cycle (10 seconds
+in this profile). Tables without Change Tracking use full scans; the demo
+profile allows up to 10,000 rows per minute for these scans, though larger
+tables may still take time before queue processing begins.
 
 ### 4.7 Check that it works
 
 1. Open <http://127.0.0.1:5000>.
-2. Ask "What do customers say about the mountain bike socks?" - the answer
-   should cite `Product review #...` sources.
+2. After selecting and indexing the relevant AdventureWorks tables in Admin,
+   ask "What do customers say about the mountain bike socks?" - the answer
+   should cite the selected source records.
 3. Ask "What is the status of order 43659?" - the answer should come from the
    SQL tool and cite `Order #43659`.
 4. Ask the same order question with Arabic-Indic digits (٤٣٦٥٩) or in Arabic.
 5. Open <http://127.0.0.1:5000/admin> and check the ingestion queue and
-   document statuses.
+   document statuses. The **Ingestion worker** panel in the sidebar should show
+   the `All` worker as **Working** or **Idle**.
 6. Health: <http://127.0.0.1:5000/health/ready> should return `Healthy`.
 
 ---
 
 ## 5. Option B - full Docker Compose
+
+### One-command startup on Windows
+
+Start Docker Desktop, open a PowerShell terminal at the repository root, and run:
+
+```powershell
+.\docker\start-localrag.ps1
+```
+
+The script creates `.env` and `docker\secrets\postgres_password` on a fresh
+installation, starts Qdrant and Ollama, downloads and verifies the pinned
+models, builds and starts the Compose stack, and checks web readiness at
+<http://127.0.0.1:8080>. It reuses existing secrets and data. If `.env` is
+missing but an existing password or database volume is found, restore the
+original secrets rather than creating replacements. The script uses the
+Compose override, so ports 6333, 6334, 11434 and 8080 must be available; it
+expects the default loopback web binding. The first run downloads large images
+and models. SQL Server is not included: configure a read-only connection
+separately or through Admin. See the commands below to inspect or stop the stack.
+
+### Manual startup
 
 1. Create the local secrets (step 4.1).
 2. Start Qdrant and Ollama and download the models (steps 4.2 and 4.3).
@@ -222,8 +273,9 @@ for full instructions. In short:
 3. **Admin → SQL Server Connection:** to use another database, enter a
    read-only connection string and **Save Connection and Rebuild** (run a
    single `All` worker while it applies).
-4. **Admin → SQL Server Schema:** browse tables, pick columns and
-   **Add selected columns**, then **Apply selection and rebuild**.
+4. **Admin → SQL Server Schema:** browse tables and pick columns. Stage each
+   table with **Add selected columns**, or apply the currently open column
+   selection directly with **Index selection / Rebuild index**.
 5. Ask questions on the Chat page.
 
 ---
@@ -317,8 +369,57 @@ their environment variables are set.
 | Index files linked from SQL | Configure an `Ingestion:FileSources:{id}` on the worker, then map the column as `FileLink` or as a file column of a SQL record. |
 | Change the embedding model | Set `Llm:Embedding:ModelId` and `VectorStore:VectorSize` in **both** apps, re-calibrate `Rag:ScoreThreshold` with the embedding evaluation, then reset the index. |
 | Scale ingestion | Run one `All` worker plus extra workers with `Ingestion:Role=Processor` (all sharing the same PostgreSQL and Qdrant). |
-| Use the GPU on Windows | Start a native Ollama with `.\docker\start-ollama-gpu.ps1 -ModelsPath <models> -Port 21437` and set `Llm__Chat__Endpoint` and `Llm__Embedding__Endpoint` to `http://127.0.0.1:21437/v1` for both apps. `.\docker\verify-ollama-device.ps1 -ExpectedDevice Auto -Endpoint <url>` checks whether the models run on the GPU. |
 | Export telemetry | Set `OTEL_EXPORTER_OTLP_ENDPOINT` to your collector URL. |
+
+### Hardware acceleration
+
+The web app and worker call the configured Ollama endpoint; the model server,
+not the .NET applications, selects the accelerator. The default Compose stack
+does not pass through a GPU.
+
+- **Apple Silicon MacBook:** run Ollama natively on macOS. Ollama uses Metal
+  for supported models automatically. Run the web app and worker on the host
+  so their default `http://localhost:11434/v1` endpoint reaches native Ollama.
+  A Linux Ollama container cannot use macOS Metal. Provision the pinned models
+  into the native Ollama server with `sh ./docker/pull-models.sh`; this is
+  separate from any Compose Ollama volume.
+- **NVIDIA GPU:** native Ollama uses CUDA when compatible drivers are installed.
+  For host-native Ollama, provision the pinned models with
+  `.\docker\pull-models.ps1` (without `-UseContainer`).
+  For Compose on Linux or Docker Desktop with NVIDIA GPU support, install
+  NVIDIA Container Toolkit and start the stack with:
+
+  ```powershell
+  docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml -f .\docker\docker-compose.nvidia.yml up -d
+  ```
+
+- **Windows Intel Arc GPU:** use native Ollama with the repository's Vulkan
+  launcher. It requires the validated Ollama `0.40.16` and an existing Ollama
+  models directory:
+
+  ```powershell
+  .\docker\start-ollama-gpu.ps1 -ModelsPath "$HOME\.ollama\models" -Port 21437 -PullModels
+  ```
+
+  Set `Llm__Chat__Endpoint` (Web) and `Llm__Embedding__Endpoint` (Web and
+  Worker) to `http://127.0.0.1:21437/v1` in the Visual Studio debug
+  environment. `-PullModels` downloads the repository's pinned chat and
+  embedding models into that native model directory. The launcher verifies
+  that both models use GPU memory before it reports success.
+- **Intel NPU / AI Boost:** the current Ollama integration does not use the
+  NPU. The Windows Intel Arc GPU path above must be started explicitly; using
+  the NPU requires a separate compatible inference backend and model support.
+
+To check a running Ollama server directly, run:
+
+```powershell
+.\docker\verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint http://127.0.0.1:11434
+```
+
+Replace the endpoint when using another port. The check runs a small chat
+request and embedding request and fails if Ollama reports zero GPU memory for
+either model. A non-zero GPU reading in Task Manager alone does not identify
+which process used the GPU.
 
 `docker\start-localrag-verified.ps1` is **not reliable** at the moment: it
 passes legacy `Llm:*` keys that the `Llm:Chat:*`/`Llm:Embedding:*` values in
@@ -343,6 +444,8 @@ passes legacy `Llm:*` keys that the `Llm:Chat:*`/`Llm:Embedding:*` values in
 | An upload stays `Pending` | No `All` or `Processor` worker is running, or its poll interval has not elapsed. |
 | SQL tools never used | No SQL connection is configured, or `Llm:EnableFunctionCalling` is `false`. |
 | Web and worker conflict on port 5000 | Use the launch profiles: web `5000`, worker `5081`. |
+| Sidebar shows **Ingestion worker: Status unavailable** | PostgreSQL is not reachable, or the database schema is older than the code. Start PostgreSQL and run the worker once with `--init`. |
+| Sidebar shows **Stopped** | No worker has sent a heartbeat for 45 seconds. Start `LocalRag.Ingestion.Worker`; if it is running, check its log for "Could not publish the worker heartbeat". |
 
 More background: [02 - Solution Design](./02-solution-design.md),
 [04 - Ingestion Design](./04-ingestion-design.md).

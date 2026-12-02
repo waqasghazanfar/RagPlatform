@@ -59,6 +59,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IStateDatabaseInitializer, EfStateDatabaseInitializer>();
         services.AddSingleton<ISqliteStateImporter, SqliteStateImporter>();
         services.AddSingleton<IConversationStore, EfConversationStore>();
+        services.AddSingleton<IIngestionWorkerStatusStore, EfIngestionWorkerStatusStore>();
         services.AddSingleton<ISecretProtector, DataProtectionSecretProtector>();
         services.AddSingleton<EfAdminSettingsStore>();
         services.AddSingleton<IAdminSettingsStore>(serviceProvider => new CachedAdminSettingsStore(

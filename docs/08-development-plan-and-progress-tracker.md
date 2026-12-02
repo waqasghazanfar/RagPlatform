@@ -191,9 +191,12 @@ to some of them (see the last section).
 
 - 🟡 **G.1** Pin a GPU-capable model runtime (native Windows Ollama 0.40.16 with
   Vulkan verified by hand).
-- ⚪ **G.2** Give the model server GPU access in the deployment.
-- 🟡 **G.3** Startup/readiness check that fails when a GPU exists but models run
-  on the CPU (diagnostic scripts only).
+- 🟡 **G.2** Give the model server GPU access in the deployment (NVIDIA Compose
+  override exists; Apple Metal and Intel Vulkan use native host Ollama).
+- 🟡 **G.3** Verify GPU memory use for both models (diagnostic script exists;
+  startup/readiness enforcement and hardware-matrix validation remain).
+- ⚪ **G.4** Evaluate an Intel NPU inference backend and confirm support for the
+  chat and embedding models before adding NPU execution.
 - ⚪ **SL.2** Model gateway (for example LiteLLM) in front of model pools.
 - ⚪ **SL.4** Token usage metering.
 - ⚪ **SO.1** Validate time-to-first-token and token-usage telemetry.

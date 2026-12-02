@@ -1,6 +1,7 @@
 @page "/admin"
 @using LocalRag.Shared
 @using LocalRag.SyncState
+@using LocalRag.Orchestration
 @using LocalRag.Data.Sql
 @using Microsoft.Data.SqlClient
 @using System.Text.Json
@@ -8,6 +9,8 @@
 @inject IPendingCommandStore Commands
 @inject IDocumentIngestionStatusStore DocumentStatuses
 @inject IIngestionQueue Queue
+@inject ISystemInstructionProvider SystemInstructions
+@inject ISqlConnectionStringProvider ConnectionStrings
 @inject SqlSchemaCatalog SchemaCatalog
 @inject ILogger<Admin> Logger
 @inject IConfiguration Configuration
@@ -64,14 +67,15 @@
 
 <section class="mb-4">
     <h5>System Instruction</h5>
-    <textarea class="form-control" rows="4" @bind="_instruction"></textarea>
+    <p class="text-muted">This is the instruction used for chat responses. Edit it and select Save Instruction; changes apply to new questions within about 30 seconds.</p>
+    <textarea class="form-control" rows="12" @bind="_instruction"></textarea>
     <button class="btn btn-primary mt-2" @onclick="SaveInstruction">Save Instruction</button>
 </section>
 
 <section class="mb-4">
     <h5>SQL Server Schema</h5>
     <p class="text-muted">Browse tables and views visible to the configured read-only login. Select columns, add objects, then stage the selection and explicitly rebuild the index below.</p>
-    <button class="btn btn-outline-primary" disabled="@_connectionPending" @onclick="BrowseSchema">Browse tables and views</button>
+    <button class="btn btn-outline-primary" disabled="@(_connectionPending || !_databaseConnected)" @onclick="BrowseSchema">Browse tables and views</button>
     @if (_schemaLoaded)
     {
         @if (_tables.Count == 0)
@@ -81,11 +85,12 @@
         else
         {
             <table class="table table-sm">
-                <thead><tr><th>Schema</th><th>Object</th><th>Type</th><th>Change tracking</th><th></th></tr></thead>
+                <thead><tr><th>Ingest</th><th>Schema</th><th>Object</th><th>Type</th><th>Change tracking</th><th></th></tr></thead>
                 <tbody>
                     @foreach (var table in _tables.Take(SqlSchemaCatalog.PageSize))
                     {
                         <tr>
+                            <td><input type="checkbox" checked="@IsTableSelected(table)" @onchange="args => ToggleTableSelection(table, args)" aria-label="@($"Ingest {table.SchemaName}.{table.TableName}")" /></td>
                             <td>@table.SchemaName</td><td>@table.TableName</td><td>@(table.IsView ? "View" : "Table")</td>
                             <td>@(table.ChangeTrackingEnabled ? "Enabled" : "Not enabled")</td>
                             <td><button class="btn btn-sm btn-outline-secondary" @onclick="() => BrowseColumns(table)">Columns</button></td>
@@ -106,7 +111,7 @@
                 @foreach (var column in _columns.Take(SqlSchemaCatalog.PageSize))
                 {
                     <tr>
-                        <td><input type="checkbox" checked="@_selectedColumnNames.Contains(column.Name)" @onchange="(args) => ToggleColumn(column.Name, args)" aria-label="@($"Select {column.Name}")" /></td>
+                        <td><input type="checkbox" checked="@_selectedColumnNames.Contains(column.Name)" disabled="@(!SqlRecordReader.IsSupportedType(column.DataType))" @onchange="(args) => ToggleColumn(column.Name, args)" aria-label="@($"Select {column.Name}")" /></td>
                         <td><input type="checkbox" checked="@_selectedMetadataColumnNames.Contains(column.Name)" @onchange="(args) => ToggleMetadataColumn(column.Name, args)" aria-label="@($"Use {column.Name} as record metadata")" /></td>
                         <td><input class="form-control form-control-sm" value="@FileSourceFor(column.Name)" @onchange="(args) => SetColumnFileSource(column.Name, args)" aria-label="@($"File source for {column.Name}")" /></td>
                         <td>@column.Name</td><td>@column.DataType</td><td>@(column.IsNullable ? "Yes" : "No")</td><td>@(column.IsPrimaryKey ? "Yes" : "No")</td>
@@ -117,8 +122,8 @@
         <button class="btn btn-sm btn-outline-secondary" disabled="@(_columnCursors.Count == 0)" @onclick="PreviousColumns">Previous columns</button>
         <button class="btn btn-sm btn-outline-secondary" disabled="@(_columns.Count <= SqlSchemaCatalog.PageSize)" @onclick="NextColumns">Next columns</button>
         <div class="mt-2">
-            <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAllColumns">Select all columns</button>
-            <button class="btn btn-sm btn-secondary" @onclick="AddSelectedTable">Add selected columns</button>
+            <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAllColumns">Select all supported columns</button>
+            <button class="btn btn-sm btn-secondary" @onclick="AddSelectedTable">@(_sources.Any(source => IsSourceForTable(source, _selectedTable)) ? "Update table selection" : "Add selected columns")</button>
             <span>@_selectedColumnNames.Count column(s) selected</span>
         </div>
         <div class="mt-2">
@@ -137,6 +142,16 @@
 <section class="mb-4">
     <h5>SQL Server Connection (read-only login)</h5>
     <p class="text-muted">The saved connection overrides host configuration after the worker applies it. Switching databases deletes the existing vector collection, ingestion queue, checkpoints and source selections; stop additional workers and run one worker in All mode.</p>
+    <p><strong>Connection check:</strong> @_databaseConnectionStatus</p>
+    @if (!string.IsNullOrWhiteSpace(_redactedConnectionString))
+    {
+        <p><strong>Connection endpoint:</strong> @_databaseEndpoint</p>
+        <p><strong>Connected server:</strong> @_connectedServerName</p>
+        <p><strong>Database:</strong> @_connectedDatabaseName</p>
+        <label class="form-label" for="activeConnectionString">Effective connection string (password redacted)</label>
+        <textarea id="activeConnectionString" class="form-control" rows="2" readonly>@_redactedConnectionString</textarea>
+        <p class="text-muted small">Password: @(_databasePasswordConfigured ? "configured and hidden" : "not present in the connection string"). This unauthenticated demo does not display database passwords.</p>
+    }
     <p>@_connectionStatus</p>
     <input class="form-control" type="password" @bind="_connectionString" placeholder="Enter a new connection string (leave blank to keep the existing one)" />
     <label class="mt-2"><input type="checkbox" @bind="_confirmConnectionReset" /> I understand the existing index, ingestion state and source selections will be deleted.</label>
@@ -145,10 +160,11 @@
 </section>
 
 <section class="mb-4">
-    <h5>Ingestion Sources</h5>
+    <h5>Selected Tables and Columns</h5>
+    <p class="text-muted">SQL indexing is opt-in. Nothing is selected or indexed by default. Checking a table selects its supported columns; use Columns to refine the selection, then apply it to index or rebuild. Tables without Change Tracking use full scans and may take longer.</p>
     @if (_sources.Count == 0)
     {
-        <p class="text-muted">No sources configured.</p>
+        <p class="text-muted">No SQL tables or columns are selected or indexed. Browse the schema, select the tables and columns to include, then choose <strong>Index selection / Rebuild index</strong>.</p>
     }
     <ul>
         @foreach (var source in _sources)
@@ -205,7 +221,7 @@
     <div class="mt-3">
         <p class="text-warning">Applying a catalog selection deletes and rebuilds the configured vector collection and clears its ingestion queue and checkpoints. Stop additional detector/processor workers first; use one worker in All mode. The selection replaces the worker's configured source list.</p>
         <label><input type="checkbox" @bind="_confirmSelectionReset" /> I understand the existing index and ingestion state will be deleted.</label>
-        <button class="btn btn-warning ms-2" disabled="@(_connectionPending || !_confirmSelectionReset || _sources.Count == 0)" @onclick="ApplySelectionAndRebuild">Apply selection and rebuild</button>
+        <button class="btn btn-warning ms-2" disabled="@(_connectionPending || !_confirmSelectionReset || (_sources.Count == 0 && _selectedTable is null))" @onclick="ApplySelectionAndRebuild">Index selection / Rebuild index</button>
     </div>
 </section>
 
@@ -223,7 +239,43 @@
         Dead-lettered: <strong>@_queueMetrics.DeadLetteredCount</strong> |
         Oldest pending: <strong>@FormatAge(_queueMetrics.OldestPendingAge)</strong>
     </p>
-    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshQueueDashboard">Refresh queue</button>
+    @if (_queueMetrics.PendingCount > 0 &&
+         _queueMetrics.ClaimedCount == 0 &&
+         _queueMetrics.OldestPendingAge is { } oldestPendingAge &&
+         oldestPendingAge >= TimeSpan.FromMinutes(5))
+    {
+        <p class="text-warning" role="status">Pending work is at least five minutes old and none is currently claimed. Full scans can delay queue processing; if this persists after scanning completes, check the worker logs and ensure an All or Processor worker is running.</p>
+    }
+    <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshIngestionProgress">Refresh progress</button>
+    <h6 class="mt-3">Progress by selected mapping</h6>
+    <p class="text-muted">Global queue totals include all mappings. Per-table counts show only the selected mappings. A queued row is not indexed until the worker finishes processing it; a percentage is not available until the initial scan finds the total. Refresh to load current counts.</p>
+    @if (_sources.Count == 0)
+    {
+        <p>No selected SQL mappings.</p>
+    }
+    else
+    {
+        <table class="table table-sm">
+            <thead><tr><th>Table</th><th>Selected columns</th><th>Indexed</th><th>Failed</th><th>Dead-lettered</th><th>Pending</th><th>Processing</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var source in _sources)
+                {
+                    var tableCounts = GetTableCounts(source);
+                    var mappingMetrics = GetMappingMetrics(source);
+                    <tr>
+                        <td>@source.TableName</td>
+                        <td>@SelectedColumnSummary(source)</td>
+                        <td>@tableCounts.IndexedCount</td>
+                        <td>@tableCounts.FailedCount</td>
+                        <td>@tableCounts.DeadLetteredCount</td>
+                        <td>@mappingMetrics.PendingCount</td>
+                        <td>@mappingMetrics.ClaimedCount</td>
+                        <td>@GetMappingStatus(tableCounts, mappingMetrics)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
     <h6 class="mt-3">Dead-lettered queue items</h6>
     <p class="text-muted">Showing the latest 100 dead-lettered queue items. Requeue resets attempts and makes the item pending again; it is skipped if a newer item for the same row already exists. Discard closes the item without retrying it.</p>
     @if (_deadLetters.Count == 0)
@@ -309,9 +361,18 @@
     private string _instruction = "";
     private string _connectionString = "";
     private string _connectionStatus = "";
+    private string _databaseConnectionStatus = "Not checked";
+    private string _databaseEndpoint = "";
+    private string _connectedServerName = "";
+    private string _connectedDatabaseName = "";
+    private string _redactedConnectionString = "";
+    private bool _databasePasswordConfigured;
+    private bool _databaseConnected;
     private string _status = "";
     private string _schemaError = "";
     private bool _schemaLoaded;
+    private bool _sourcesLoaded;
+    private string? _lastAppliedConnectionRequestId;
     private IReadOnlyList<SqlCatalogTable> _tables = Array.Empty<SqlCatalogTable>();
     private IReadOnlyList<SqlCatalogColumn> _columns = Array.Empty<SqlCatalogColumn>();
     private SqlCatalogTable? _selectedTable;
@@ -327,7 +388,9 @@
     private bool _connectionPending;
     private List<IngestionSourceMapping> _sources = new();
     private IReadOnlyList<DocumentIngestionStatus> _failedDocuments = Array.Empty<DocumentIngestionStatus>();
+    private IReadOnlyList<TableIngestionStatusCounts> _tableStatusCounts = Array.Empty<TableIngestionStatusCounts>();
     private IReadOnlyList<IngestionWorkItem> _deadLetters = Array.Empty<IngestionWorkItem>();
+    private IReadOnlyList<MappingIngestionQueueMetrics> _mappingQueueMetrics = Array.Empty<MappingIngestionQueueMetrics>();
     private DocumentIngestionStatusCounts _documentCounts = new();
     private IngestionQueueMetrics _queueMetrics = new();
     private string _newTable = "";
@@ -340,11 +403,9 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _instruction = await Settings.GetAsync(AdminSettingKeys.SystemInstruction) ?? "";
+        _instruction = (await SystemInstructions.GetCurrentAsync()).InstructionText;
         await RefreshConnectionStatus();
-        _sources = await LoadSourcesAsync();
-        await RefreshDocumentDashboard();
-        await RefreshQueueDashboard();
+        await RefreshIngestionProgress();
         await RefreshUploads();
     }
 
@@ -494,6 +555,7 @@
     {
         var staged = await Settings.GetSecretAsync(AdminSettingKeys.PendingUserSqlConnectionString);
         var applied = await Settings.GetAsync(AdminSettingKeys.AppliedSqlConnectionRequest);
+        _connectionPending = false;
         if (!string.IsNullOrWhiteSpace(staged))
         {
             try
@@ -505,28 +567,86 @@
             {
                 _connectionPending = true;
                 _connectionStatus = "The staged connection is invalid; the worker cannot apply it.";
-                return;
+            }
+        }
+
+        var effectiveConnectionString = await ConnectionStrings.GetConnectionStringAsync();
+        _databaseConnected = false;
+        _databaseEndpoint = "";
+        _connectedServerName = "";
+        _connectedDatabaseName = "";
+        _redactedConnectionString = "";
+        _databasePasswordConfigured = false;
+        if (string.IsNullOrWhiteSpace(effectiveConnectionString))
+        {
+            _databaseConnectionStatus = "No SQL Server connection is configured.";
+        }
+        else
+        {
+            try
+            {
+                var builder = new SqlConnectionStringBuilder(effectiveConnectionString);
+                _databaseEndpoint = builder.DataSource;
+                _connectedDatabaseName = builder.InitialCatalog;
+                _databasePasswordConfigured = !string.IsNullOrEmpty(builder.Password);
+                if (_databasePasswordConfigured)
+                {
+                    builder.Password = "********";
+                    builder.PersistSecurityInfo = true;
+                }
+
+                _redactedConnectionString = builder.ConnectionString;
+            }
+            catch (ArgumentException)
+            {
+                _databaseConnectionStatus = "A SQL connection string is configured but could not be parsed.";
+            }
+
+            try
+            {
+                var identity = await SchemaCatalog.GetIdentityAsync();
+                _connectedServerName = identity.ServerName;
+                _connectedDatabaseName = identity.DatabaseName;
+                _databaseConnected = true;
+                _databaseConnectionStatus = "Connected and verified.";
+            }
+            catch (SqlException exception)
+            {
+                Logger.LogWarning("SQL connection status check failed with SQL Server error {ErrorNumber}.", exception.Number);
+                _databaseConnectionStatus = $"Unable to verify the SQL connection (SQL error {exception.Number}).";
+            }
+            catch (InvalidOperationException)
+            {
+                _databaseConnectionStatus = "Unable to verify the SQL connection; check its configuration.";
+            }
+            catch (ArgumentException)
+            {
+                _databaseConnectionStatus = "The configured SQL connection string is invalid.";
             }
         }
 
         if (_connectionPending)
         {
             _connectionStatus = "Connection change queued. Wait for the worker, then refresh connection status.";
-            return;
+        }
+        else
+        {
+            var active = await Settings.GetSecretAsync(AdminSettingKeys.ActiveUserSqlConnectionString);
+            var legacy = await Settings.GetSecretAsync(AdminSettingKeys.SqlConnectionString);
+            _connectionStatus = !string.IsNullOrWhiteSpace(active)
+                ? "The user-saved connection is active (stored encrypted)."
+                : !string.IsNullOrWhiteSpace(Configuration["Sql:ConnectionString"])
+                    ? "A connection is configured for this web app."
+                    : !string.IsNullOrWhiteSpace(legacy)
+                        ? "A connection string is set (stored encrypted)."
+                        : "No connection string set.";
         }
 
-        var active = await Settings.GetSecretAsync(AdminSettingKeys.ActiveUserSqlConnectionString);
-        var legacy = await Settings.GetSecretAsync(AdminSettingKeys.SqlConnectionString);
-        _connectionStatus = !string.IsNullOrWhiteSpace(active)
-            ? "The user-saved connection is active (stored encrypted)."
-            : !string.IsNullOrWhiteSpace(Configuration["Sql:ConnectionString"])
-                ? "A connection is configured for this web app."
-                : !string.IsNullOrWhiteSpace(legacy)
-                    ? "A connection string is set (stored encrypted)."
-                    : "No connection string set.";
-        if (!string.IsNullOrWhiteSpace(applied))
+        if (!_sourcesLoaded || !string.Equals(applied, _lastAppliedConnectionRequestId, StringComparison.Ordinal))
         {
             _sources = await LoadSourcesAsync();
+            _sourcesLoaded = true;
+            _lastAppliedConnectionRequestId = applied;
         }
     }
 
@@ -588,6 +708,19 @@
         _recordHeaderTemplate = "";
         _columnCursor = 0;
         _columnCursors.Clear();
+        var existingSource = _sources.FirstOrDefault(source => IsSourceForTable(source, table));
+        if (existingSource?.ContentKind == IngestionContentKind.SqlRecord)
+        {
+            _selectedColumnNames.UnionWith(existingSource.RecordColumns);
+            _selectedMetadataColumnNames.UnionWith(existingSource.RecordMetadataColumns);
+            foreach (var file in existingSource.RecordFileColumns)
+            {
+                _selectedFileSources[file.Column] = file.FileSource;
+            }
+
+            _recordHeaderTemplate = existingSource.RecordHeaderTemplate ?? "";
+        }
+
         await LoadColumns();
     }
 
@@ -703,7 +836,10 @@
         {
             foreach (var column in await ReadAllColumns(_selectedTable))
             {
-                _selectedColumnNames.Add(column.Name);
+                if (SqlRecordReader.IsSupportedType(column.DataType))
+                {
+                    _selectedColumnNames.Add(column.Name);
+                }
             }
 
             _schemaError = "";
@@ -712,6 +848,72 @@
         {
             Logger.LogWarning("SQL column browsing failed with SQL Server error {ErrorNumber}.", exception.Number);
             _schemaError = $"Unable to select columns (SQL error {exception.Number}).";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _schemaError = exception.Message;
+        }
+    }
+
+    private bool IsTableSelected(SqlCatalogTable table) =>
+        _sources.Any(source => IsSourceForTable(source, table));
+
+    private static bool IsSourceForTable(IngestionSourceMapping source, SqlCatalogTable? table)
+    {
+        if (table is null)
+        {
+            return false;
+        }
+
+        var qualifiedName = $"{SqlSchemaCatalog.QuoteIngestionIdentifier(table.SchemaName)}.{SqlSchemaCatalog.QuoteIngestionIdentifier(table.TableName)}";
+        var unquotedName = $"{table.SchemaName}.{table.TableName}";
+        return string.Equals(source.TableName, qualifiedName, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(source.TableName, unquotedName, StringComparison.OrdinalIgnoreCase) ||
+               (string.Equals(source.SchemaName, table.SchemaName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(source.ObjectName, table.TableName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task ToggleTableSelection(SqlCatalogTable table, ChangeEventArgs args)
+    {
+        if (args.Value is not true)
+        {
+            _sources.RemoveAll(source => IsSourceForTable(source, table));
+            if (_selectedTable?.ObjectId == table.ObjectId)
+            {
+                _selectedTable = null;
+                _columns = Array.Empty<SqlCatalogColumn>();
+                _selectedColumnNames.Clear();
+                _selectedMetadataColumnNames.Clear();
+                _selectedFileSources.Clear();
+            }
+
+            _status = $"Removed {table.SchemaName}.{table.TableName} from the selection. Apply the selection to rebuild the index.";
+            return;
+        }
+
+        try
+        {
+            var columns = await ReadAllColumns(table);
+            var supportedColumns = columns
+                .Where(column => SqlRecordReader.IsSupportedType(column.DataType))
+                .ToArray();
+            if (supportedColumns.Length == 0)
+            {
+                _schemaError = $"No supported columns are available to index in {table.SchemaName}.{table.TableName}.";
+                return;
+            }
+
+            var mapping = CreateSqlRecordMapping(
+                table, columns, supportedColumns, Array.Empty<SqlCatalogColumn>(),
+                new Dictionary<string, string>(StringComparer.Ordinal), null);
+            AddOrReplaceSource(mapping);
+            _schemaError = "";
+            _status = $"Selected all supported columns in {table.SchemaName}.{table.TableName}. Apply the selection to index or rebuild it.";
+        }
+        catch (SqlException exception)
+        {
+            Logger.LogWarning("SQL table selection failed with SQL Server error {ErrorNumber}.", exception.Number);
+            _schemaError = $"Unable to select {table.SchemaName}.{table.TableName} (SQL error {exception.Number}).";
         }
         catch (InvalidOperationException exception)
         {
@@ -729,16 +931,22 @@
         try
         {
             var columns = await ReadAllColumns(table);
-            var keys = columns.Where(column => column.IsPrimaryKey).ToArray();
             var selected = columns.Where(column => _selectedColumnNames.Contains(column.Name)).ToArray();
             var metadata = columns.Where(column => _selectedMetadataColumnNames.Contains(column.Name)).ToArray();
             var files = columns.Where(column => _selectedFileSources.ContainsKey(column.Name)).ToArray();
-            var useContentIdentity = !SqlSchemaCatalog.IsUsablePrimaryKey(keys, out var encodeKey);
 
-            if (selected.Length + files.Length == 0 || selected.Length != _selectedColumnNames.Count ||
+            if (selected.Length != _selectedColumnNames.Count ||
                 files.Length != _selectedFileSources.Count || metadata.Length != _selectedMetadataColumnNames.Count)
             {
-                _schemaError = "Select at least one current text or file column from this table.";
+                _schemaError = "A selected column is no longer available in this table.";
+                return;
+            }
+
+            if (selected.Length + files.Length == 0)
+            {
+                _sources.RemoveAll(source => IsSourceForTable(source, table));
+                _schemaError = "";
+                _status = $"Removed {table.SchemaName}.{table.TableName}; no searchable columns remain selected.";
                 return;
             }
 
@@ -767,45 +975,11 @@
                 return;
             }
 
-            var name = $"{SqlSchemaCatalog.QuoteIngestionIdentifier(table.SchemaName)}.{SqlSchemaCatalog.QuoteIngestionIdentifier(table.TableName)}";
-            if (name.Length > 256)
-            {
-                _schemaError = "The qualified table name exceeds the ingestion state limit. The table was not added.";
-                return;
-            }
-            if (_sources.Any(source =>
-                string.Equals(source.TableName, name, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(source.TableName, $"{table.SchemaName}.{table.TableName}", StringComparison.OrdinalIgnoreCase)))
-            {
-                _schemaError = "Remove the existing mapping for this table before adding a new selection.";
-                return;
-            }
-
-            _sources.Add(new IngestionSourceMapping
-            {
-                TableName = name,
-                SchemaName = table.SchemaName,
-                ObjectName = table.TableName,
-                KeyColumn = useContentIdentity ? "__content_hash__" : SqlSchemaCatalog.QuoteIngestionIdentifier(keys[0].Name),
-                RecordKeyColumn = useContentIdentity ? null : keys[0].Name,
-                RecordKeyColumns = !useContentIdentity && encodeKey ? keys.Select(key => key.Name).ToArray() : Array.Empty<string>(),
-                IsKeylessRecord = useContentIdentity,
-                SourceColumn = "record",
-                RecordColumns = selected.Select(column => column.Name).ToArray(),
-                RecordMetadataColumns = metadata.Select(column => column.Name).ToArray(),
-                RecordFileColumns = files.Select(column => new SqlRecordFileColumn
-                {
-                    Column = column.Name,
-                    FileSource = _selectedFileSources[column.Name],
-                }).ToArray(),
-                RecordHeaderTemplate = string.IsNullOrWhiteSpace(_recordHeaderTemplate) ? null : _recordHeaderTemplate.Trim(),
-                ContentKind = IngestionContentKind.SqlRecord,
-                CitationLabelTemplate = "{TableName} #{KeyValue}",
-            });
+            var mapping = CreateSqlRecordMapping(table, columns, selected, metadata, _selectedFileSources, _recordHeaderTemplate);
+            var wasSelected = _sources.Any(source => IsSourceForTable(source, table));
+            AddOrReplaceSource(mapping);
             _schemaError = "";
-            _status = useContentIdentity
-                ? $"Added {name} with content-based identity and full scans. Identical selected rows share one identity. Apply and rebuild to start ingestion."
-                : $"Added {name}. Apply the selection and rebuild to start ingestion.";
+            _status = $"{(wasSelected ? "Updated" : "Selected")} {mapping.TableName}. Apply the selection to index or rebuild it.";
         }
         catch (SqlException exception)
         {
@@ -818,10 +992,81 @@
         }
     }
 
+    private static IngestionSourceMapping CreateSqlRecordMapping(
+        SqlCatalogTable table,
+        IReadOnlyList<SqlCatalogColumn> columns,
+        IReadOnlyList<SqlCatalogColumn> selected,
+        IReadOnlyList<SqlCatalogColumn> metadata,
+        IReadOnlyDictionary<string, string> fileSources,
+        string? recordHeaderTemplate)
+    {
+        var name = $"{SqlSchemaCatalog.QuoteIngestionIdentifier(table.SchemaName)}.{SqlSchemaCatalog.QuoteIngestionIdentifier(table.TableName)}";
+        if (name.Length > 256)
+        {
+            throw new InvalidOperationException("The qualified table name exceeds the ingestion state limit.");
+        }
+
+        var keys = columns.Where(column => column.IsPrimaryKey).ToArray();
+        var useContentIdentity = !SqlSchemaCatalog.IsUsablePrimaryKey(keys, out var encodeKey);
+        return new IngestionSourceMapping
+        {
+            TableName = name,
+            SchemaName = table.SchemaName,
+            ObjectName = table.TableName,
+            KeyColumn = useContentIdentity ? "__content_hash__" : SqlSchemaCatalog.QuoteIngestionIdentifier(keys[0].Name),
+            RecordKeyColumn = useContentIdentity ? null : keys[0].Name,
+            RecordKeyColumns = !useContentIdentity && encodeKey ? keys.Select(key => key.Name).ToArray() : Array.Empty<string>(),
+            IsKeylessRecord = useContentIdentity,
+            SourceColumn = "record",
+            RecordColumns = selected.Select(column => column.Name).ToArray(),
+            RecordMetadataColumns = metadata.Select(column => column.Name).ToArray(),
+            RecordFileColumns = fileSources.Select(file => new SqlRecordFileColumn
+            {
+                Column = file.Key,
+                FileSource = file.Value,
+            }).ToArray(),
+            RecordHeaderTemplate = string.IsNullOrWhiteSpace(recordHeaderTemplate) ? null : recordHeaderTemplate.Trim(),
+            ContentKind = IngestionContentKind.SqlRecord,
+            CitationLabelTemplate = "{TableName} #{KeyValue}",
+        };
+    }
+
+    private void AddOrReplaceSource(IngestionSourceMapping mapping)
+    {
+        var index = _sources.FindIndex(source =>
+            string.Equals(source.TableName, mapping.TableName, StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(source.SchemaName, mapping.SchemaName, StringComparison.OrdinalIgnoreCase) &&
+             string.Equals(source.ObjectName, mapping.ObjectName, StringComparison.OrdinalIgnoreCase)));
+        if (index < 0)
+        {
+            _sources.Add(mapping);
+        }
+        else
+        {
+            _sources[index] = mapping;
+        }
+    }
+
     private async Task ApplySelectionAndRebuild()
     {
         try
         {
+            if (_selectedTable is not null)
+            {
+                _schemaError = "";
+                await AddSelectedTable();
+                if (!string.IsNullOrWhiteSpace(_schemaError))
+                {
+                    return;
+                }
+            }
+
+            if (_sources.Count == 0)
+            {
+                _status = "Select at least one table and searchable column before indexing.";
+                return;
+            }
+
             var identity = await SchemaCatalog.GetIdentityAsync();
             var request = new PendingSourceSelection(
                 Guid.NewGuid().ToString("N"), _sources.ToArray(), identity.ServerName, identity.DatabaseName);
@@ -850,16 +1095,17 @@
         var json = await Settings.GetAsync(AdminSettingKeys.IngestionSources);
         if (string.IsNullOrWhiteSpace(json))
         {
-            return new();
+            return Configuration.GetSection("Ingestion:Sources").Get<List<IngestionSourceMapping>>() ?? new();
         }
 
         try
         {
-            return JsonSerializer.Deserialize<List<IngestionSourceMapping>>(json) ?? new();
+            return JsonSerializer.Deserialize<List<IngestionSourceMapping>>(json)
+                ?? throw new InvalidOperationException("The saved SQL source selection is empty or invalid.");
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-            return new();
+            throw new InvalidOperationException("The saved SQL source selection is invalid.", exception);
         }
     }
 
@@ -948,13 +1194,73 @@
     private async Task RefreshDocumentDashboard()
     {
         _documentCounts = await DocumentStatuses.GetCountsAsync();
+        _tableStatusCounts = await DocumentStatuses.GetCountsByTableAsync();
         _failedDocuments = await DocumentStatuses.GetFailuresAsync();
     }
 
     private async Task RefreshQueueDashboard()
     {
         _queueMetrics = await Queue.GetMetricsAsync();
+        _mappingQueueMetrics = await Queue.GetMetricsByMappingAsync();
         _deadLetters = await Queue.GetDeadLettersAsync();
+    }
+
+    private async Task RefreshIngestionProgress()
+    {
+        await RefreshDocumentDashboard();
+        await RefreshQueueDashboard();
+    }
+
+    private TableIngestionStatusCounts GetTableCounts(IngestionSourceMapping source) =>
+        _tableStatusCounts.FirstOrDefault(counts =>
+            string.Equals(counts.TableName, source.TableName, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrWhiteSpace(source.SchemaName) &&
+             string.Equals(counts.TableName, $"{source.SchemaName}.{source.ObjectName}", StringComparison.OrdinalIgnoreCase)))
+        ?? new TableIngestionStatusCounts { TableName = source.TableName };
+
+    private MappingIngestionQueueMetrics GetMappingMetrics(IngestionSourceMapping source)
+    {
+        var mappingId = source.TableName;
+        return _mappingQueueMetrics.FirstOrDefault(metrics =>
+            string.Equals(metrics.MappingId, mappingId, StringComparison.Ordinal))
+            ?? new MappingIngestionQueueMetrics { MappingId = mappingId };
+    }
+
+    private static string SelectedColumnSummary(IngestionSourceMapping source)
+    {
+        if (source.ContentKind != IngestionContentKind.SqlRecord)
+        {
+            return source.SourceColumn;
+        }
+
+        var columns = source.RecordColumns
+            .Concat(source.RecordMetadataColumns)
+            .Concat(source.RecordFileColumns.Select(file => file.Column))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        return columns.Length == 0 ? "(no columns)" : string.Join(", ", columns);
+    }
+
+    private static string GetMappingStatus(
+        TableIngestionStatusCounts tableCounts,
+        MappingIngestionQueueMetrics queueMetrics)
+    {
+        if (queueMetrics.ClaimedCount > 0)
+        {
+            return "Processing";
+        }
+
+        if (queueMetrics.PendingCount > 0)
+        {
+            return "Queued";
+        }
+
+        if (tableCounts.FailedCount > 0 || tableCounts.DeadLetteredCount > 0 || queueMetrics.DeadLetteredCount > 0)
+        {
+            return "Needs attention";
+        }
+
+        return tableCounts.IndexedCount > 0 ? "Indexed" : "Not yet indexed";
     }
 
     private static string FormatAge(TimeSpan? age) => age is null

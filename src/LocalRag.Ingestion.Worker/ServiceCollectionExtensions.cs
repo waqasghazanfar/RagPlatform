@@ -144,6 +144,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IngestionDetectorRunner>();
         services.AddSingleton<PendingCommandProcessor>();
         services.AddSingleton<UploadedDocumentRunner>();
+        services.AddSingleton<WorkerActivity>();
 
         services.AddSingleton<IIngestionSourceProvider>(sp => new DbIngestionSourceProvider(
             sp.GetRequiredService<IAdminSettingsStore>(),

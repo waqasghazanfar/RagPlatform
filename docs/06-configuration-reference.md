@@ -177,7 +177,7 @@ startup.
 | `Ingestion:MaxAttempts` | `3` | | Attempts for a whole failed cycle. |
 | `Ingestion:RetryInitialDelay` | `00:00:02` | | First retry delay for cycles; also the base of queue back-off. |
 | `Ingestion:ChangePageSize` | `500` | 1-500 | Change-tracking and snapshot page size. |
-| `Ingestion:SnapshotRowsPerMinute` | `1000` | 1-1,000,000 | Throttle for full snapshots and full scans. |
+| `Ingestion:SnapshotRowsPerMinute` | `1000` | 1-1,000,000 | Throttle for full snapshots and full scans; AdventureWorks profile uses `10000`. |
 | `Ingestion:EmbeddingBatchSize` | `32` | 1-256 | Chunks per embedding request. |
 | `Ingestion:QueueClaimBatchSize` | `10` | 1-100 | Queue items claimed per cycle. |
 | `Ingestion:QueueClaimDuration` | `00:05:00` | > 0, ≤ 1 h | Claim lease length; also the per-source lock wait limit. |
@@ -287,7 +287,14 @@ Example (worker `appsettings`):
 
 `SystemInstruction:InstructionText` in the web `appsettings.json` is bound but
 **not used**. The active system instruction is the Admin setting
-`SystemInstruction`; when that is empty a built-in default is used.
+`SystemInstruction`; when that is empty a built-in default is used. The default
+restricts answers to retrieved passages and available tool results, asks for
+clarification when ambiguity could change the answer, requires citations for
+factual claims, and instructs the assistant to abstain when evidence is
+insufficient. A non-empty Admin instruction replaces the default.
+The Admin page shows the effective instruction, including the built-in default
+when no non-empty Admin setting has been saved, so it can be reviewed and
+edited there.
 
 ---
 
@@ -364,7 +371,8 @@ local test database:
 | `Web:UseHttpsRedirection` (web) | `false` |
 | `Ingestion:PollInterval` (worker) | `00:00:10` |
 | `Ingestion:QueueClaimBatchSize` (worker) | `100` |
-| `Ingestion:Sources` (worker) | Four `Text` mappings: `Production.ProductDescription.Description`, `Production.ProductReview.Comments`, `Production.ProductModel.CatalogDescription`, `HumanResources.JobCandidate.Resume` |
+| `Ingestion:SnapshotRowsPerMinute` (worker) | `10000` |
+| `Ingestion:Sources` (worker) | Empty; SQL indexing is opt-in and starts only after an Admin selection is applied |
 
 `TrustServerCertificate=True` is acceptable only for this local test container.
 

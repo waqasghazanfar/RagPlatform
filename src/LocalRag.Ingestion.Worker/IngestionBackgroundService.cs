@@ -13,15 +13,21 @@ public sealed class IngestionBackgroundService : BackgroundService
     private readonly IIngestionRunner _runner;
     private readonly IngestionOptions _options;
     private readonly ILogger<IngestionBackgroundService> _logger;
+    private readonly WorkerActivity _activity;
+    private readonly TimeProvider _time;
 
     public IngestionBackgroundService(
         IIngestionRunner runner,
         IOptions<IngestionOptions> options,
-        ILogger<IngestionBackgroundService> logger)
+        ILogger<IngestionBackgroundService> logger,
+        WorkerActivity? activity = null,
+        TimeProvider? time = null)
     {
         _runner = runner;
         _options = options.Value;
         _logger = logger;
+        _activity = activity ?? new WorkerActivity();
+        _time = time ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -49,6 +55,7 @@ public sealed class IngestionBackgroundService : BackgroundService
     {
         try
         {
+            _activity.CycleStarted();
             await Retry.ExecuteAsync(
                 _runner.RunOnceAsync,
                 _options.MaxAttempts,
@@ -56,6 +63,7 @@ public sealed class IngestionBackgroundService : BackgroundService
                 _logger,
                 stoppingToken).ConfigureAwait(false);
 
+            _activity.CycleCompleted(_time.GetUtcNow() + _options.PollInterval);
             _logger.LogInformation("Ingestion cycle completed.");
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -64,6 +72,7 @@ public sealed class IngestionBackgroundService : BackgroundService
         }
         catch (Exception ex)
         {
+            _activity.CycleFailed(ex, _time.GetUtcNow() + _options.PollInterval);
             _logger.LogError(ex, "Ingestion cycle failed after {MaxAttempts} attempts.", _options.MaxAttempts);
         }
     }

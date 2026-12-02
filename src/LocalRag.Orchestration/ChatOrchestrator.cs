@@ -389,11 +389,13 @@ public sealed class ChatOrchestrator : IChatOrchestrator
         "Answer in the language of the user's question. Keep quoted passages and source names in their original language.";
 
     internal const string NoContextInstruction =
-        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge and do not invent sources; say that you don't know.";
+        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge or invent sources. Say: " +
+        "in the user's language, the equivalent of 'I could not find the answer in the available sources.'";
 
     internal const string NoContextWithSqlInstruction =
-        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge and do not invent sources; " +
-        "answer only from SQL tool results, and otherwise say that you don't know.";
+        "No knowledge-base passages were retrieved for this question. Do not answer from general knowledge or invent sources. " +
+        "Answer only from SQL tool results, cite the available SQL source references, and if they do not answer the question say: " +
+        "in the user's language, the equivalent of 'I could not find the answer in the available sources.'";
 
     private static AuthorRole ToAuthorRole(ChatRole role) => role switch
     {

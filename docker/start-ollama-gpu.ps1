@@ -14,7 +14,9 @@ param(
 	[string] $EmbeddingModel = 'bge-m3',
 
 	[ValidateRange(1, 600)]
-	[int] $TimeoutSeconds = 300
+	[int] $TimeoutSeconds = 300,
+
+	[switch] $PullModels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,6 +76,16 @@ try {
 	$version = Invoke-RestMethod -Uri "$endpoint/api/version" -TimeoutSec 5
 	if ($version.version -ne '0.40.16') {
 		throw "Ollama version '$($version.version)' is not the validated version 0.40.16."
+	}
+	if ($PullModels) {
+		$previousOllamaHost = $env:OLLAMA_HOST
+		try {
+			$env:OLLAMA_HOST = $endpoint
+			& (Join-Path $PSScriptRoot 'pull-models.ps1')
+		}
+		finally {
+			$env:OLLAMA_HOST = $previousOllamaHost
+		}
 	}
 	& (Join-Path $PSScriptRoot 'verify-ollama-device.ps1') -ExpectedDevice Auto -Endpoint $endpoint -ChatModel $ChatModel -EmbeddingModel $EmbeddingModel -TimeoutSeconds $TimeoutSeconds
 	if ($process.HasExited) {

@@ -1,0 +1,172 @@
+@using LocalRag.SyncState
+@inject IIngestionWorkerStatusStore WorkerStatusStore
+@inject ILogger<WorkerStatus> Logger
+@implements IDisposable
+
+<div class="worker-status" aria-live="polite">
+    <div class="worker-status-title">Ingestion worker</div>
+
+    @if (_unavailable)
+    {
+        <div class="worker-status-row">
+            <span class="worker-dot unknown" aria-hidden="true"></span>
+            <span>Status unavailable</span>
+        </div>
+        <div class="worker-status-detail">The shared-state database cannot be read. Check PostgreSQL, then run the worker with <code>--init</code>.</div>
+    }
+    else if (_workers is null)
+    {
+        <div class="worker-status-detail">Loading…</div>
+    }
+    else if (_workers.Count == 0)
+    {
+        <div class="worker-status-row">
+            <span class="worker-dot stopped" aria-hidden="true"></span>
+            <span>Not running</span>
+        </div>
+        <div class="worker-status-detail">No worker has reported. Start LocalRag.Ingestion.Worker.</div>
+    }
+    else
+    {
+        var now = DateTimeOffset.UtcNow;
+        var running = _workers.Where(worker => IsAlive(worker, now)).ToList();
+        if (running.Count == 0)
+        {
+            var last = _workers[0];
+            <div class="worker-status-row">
+                <span class="worker-dot stopped" aria-hidden="true"></span>
+                <span>Stopped</span>
+            </div>
+            <div class="worker-status-detail">Last seen @Ago(last.LastHeartbeatUtc, now) (@last.Role on @last.MachineName). No ingestion is running.</div>
+        }
+
+        @foreach (var worker in running)
+        {
+            <div class="worker-status-item">
+                <div class="worker-status-row">
+                    <span class="worker-dot @DotClass(worker.State)" aria-hidden="true"></span>
+                    <span>@StateLabel(worker.State)</span>
+                    <span class="worker-role">@worker.Role</span>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(worker.Activity))
+                {
+                    <div class="worker-status-detail">@worker.Activity</div>
+                }
+                <div class="worker-status-detail">@Timing(worker, now)</div>
+                @if (worker.State == IngestionWorkerState.Failed && worker.LastError is not null)
+                {
+                    <div class="worker-status-error" title="@worker.LastError">@worker.LastError</div>
+                }
+                <div class="worker-status-meta">@worker.MachineName · PID @worker.ProcessId · seen @Ago(worker.LastHeartbeatUtc, now)</div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(5);
+
+    private readonly CancellationTokenSource _disposed = new();
+    private IReadOnlyList<IngestionWorkerHeartbeat>? _workers;
+    private bool _unavailable;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        _ = RefreshLoopAsync();
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        using var timer = new PeriodicTimer(RefreshInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_disposed.Token))
+            {
+                await LoadAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _workers = await WorkerStatusStore.ListAsync(_disposed.Token);
+            _unavailable = false;
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_unavailable)
+            {
+                Logger.LogWarning(ex, "Could not read ingestion worker status.");
+            }
+
+            _unavailable = true;
+        }
+    }
+
+    private static bool IsAlive(IngestionWorkerHeartbeat worker, DateTimeOffset now) =>
+        worker.State != IngestionWorkerState.Stopped &&
+        now - worker.LastHeartbeatUtc <= IngestionWorkerHeartbeat.StaleAfter;
+
+    private static string StateLabel(IngestionWorkerState state) => state switch
+    {
+        IngestionWorkerState.Starting => "Starting",
+        IngestionWorkerState.Working => "Working",
+        IngestionWorkerState.Idle => "Idle",
+        IngestionWorkerState.Failed => "Retrying after error",
+        _ => state.ToString(),
+    };
+
+    private static string DotClass(IngestionWorkerState state) => state switch
+    {
+        IngestionWorkerState.Working => "working",
+        IngestionWorkerState.Idle => "idle",
+        IngestionWorkerState.Failed => "failed",
+        _ => "unknown",
+    };
+
+    private static string Timing(IngestionWorkerHeartbeat worker, DateTimeOffset now)
+    {
+        if (worker.State == IngestionWorkerState.Working && worker.CycleStartedUtc is { } started)
+        {
+            return $"Cycle running for {Duration(now - started)}";
+        }
+
+        if (worker.NextCycleUtc is { } next)
+        {
+            return next <= now ? "Next cycle starting now" : $"Next cycle in {Duration(next - now)}";
+        }
+
+        return $"Polls every {worker.PollIntervalSeconds} s";
+    }
+
+    private static string Ago(DateTimeOffset value, DateTimeOffset now) =>
+        now - value < TimeSpan.FromSeconds(2) ? "just now" : $"{Duration(now - value)} ago";
+
+    private static string Duration(TimeSpan span)
+    {
+        if (span < TimeSpan.Zero)
+        {
+            span = TimeSpan.Zero;
+        }
+
+        return span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds} s"
+            : span.TotalMinutes < 60 ? $"{(int)span.TotalMinutes} min {span.Seconds} s"
+            : span.TotalHours < 48 ? $"{(int)span.TotalHours} h {span.Minutes} min"
+            : $"{(int)span.TotalDays} days";
+    }
+
+    public void Dispose() => _disposed.Cancel();
+}

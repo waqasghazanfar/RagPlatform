@@ -37,6 +37,8 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
 
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
+    public DbSet<IngestionWorkerHeartbeat> IngestionWorkerHeartbeats => Set<IngestionWorkerHeartbeat>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<UploadedDocument>(entity =>
@@ -134,6 +136,17 @@ public sealed class SyncStateDbContext : DbContext, IDataProtectionKeyContext
             entity.Property(e => e.Status).HasConversion<string>().HasMaxLength(32);
             entity.Property(e => e.LastError).HasMaxLength(2048);
             entity.HasIndex(e => new { e.IndexGeneration, e.Status, e.UpdatedUtc });
+        });
+
+        modelBuilder.Entity<IngestionWorkerHeartbeat>(entity =>
+        {
+            entity.HasKey(e => e.WorkerId);
+            entity.Property(e => e.WorkerId).HasMaxLength(64);
+            entity.Property(e => e.Role).HasMaxLength(24);
+            entity.Property(e => e.MachineName).HasMaxLength(128);
+            entity.Property(e => e.State).HasConversion<string>().HasMaxLength(24);
+            entity.Property(e => e.Activity).HasMaxLength(IngestionWorkerHeartbeat.MaxActivityLength);
+            entity.Property(e => e.LastError).HasMaxLength(IngestionWorkerHeartbeat.MaxErrorLength);
         });
 
         modelBuilder.Entity<SqlKeylessRecord>(entity =>

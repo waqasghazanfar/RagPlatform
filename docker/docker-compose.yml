@@ -32,9 +32,10 @@
 #   TableName may be schema-qualified (Production.ProductDescription). ContentKind is
 #   PdfBlob, WordBlob, Excel, Csv or Image (VARBINARY), Url, or Text (text/HTML/XML column).
 #   Outside Compose, the AdventureWorks profile shows the same settings in appsettings form.
-# - GPU use is not yet enforced by this Compose configuration. The commented
-#   /dev/dri mapping below is not sufficient proof of Intel GPU passthrough;
-#   see the G.1-G.3 work in docs/development-plan.md before GPU-host use.
+# - The base Compose setup uses CPU inference. Linux/NVIDIA deployments can
+#   include docker-compose.nvidia.yml after installing NVIDIA Container Toolkit.
+#   macOS Metal and Windows Intel Vulkan use native host Ollama instead.
+#   Intel NPU inference is not supported by this Ollama setup.
 # - The web app and worker share PostgreSQL state, including admin settings,
 #   ingestion checkpoints, pending commands and the Data Protection key ring.
 #   The legacy `sync_data` volume is mounted read-only only by the optional
@@ -59,9 +60,6 @@ services:
       - OLLAMA_CONTEXT_LENGTH=8192
       - OLLAMA_KEEP_ALIVE=30m
       - OLLAMA_NUM_PARALLEL=1
-    # Intel Arc GPU passthrough (Linux hosts):
-    # devices:
-    #   - /dev/dri:/dev/dri
     restart: unless-stopped
 
   postgres:

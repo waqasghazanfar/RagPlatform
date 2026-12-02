@@ -75,6 +75,17 @@ erDiagram
         timestamptz ClaimedUntilUtc
         timestamptz NotBeforeUtc
     }
+    IngestionWorkerHeartbeats {
+        string WorkerId PK
+        string Role
+        string MachineName
+        int ProcessId
+        string State
+        string Activity
+        timestamptz LastHeartbeatUtc
+        timestamptz NextCycleUtc
+        string LastError
+    }
     DocumentIngestionStatuses {
         bigint IndexGeneration PK
         string TableName PK
@@ -124,6 +135,7 @@ erDiagram
 | `PendingCommands` | `Id` | Maintenance commands queued by the Admin page for the worker (see 1.4). |
 | `UploadedDocuments` | `Id` (GUID) | Admin-uploaded "important documents": original bytes (`bytea`), detected kind, status `Pending`/`Indexed`/`Failed`/`Deleting`, `IndexedGeneration`, last error. |
 | `IngestionWorkItems` | `Id` | The ingestion work queue (see [04 - Ingestion Design](./04-ingestion-design.md#4-the-work-queue)). |
+| `IngestionWorkerHeartbeats` | `WorkerId` (random per process) | Each running worker's role, host, PID, state (`Starting`, `Working`, `Idle`, `Failed`, `Stopped`), current activity, cycle times, next cycle time and a short last error. Written every 10 s by the worker and shown in the web sidebar; rows silent for one day are removed when a worker starts (see [04 - Ingestion Design, 2.4](./04-ingestion-design.md#24-worker-status)). |
 | `DocumentIngestionStatuses` | (generation, table, document key) | Per source row/document result: `Indexed`, `Failed` or `DeadLettered`, attempts, last error and indexed source version. Shown on the Admin page (URL mappings are not included). |
 | `TableSyncStates` | (generation, table) | Last processed SQL Server Change Tracking version per table. |
 | `UrlRowSyncStates` | (generation, mapping scope, table, row key) | Per row of a `Url` or `FileLink` mapping: current URL, ETag/Last-Modified, content hash, check times, missing-file count, last extraction error. |
@@ -221,6 +233,7 @@ Located in `src/LocalRag.SyncState/Migrations`, applied in order by `--init`:
 | `20261126195803_AddIndexGenerationScopes` | `IndexGeneration` on all ingestion-state tables. |
 | `20261126211021_AddSqlRecordFileStates` | Per-file-part state. |
 | `20261126224209_AddUploadedDocuments` | Uploaded documents. |
+| `20261202122131_AddIngestionWorkerHeartbeats` | Worker heartbeats for the web status panel. |
 
 To add a migration, see
 [07 - Project Guidelines](./07-project-guidelines.md#7-how-to-recipes).

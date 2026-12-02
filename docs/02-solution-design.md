@@ -311,6 +311,11 @@ The Admin page (`/admin`) is the only management interface. Its actions:
 End-user instructions are in
 [01 - LocalRag Overview, section 8](./01-localrag-overview.md#8-using-localrag).
 
+Every page also shows an **Ingestion worker** panel in the sidebar under Chat
+and Admin: whether each worker is working, idle (and when its next cycle
+starts), retrying after an error or stopped. See
+[04 - Ingestion Design, 2.4](./04-ingestion-design.md#24-worker-status).
+
 ---
 
 ## 8. Data
@@ -415,8 +420,11 @@ flowchart TB
 | `docker/docker-compose.scale.yml` | Removes the web host port so several `rag-web` replicas can run behind the proxy. |
 | `docker/Dockerfile.web`, `docker/Dockerfile.ingestion` | Multi-stage builds with locked restore. |
 
-`rag-web` and `rag-ingestion` start only after `rag-init` succeeds. In Compose,
-Ollama runs on the CPU; GPU use is not configured.
+`rag-web` and `rag-ingestion` start only after `rag-init` succeeds. The base
+Compose configuration uses CPU inference. Linux hosts with NVIDIA Container
+Toolkit can add `docker-compose.nvidia.yml` for CUDA access. Apple Silicon
+Metal and Windows Intel Arc Vulkan require native host Ollama. Intel NPU
+inference is not supported by the current Ollama integration.
 
 ### 12.2 Host (development)
 
@@ -471,7 +479,10 @@ Remaining work is tracked in [08 - Development Plan and Progress Tracker](./08-d
 - The model context window is assumed to be 8,192 tokens.
 - Order tools exist only for the AdventureWorks and AvelynPro schemas;
   AvelynPro status codes are not decoded.
-- GPU use is not enforced; Compose runs models on the CPU.
+- Compose uses CPU inference unless the NVIDIA override is enabled. Native
+  Apple Silicon Metal, NVIDIA CUDA and Windows Intel Arc Vulkan paths are
+  documented, but accelerator selection is not automatic across deployment
+  types. Intel NPU inference is not implemented.
 - The Admin page applies connection and source changes only through a single
   `All` worker; other workers must be stopped meanwhile.
 - Urdu and Arabic answer quality has not had a human review.

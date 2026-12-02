@@ -18,6 +18,7 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
     private readonly IPendingCommandStore? _commands;
     private readonly IIndexGenerationStore? _indexGenerations;
     private readonly IndexGenerationContext? _generationContext;
+    private readonly WorkerActivity? _activity;
 
     public IngestionQueueProcessor(
         IIngestionSourceProvider sources,
@@ -29,8 +30,10 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
         IIngestionLifecycleLock? lifecycleLock = null,
         IPendingCommandStore? commands = null,
         IIndexGenerationStore? indexGenerations = null,
-        IndexGenerationContext? generationContext = null)
+        IndexGenerationContext? generationContext = null,
+        WorkerActivity? activity = null)
     {
+        _activity = activity;
         _sources = sources;
         _queue = queue;
         _processorLock = processorLock;
@@ -75,10 +78,12 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
         using var generationScope = await EnterGenerationAsync(cancellationToken).ConfigureAwait(false);
         if (_commands is not null && (await _commands.GetPendingAsync(cancellationToken).ConfigureAwait(false)).Count > 0)
         {
+            _activity?.Report("Waiting for a pending admin command before processing the queue");
             _logger.LogInformation("Deferring queue processing while an administrative command is pending.");
             return;
         }
 
+        _activity?.Report("Checking the ingestion queue for work");
         var claims = await _queue.ClaimAsync(
             _options.QueueClaimBatchSize,
             _options.QueueClaimDuration,
@@ -90,9 +95,12 @@ public sealed class IngestionQueueProcessor : IIngestionRunner
 
         var sources = await _sources.GetSourcesAsync(cancellationToken).ConfigureAwait(false);
         var mappings = sources.ToDictionary(mapping => mapping.TableName, StringComparer.OrdinalIgnoreCase);
+        var position = 0;
         foreach (var item in claims)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            position++;
+            _activity?.Report($"Indexing queued item {position:N0} of {claims.Count:N0} from {item.MappingId}");
             await ProcessAsync(item, mappings, cancellationToken).ConfigureAwait(false);
         }
     }

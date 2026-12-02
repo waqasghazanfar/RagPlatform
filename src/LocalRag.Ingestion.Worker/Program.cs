@@ -21,6 +21,7 @@ builder.Services.AddIngestion(builder.Configuration);
 if (!initMode && !importSqliteMode)
 {
     builder.Services.AddHostedService<IngestionBackgroundService>();
+    builder.Services.AddHostedService<WorkerHeartbeatService>();
     builder.Services.AddHealthChecks()
         .AddCheck("self", static () => HealthCheckResult.Healthy(), tags: ["live"]);
 }

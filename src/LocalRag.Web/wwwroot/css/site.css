@@ -135,6 +135,86 @@ a, .btn-link {
     border-radius: 0.25rem;
 }
 
+/* Ingestion worker status (sidebar) */
+.worker-status {
+    margin: 1rem 1rem 0 1rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: 0.4rem;
+    background-color: rgba(255, 255, 255, 0.1);
+    color: #e9ecef;
+    font-size: 0.8rem;
+}
+
+.worker-status-title {
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-size: 0.7rem;
+    color: #ced4da;
+    margin-bottom: 0.35rem;
+}
+
+.worker-status-item + .worker-status-item {
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.worker-status-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-weight: 600;
+    color: #fff;
+}
+
+.worker-role {
+    margin-left: auto;
+    font-weight: 400;
+    font-size: 0.7rem;
+    padding: 0 0.35rem;
+    border-radius: 0.25rem;
+    background-color: rgba(255, 255, 255, 0.15);
+}
+
+.worker-status-detail {
+    margin-top: 0.15rem;
+    word-break: break-word;
+}
+
+.worker-status-error {
+    margin-top: 0.15rem;
+    color: #ffc107;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+}
+
+.worker-status-meta {
+    margin-top: 0.15rem;
+    font-size: 0.7rem;
+    color: #adb5bd;
+}
+
+.worker-status code {
+    color: #ffc107;
+}
+
+.worker-dot {
+    display: inline-block;
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    flex: none;
+}
+
+.worker-dot.working { background-color: #28a745; box-shadow: 0 0 0.35rem #28a745; }
+.worker-dot.idle { background-color: #17a2b8; }
+.worker-dot.failed { background-color: #ffc107; }
+.worker-dot.stopped { background-color: #dc3545; }
+.worker-dot.unknown { background-color: #6c757d; }
+
 /* Urdu and Arabic (ML.7). Fonts are bundled under wwwroot/fonts (SIL Open Font License); no CDN. */
 @font-face {
     font-family: 'Noto Nastaliq Urdu';

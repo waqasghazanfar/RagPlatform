@@ -122,6 +122,37 @@ sequenceDiagram
 - Each step captures the current **index generation** and works only in it
   (see section 7).
 
+### 2.4 Worker status
+
+Every worker process publishes a heartbeat so the web UI can show what ingestion
+is doing.
+
+```mermaid
+flowchart LR
+    Loop[IngestionBackgroundService<br/>and its steps] -->|report state and activity| Act[WorkerActivity<br/>in memory]
+    Act -->|every 10 s| Hb[WorkerHeartbeatService]
+    Hb -->|upsert| PG[(IngestionWorkerHeartbeats)]
+    PG -->|read every 5 s| UI[Sidebar under Chat and Admin]
+```
+
+- `WorkerActivity` holds the state: `Starting`, `Working` (with the current
+  step, for example "Full scan of [Person].[Person]: 2,000 rows checked" or
+  "Indexing queued item 25 of 100 from [Person].[Person]"), `Idle` (with the
+  next cycle time), `Failed` (the last cycle failed after all retries; it runs
+  again after the poll interval) or `Stopped` (graceful shutdown).
+- `WorkerHeartbeatService` writes the state on its own 10-second timer, so the
+  heartbeat stays fresh during long steps such as full scans. Write failures
+  are logged once per outage and never stop ingestion.
+- The sidebar lists every worker whose heartbeat is at most 45 seconds old,
+  with its role, activity, cycle duration or time to the next cycle, host and
+  PID. When none is fresh it shows **Stopped** with the last-seen time, so a
+  killed or crashed worker is detected without a graceful shutdown.
+- The web UI has no authentication, so only a short exception type and
+  message are published; stack traces stay in the worker log.
+- The table is created by `--init` (migration
+  `AddIngestionWorkerHeartbeats`). Until then the sidebar shows
+  **Status unavailable**.
+
 ---
 
 ## 3. Source mappings
@@ -132,12 +163,19 @@ Server table and column to read and how to treat its content.
 - **Where mappings come from:** if the Admin setting `IngestionSources` exists
   (saved from the Admin page, even as an empty list), it is used; otherwise
   `Ingestion:Sources` from configuration.
+- **Default:** SQL indexing is opt-in. The default and AdventureWorks worker
+  configurations contain no source mappings, so no SQL tables or columns are
+  selected; an operator chooses them in Admin and applies the selection before
+  the worker ingests SQL data.
 - **Scope:** each mapping has a stable scope,
   `mapping:` + SHA-256 of `[TableName, KeyColumn, SourceColumn, ContentKind]`,
-  stored on every chunk. The queue uses the scope as the work item's mapping id.
-- **Mapping id changes:** editing any of those four fields creates a new scope.
-  Old chunks are not migrated; apply mapping changes through
-  **Apply selection and rebuild** (which rebuilds the index).
+  stored on every chunk and used for scope-keyed record state.
+- **Queue mapping id:** the work queue uses the configured `TableName` string
+  as `MappingId`; the detector, processor and Admin progress view must use that
+  same value to associate work with a selected table.
+- **Scope changes:** editing any of those four fields creates a new scope. Old
+  chunks are not migrated; apply mapping changes through **Apply selection and
+  rebuild** (which rebuilds the index).
 
 | Content kind | Pipeline | Change detection | Requires Change Tracking |
 |---|---|---|:-:|
@@ -169,7 +207,7 @@ stateDiagram-v2
     Completed --> [*]
 ```
 
-- **Work item:** mapping id (scope), source key (row key or URL), source
+- **Work item:** mapping id (`TableName`), source key (row key or URL), source
   version, operation (`Upsert` or `Delete`), status, attempts, `NotBeforeUtc`,
   claim token and lease expiry.
 - **Coalescing:** there is at most one `Pending` item per (generation, mapping,
@@ -216,7 +254,8 @@ For `PdfBlob`, `WordBlob`, `Excel`, `Csv`, `Image` and `Text`.
 1. If the table's stored Change Tracking version is missing or older than the
    table's minimum valid version, take a **snapshot**: page through all primary
    keys (throttled by `Ingestion:SnapshotRowsPerMinute`) and enqueue an
-   `Upsert` for each, at the current version.
+   `Upsert` for each, at the current version. The AdventureWorks demo profile
+   uses a 10,000-row-per-minute limit; the general default is 1,000.
 2. Otherwise read `CHANGETABLE(CHANGES ...)` since the stored version: deletes
    become `Delete` items; inserts and updates become `Upsert` items.
 3. The new version is saved together with the last enqueued batch, so a crash

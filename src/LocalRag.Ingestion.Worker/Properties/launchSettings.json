@@ -5,7 +5,8 @@
       "dotnetRunMessages": true,
       "applicationUrl": "http://127.0.0.1:5081",
       "environmentVariables": {
-        "ASPNETCORE_ENVIRONMENT": "AdventureWorks"
+        "ASPNETCORE_ENVIRONMENT": "AdventureWorks",
+        "Ingestion__Role": "All"
       }
     },
     "LocalRag.Ingestion.Worker": {
