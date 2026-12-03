@@ -473,6 +473,9 @@ public sealed class IngestionQueueProcessorTests
         public Task<IngestionQueueMetrics> GetMetricsAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<IReadOnlyList<MappingIngestionQueueMetrics>> GetMetricsByMappingAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<IReadOnlyList<IngestionWorkItem>> GetDeadLettersAsync(int maxCount = 100, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 

@@ -404,6 +404,9 @@ public sealed class FileLinkIngestionPipelineTests
 
         public Task<DocumentIngestionStatusCounts> GetCountsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
+        public Task<IReadOnlyList<TableIngestionStatusCounts>> GetCountsByTableAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<IReadOnlyList<DocumentIngestionStatus>> GetFailuresAsync(int maxCount = 100, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
