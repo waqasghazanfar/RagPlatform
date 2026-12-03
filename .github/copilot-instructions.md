@@ -26,6 +26,8 @@ project, read it in order:
 
 Before any change, read documents 02, 07 and 08, then the document that owns the area you touch. These files are the source of truth for this solution. Do not duplicate their content in chat responses - reference them by name instead.
 
+What each script in `/scripts` does, step by step, and how to run it: [`docs/scripts.md`](../docs/scripts.md). It is a reference outside the numbered sequence; update it in the same response as any script change.
+
 ## Keeping Documentation Current
 
 If the user introduces a new requirement, constraint, or changes a prior decision:

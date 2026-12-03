@@ -220,6 +220,10 @@ version than the transitive one (`NU1605`).
 - PostgreSQL tests use Testcontainers (`postgres:17.6-alpine`); Docker is
   required even for the unit-test run of `LocalRag.SyncState.Tests`.
 - Tests that create Qdrant collections delete them in `finally`.
+- The scripts in `scripts/` have Pester tests in `scripts/tests/` (Pester 3/4
+  syntax; run `Invoke-Pester -Script .\scripts\tests`). They run without Docker
+  or Ollama; the `*.Integration.Tests.ps1` files skip unless their environment
+  variables are set.
 - Test data is self-made. Never commit customer documents or data.
 - CI (`.github/workflows/build.yml`) runs a locked restore, a Release build
   with warnings as errors and `dotnet test --filter "Category!=Integration"`;
@@ -323,11 +327,25 @@ A change is done when:
 ### 7.7 Change the chat or embedding model
 
 1. Pull the model and, if it should be pinned, add its digest to
-   `docker/pull-models.ps1` and `.sh`.
+   `scripts/pull-models.ps1` and `.sh`.
 2. Chat model: set `Llm:Chat:ModelId` (web) and run the chat evaluation.
 3. Embedding model: set `Llm:Embedding:ModelId` in **both** hosts and
    `VectorStore:VectorSize`; run the embedding evaluation to choose
    `Rag:ScoreThreshold`; reset the index.
+
+### 7.8 Add or change a script
+
+1. Put it in `scripts/` (flat; assets next to a script go in a subfolder such as
+   `scripts/adventureworks/`). Resolve the repository root with
+   `Split-Path $PSScriptRoot -Parent` and reach Compose files, Dockerfiles and
+   the git-ignored `docker/secrets` and `docker/.cache` through it; call sibling
+   scripts through `$PSScriptRoot`.
+2. Add or extend a Pester test in `scripts/tests/` and run
+   `Invoke-Pester -Script .\scripts\tests`. `script-paths.Tests.ps1` fails when a
+   path a script builds, or a path named in a document or code comment, does
+   not exist.
+3. Describe the script step by step in [Scripts Reference](./scripts.md) in the
+   same change.
 
 ---
 
@@ -357,6 +375,10 @@ A change is done when:
   `Document N of 8 · Previous · Next` line, the list in the root `README.md`
   and `.github/copilot-instructions.md`.
 - Update the documentation in the same change as the code.
+- [Scripts Reference](./scripts.md) sits outside the numbered sequence: it owns
+  what each script in `scripts/` does, step by step, and how to run it. Keep every
+  script and every Pester test file named in it; `script-paths.Tests.ps1` checks
+  this.
 
 ---
 

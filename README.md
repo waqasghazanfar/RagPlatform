@@ -57,9 +57,9 @@ repository root, after creating `.env` as described in the guide):
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d qdrant ollama
-$env:OLLAMA_HOST = 'http://127.0.0.1:11434'; .\docker\pull-models.ps1
-.\docker\start-dev-postgres.ps1
-.\docker\start-adventureworks.ps1 -AcceptEula
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'; .\scripts\pull-models.ps1
+.\scripts\start-dev-postgres.ps1
+.\scripts\start-adventureworks.ps1 -AcceptEula
 $env:VectorStore__ApiKey = ((Get-Content .\.env | Where-Object { $_ -like 'QDRANT_API_KEY=*' }) -replace '^QDRANT_API_KEY=', '')
 dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks -- --init
 dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks   # terminal 1
@@ -75,6 +75,21 @@ docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.overrid
 ```
 
 Open <http://localhost:8080>.
+
+**New Windows, macOS or Ubuntu machine** (installs what is missing, pulls the pinned
+models and starts LocalRag; add the test options for the AdventureWorks profile):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-machine.ps1 -Test -AcceptSqlEula   # Windows
+```
+
+```sh
+sh ./scripts/setup-machine.sh --test --accept-sql-eula                                      # macOS, Ubuntu
+```
+
+Without the test options the full Compose stack starts. Details:
+[03 - Getting Started](docs/03-getting-started.md#one-command-setup-on-a-new-machine);
+every script is explained step by step in [Scripts Reference](docs/scripts.md).
 
 ## Build and test
 
@@ -92,8 +107,9 @@ model-quality evaluations are opt-in; see
 | Path | Contents |
 |---|---|
 | `src/` | Ten projects: web app, orchestration, RAG and SQL plugins, ingestion worker, document parsing, SQL Server, Qdrant and PostgreSQL data access, shared contracts. |
-| `tests/` | One xUnit project per source project, evaluation and AdventureWorks scripts, Pester tests. |
-| `docker/` | Compose files (base, override, TLS, scale), Dockerfiles, Caddyfile, model and database setup scripts. |
+| `tests/` | One xUnit project per source project. |
+| `scripts/` | Every PowerShell and shell script: new-machine setup, start and stop, model provisioning, GPU checks, evaluation runners, and `scripts/tests/` (Pester tests of the scripts). See [Scripts Reference](docs/scripts.md). |
+| `docker/` | Compose files (base, override, TLS, scale, NVIDIA), Dockerfiles and the Caddyfile. The scripts also keep their git-ignored `secrets/` and `.cache/` here. |
 | `docs/` | Documentation, numbered in reading order (start with `01`). |
 
 ## Documentation
@@ -111,6 +127,9 @@ from "what is it" to "what do I work on next":
 | 06 | [Configuration Reference](docs/06-configuration-reference.md) | Every setting, default and environment variable. |
 | 07 | [Project Guidelines](docs/07-project-guidelines.md) | Rules, responsibilities, testing, definition of done and how-to recipes. |
 | 08 | [Development Plan and Progress Tracker](docs/08-development-plan-and-progress-tracker.md) | Current state and the next tasks in order. |
+
+Reference, outside the reading sequence: [Scripts Reference](docs/scripts.md) explains
+what every script in `scripts/` does, step by step, and how to run it.
 
 ## Versions
 

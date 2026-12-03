@@ -12,7 +12,7 @@ container. Databases are created by the application's migrations (`--init`); eac
 profile uses its own database so that its sync state always matches its own Qdrant collection.
 
 .EXAMPLE
-.\docker\start-dev-postgres.ps1
+.\scripts\start-dev-postgres.ps1
 #>
 [CmdletBinding()]
 param(
@@ -25,7 +25,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $volumeName = 'localrag_dev_postgres_data'
-$passwordPath = Join-Path (Join-Path $PSScriptRoot 'secrets') 'dev_postgres_password'
+$dockerDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'docker'
+$passwordPath = Join-Path (Join-Path $dockerDirectory 'secrets') 'dev_postgres_password'
 
 function Invoke-Docker {
 	param([Parameter(Mandatory)] [string[]] $Arguments)

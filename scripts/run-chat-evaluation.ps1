@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$testProject = Join-Path $PSScriptRoot 'LocalRag.Orchestration.Tests\LocalRag.Orchestration.Tests.csproj'
+$repositoryRoot = Split-Path $PSScriptRoot -Parent
+$testProject = Join-Path $repositoryRoot 'tests\LocalRag.Orchestration.Tests\LocalRag.Orchestration.Tests.csproj'
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $resultsPath = Join-Path $env:TEMP "localrag-chat-evaluation-$timestamp.csv"
 

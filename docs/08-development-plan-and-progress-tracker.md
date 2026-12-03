@@ -2,7 +2,7 @@
 
 **Document 8 of 8** · Previous: [07 - Project Guidelines](./07-project-guidelines.md)
 
-**Last updated:** 2026-11-30 · **Do next:** Step 1 (make CI green again)
+**Last updated:** 2026-12-03 · **Do next:** Step 1 (make CI green again)
 
 **Read this when:** you choose what to work on next or record progress. Every
 remaining task appears once, in the order to work on it, with a one-line
@@ -71,7 +71,7 @@ to some of them (see the last section).
   and CI to the newer SDK).
 - ⚪ **B.2** Fix `IngestionRoleRegistrationTests`: the `Processor` role now runs
   `QueuedAllIngestionRunner` (uploads, then the queue).
-- ⚪ **B.3** Fix `docker/start-localrag-verified.ps1` to pass `Llm:Chat:*` and
+- ⚪ **B.3** Fix `scripts/start-localrag-verified.ps1` to pass `Llm:Chat:*` and
   `Llm:Embedding:*` keys instead of legacy keys that `appsettings.json`
   overrides.
 - ⚪ **B.4** Clean-ups: the stale `css/app.css` link in `Error.cshtml`; the
@@ -80,6 +80,14 @@ to some of them (see the last section).
   comment (an applied Admin connection wins); the doc list in the `Docs`
   folder of `RagPlatform.sln` (use the numbered docs) and the doc path in the
   `docker-compose.yml` header; Pester 5 syntax for the script tests.
+- 🟡 **B.5** One-command setup for a new Windows, macOS or Ubuntu machine
+  (`scripts/setup-machine.ps1` and `.sh`; see
+  [03 - Getting Started](./03-getting-started.md#one-command-setup-on-a-new-machine)).
+  Done: Windows plan and dry runs under Windows PowerShell 5.1 (not yet under
+  PowerShell 7), Pester tests of the script and of the script paths.
+  To do: run it end to end on a clean Windows machine, an Apple silicon Mac and
+  Ubuntu 22.04/24.04 (Docker install, native Ollama on macOS, SQL Server under
+  Rosetta, Tesseract OCR native libraries on macOS arm64).
 
 ### Step 2 · 🟢 Safe source identity
 

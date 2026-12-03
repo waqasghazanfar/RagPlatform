@@ -1,5 +1,5 @@
 -- Prepares the AdventureWorks2022 sample database as LocalRag's ingestion and SQL-tool test source.
--- Run by docker/start-adventureworks.ps1 through sqlcmd as sa; safe to run again.
+-- Run by scripts/start-adventureworks.ps1 through sqlcmd as sa; safe to run again.
 -- sqlcmd variables (read from environment variables): BackupPath, ReaderPassword.
 :on error exit
 SET NOCOUNT ON;

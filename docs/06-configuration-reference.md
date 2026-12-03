@@ -85,7 +85,7 @@ Bound to `RagPluginOptions` (`src/LocalRag.Plugins.Rag/RagPluginOptions.cs`).
 | Key | Default | Rules and meaning |
 |---|---|---|
 | `Rag:TopK` | `3` | 1 to 20. Maximum passages retrieved per question. |
-| `Rag:ScoreThreshold` | `0.45` | Passages with a lower cosine score are not sent to the model or cited. An empty value disables the threshold. The value is calibrated for `bge-m3`; re-calibrate with `tests\run-embedding-evaluation.ps1` after changing the embedding model. |
+| `Rag:ScoreThreshold` | `0.45` | Passages with a lower cosine score are not sent to the model or cited. An empty value disables the threshold. The value is calibrated for `bge-m3`; re-calibrate with `scripts\run-embedding-evaluation.ps1` after changing the embedding model. |
 
 ---
 
@@ -388,12 +388,12 @@ Integration tests are skipped unless their services or variables are present.
 | `LOCALRAG_TEST_QDRANT_PORT` | `6334` | `LocalRag.Data.VectorStore.Tests` only (key-less Qdrant on localhost). Orchestration integration tests always use `localhost:6334`. |
 | `LOCALRAG_OLLAMA_ENDPOINT` | `http://localhost:11434` | Embedding parity test and the embedding evaluation. Other model tests always use `localhost:11434`. |
 | `LOCALRAG_TEST_CHAT_MODEL` | `qwen3:8b` | Chat integration tests. |
-| `LOCALRAG_TEST_SQL_CONNECTION`, `LOCALRAG_TEST_SQL_PASSWORD_FILE`, `LOCALRAG_TEST_SQL_ADMIN_PASSWORD_FILE` | | AdventureWorks tests; set by `tests\run-adventureworks-tests.ps1`. |
+| `LOCALRAG_TEST_SQL_CONNECTION`, `LOCALRAG_TEST_SQL_PASSWORD_FILE`, `LOCALRAG_TEST_SQL_ADMIN_PASSWORD_FILE` | | AdventureWorks tests; set by `scripts\run-adventureworks-tests.ps1`. |
 | `LOCALRAG_AVELYNPRO_TEST_CONNECTION` | | AvelynPro order-lookup tests. |
 | `LOCALRAG_SYNTHETIC_SQL_CONNECTION` | | Synthetic SQL Server tests (creates and drops a temporary database). |
 | `LOCALRAG_SCHEMA_TEST_CONNECTION`, `..._SCHEMA`, `..._TABLE`, `..._KEY_COLUMN`, `..._TEXT_COLUMN` | | `SqlSchemaSmokeTests` (reads the catalog only). |
-| `LOCALRAG_RUN_EVALUATION`, `LOCALRAG_EVAL_MODELS`, `LOCALRAG_EVALUATION_RESULTS` | | Chat quality evaluation (`tests\run-chat-evaluation.ps1`). |
-| `LOCALRAG_RUN_EMBEDDING_EVALUATION`, `LOCALRAG_EMBEDDING_EVAL_MODELS`, `LOCALRAG_EMBEDDING_EVAL_GATE_MODEL`, `LOCALRAG_EMBEDDING_EVALUATION_RESULTS`, `LOCALRAG_EMBEDDING_EVAL_SCORE_THRESHOLD` | | Embedding evaluation (`tests\run-embedding-evaluation.ps1`). |
+| `LOCALRAG_RUN_EVALUATION`, `LOCALRAG_EVAL_MODELS`, `LOCALRAG_EVALUATION_RESULTS` | | Chat quality evaluation (`scripts\run-chat-evaluation.ps1`). |
+| `LOCALRAG_RUN_EMBEDDING_EVALUATION`, `LOCALRAG_EMBEDDING_EVAL_MODELS`, `LOCALRAG_EMBEDDING_EVAL_GATE_MODEL`, `LOCALRAG_EMBEDDING_EVALUATION_RESULTS`, `LOCALRAG_EMBEDDING_EVAL_SCORE_THRESHOLD` | | Embedding evaluation (`scripts\run-embedding-evaluation.ps1`). |
 | `LOCALRAG_STARTUP_GATE_TEST_MODE`, `LOCALRAG_STARTUP_GATE_TEST_ENDPOINT` | | Pester GPU start-gate integration tests. |
 | `LOCALRAG_OLLAMA_GPU_TEST_MODELS` | | Pester GPU launcher integration tests (port 21439). |
 

@@ -122,9 +122,10 @@ RagPlatform/
 │   ├── LocalRag.Data.VectorStore    Qdrant access
 │   ├── LocalRag.SyncState           PostgreSQL state (EF Core), queue, locks, stores
 │   └── LocalRag.Shared              Contracts and options shared by all projects
-├── tests/                           xUnit test projects (one per source project) and scripts
-├── docker/                          Compose files, Dockerfiles, setup scripts
-└── docs/                            This documentation
+├── tests/                           xUnit test projects (one per source project)
+├── scripts/                         Setup, start/stop, model and evaluation scripts, Pester tests
+├── docker/                          Compose files, Dockerfiles, Caddyfile
+└── docs/                            This documentation (scripts.md explains the scripts)
 ```
 
 Responsibilities, allowed dependencies and the dependency graph are defined in
@@ -429,14 +430,20 @@ inference is not supported by the current Ollama integration.
 ### 12.2 Host (development)
 
 Developers usually run Qdrant and Ollama from Compose (with the override),
-PostgreSQL from `docker/start-dev-postgres.ps1`, the AdventureWorks test
-database from `docker/start-adventureworks.ps1`, and the two .NET apps with
+PostgreSQL from `scripts/start-dev-postgres.ps1`, the AdventureWorks test
+database from `scripts/start-adventureworks.ps1`, and the two .NET apps with
 `dotnet run` and the `AdventureWorks` launch profile. Step-by-step
 instructions: [03 - Getting Started](./03-getting-started.md).
 
+On a new Windows, macOS or Ubuntu machine, `scripts/setup-machine.ps1` and
+`scripts/setup-machine.sh` install the prerequisites and start either the Compose
+stack or this host setup (`-Test`); see
+[03 - Getting Started](./03-getting-started.md#one-command-setup-on-a-new-machine).
+Every script is explained in the [Scripts Reference](./scripts.md).
+
 ### 12.3 Models
 
-| Model | Use | Pinned digest (verified by `docker/pull-models.ps1`) |
+| Model | Use | Pinned digest (verified by `scripts/pull-models.ps1`) |
 |---|---|---|
 | `qwen3:8b` (Q4_K_M) | Chat, reasoning off | `500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41` |
 | `bge-m3` (F16, 1024 dimensions) | Embeddings | `7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab` |

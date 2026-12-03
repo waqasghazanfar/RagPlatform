@@ -1,4 +1,4 @@
-$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'docker\start-ollama-gpu.ps1'
+$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'start-ollama-gpu.ps1'
 
 Describe 'GPU Ollama launcher validation' {
 	It 'rejects a missing model directory before starting a process' {

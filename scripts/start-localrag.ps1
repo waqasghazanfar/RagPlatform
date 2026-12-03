@@ -1,13 +1,17 @@
 [CmdletBinding()]
-param()
+param(
+	[switch] $InfrastructureOnly,
+	[switch] $NativeOllama
+)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+$dockerDirectory = Join-Path $root 'docker'
 $envFile = Join-Path $root '.env'
-$secretDirectory = Join-Path $PSScriptRoot 'secrets'
+$secretDirectory = Join-Path $dockerDirectory 'secrets'
 $secretFile = Join-Path $secretDirectory 'postgres_password'
-$composeFile = Join-Path $PSScriptRoot 'docker-compose.yml'
-$overrideFile = Join-Path $PSScriptRoot 'docker-compose.override.yml'
+$composeFile = Join-Path $dockerDirectory 'docker-compose.yml'
+$overrideFile = Join-Path $dockerDirectory 'docker-compose.override.yml'
 $composeArgs = @('compose', '--env-file', $envFile, '-f', $composeFile, '-f', $overrideFile)
 
 function Invoke-Docker {
@@ -28,7 +32,7 @@ function Wait-ForEndpoint {
 			Invoke-WebRequest -Uri $Uri -UseBasicParsing -TimeoutSec 5 | Out-Null
 			return
 		}
-		catch [System.Net.WebException] {
+		catch {
 			if ((Get-Date) -ge $deadline) {
 				throw "Timed out waiting for $Uri. Last error: $($_.Exception.Message)"
 			}
@@ -93,8 +97,12 @@ if (-not (Test-Path -LiteralPath $envFile)) {
 	Write-Output 'Created local Compose secrets. Keep .env and docker\secrets private and backed up.'
 }
 
-Write-Output 'Starting Qdrant and Ollama...'
-Invoke-Docker ($composeArgs + @('up', '-d', 'qdrant', 'ollama'))
+$infrastructureServices = @('qdrant')
+if (-not $NativeOllama) {
+	$infrastructureServices += 'ollama'
+}
+Write-Output "Starting $($infrastructureServices -join ' and ')..."
+Invoke-Docker ($composeArgs + @('up', '-d') + $infrastructureServices)
 Wait-ForEndpoint 'http://127.0.0.1:6333/readyz'
 Wait-ForEndpoint 'http://127.0.0.1:11434/api/tags'
 
@@ -102,10 +110,20 @@ Write-Output 'Downloading and verifying the configured models...'
 $previousOllamaHost = $env:OLLAMA_HOST
 try {
 	$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
-	& (Join-Path $PSScriptRoot 'pull-models.ps1') -UseContainer
+	if ($NativeOllama) {
+		& (Join-Path $PSScriptRoot 'pull-models.ps1')
+	}
+	else {
+		& (Join-Path $PSScriptRoot 'pull-models.ps1') -UseContainer
+	}
 }
 finally {
 	$env:OLLAMA_HOST = $previousOllamaHost
+}
+
+if ($InfrastructureOnly) {
+	Write-Output 'Qdrant and the pinned models are ready. The web app and worker were not started (-InfrastructureOnly).'
+	return
 }
 
 Write-Output 'Building and starting the application...'

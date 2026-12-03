@@ -7,15 +7,18 @@ database, prepared as LocalRag's ingestion and SQL-tool test source.
 Idempotent. On first run it generates the sa and read-only reader passwords into the ignored
 docker/secrets directory (they are never printed), downloads and verifies the official
 AdventureWorks2022.bak, and starts the container on 127.0.0.1 only. Every run (re)applies
-docker/adventureworks/setup-adventureworks.sql: restore if missing, SQL Server 2012 compatibility
+scripts/adventureworks/setup-adventureworks.sql: restore if missing, SQL Server 2012 compatibility
 level, change tracking on the mapped tables, and the localrag_reader login with read-only access.
 
 SQL Server Developer edition is licensed for development and test only. Running this script
 requires accepting the SQL Server EULA (https://go.microsoft.com/fwlink/?linkid=857698) with
 -AcceptEula. The AdventureWorks sample is published under the MIT licence.
 
+The SQL Server image exists for linux/amd64 only. On Apple silicon pass -Platform linux/amd64 (and
+turn on Rosetta emulation in Docker Desktop).
+
 .EXAMPLE
-.\docker\start-adventureworks.ps1 -AcceptEula
+.\scripts\start-adventureworks.ps1 -AcceptEula
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +26,9 @@ param(
 	[ValidateRange(1024, 65535)]
 	[int] $Port = 14333,
 	[string] $ContainerName = 'localrag-adventureworks',
-	[string] $Image = 'mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f'
+	[string] $Image = 'mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f',
+	[ValidateSet('', 'linux/amd64')]
+	[string] $Platform = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,12 +39,13 @@ if (-not $AcceptEula) {
 $backupUrl = 'https://github.com/Microsoft/sql-server-samples/releases/download/adventureworks/AdventureWorks2022.bak'
 $backupSha256 = 'D17567ADB1521F972E1DC183A7216CEA869C4580B5D75632425BCADBAF82CE5E'
 $volumeName = 'localrag_adventureworks_data'
-$secretsDirectory = Join-Path $PSScriptRoot 'secrets'
-$cacheDirectory = Join-Path $PSScriptRoot '.cache'
+$dockerDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'docker'
+$secretsDirectory = Join-Path $dockerDirectory 'secrets'
+$cacheDirectory = Join-Path $dockerDirectory '.cache'
 $saPasswordPath = Join-Path $secretsDirectory 'adventureworks_sa_password'
 $readerPasswordPath = Join-Path $secretsDirectory 'adventureworks_reader_password'
 $backupPath = Join-Path $cacheDirectory 'AdventureWorks2022.bak'
-$setupScriptPath = Join-Path $PSScriptRoot 'adventureworks\setup-adventureworks.sql'
+$setupScriptPath = Join-Path (Join-Path $PSScriptRoot 'adventureworks') 'setup-adventureworks.sql'
 $sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
 
 function Invoke-Docker {
@@ -101,13 +107,17 @@ if (-not (Test-Path $backupPath) -or (Get-FileHash $backupPath -Algorithm SHA256
 $container = Invoke-DockerProbe @('container', 'inspect', '--format', '{{.State.Status}}', $ContainerName)
 if (-not $container.Succeeded) {
 	Write-Output "Starting SQL Server container '$ContainerName' on 127.0.0.1:$Port..."
-	Invoke-Docker @('run', '-d', '--name', $ContainerName,
+	$platformArguments = @()
+	if ($Platform) {
+		$platformArguments = @('--platform', $Platform)
+	}
+	Invoke-Docker (@('run', '-d', '--name', $ContainerName) + $platformArguments + @(
 		'-e', 'ACCEPT_EULA=Y', '-e', 'MSSQL_PID=Developer', '-e', 'MSSQL_MEMORY_LIMIT_MB=2048',
 		'-e', "MSSQL_SA_PASSWORD=$saPassword",
 		'-p', "127.0.0.1:${Port}:1433",
 		'-v', "${volumeName}:/var/opt/mssql",
 		'--restart', 'unless-stopped',
-		$Image) | Out-Null
+		$Image)) | Out-Null
 }
 elseif ("$($container.Output)".Trim() -ne 'running') {
 	Invoke-Docker @('start', $ContainerName) | Out-Null
@@ -141,7 +151,7 @@ Invoke-Docker @('exec', '-e', "SQLCMDPASSWORD=$readerPassword", $ContainerName, 
 Write-Output ''
 Write-Output "AdventureWorks2022 is ready on 127.0.0.1:$Port (container '$ContainerName')."
 Write-Output 'Then start the host PostgreSQL and run the worker (and web app) with the AdventureWorks launch profile:'
-Write-Output '  .\docker\start-dev-postgres.ps1'
+Write-Output '  .\scripts\start-dev-postgres.ps1'
 Write-Output '  dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks -- --init'
 Write-Output '  dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks'
 Write-Output "Its connection string has no password; the password is read from $readerPasswordPath via Sql:PasswordFile."
