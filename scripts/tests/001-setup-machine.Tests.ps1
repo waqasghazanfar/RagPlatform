@@ -1,7 +1,7 @@
 $scriptsDirectory = Split-Path $PSScriptRoot -Parent
 $repositoryRoot = Split-Path $scriptsDirectory -Parent
-$setupScript = Join-Path $scriptsDirectory 'setup-machine.ps1'
-$shellScript = Join-Path $scriptsDirectory 'setup-machine.sh'
+$setupScript = Join-Path $scriptsDirectory '001-setup-machine.ps1'
+$shellScript = Join-Path $scriptsDirectory '001-setup-machine.sh'
 
 Describe 'setup-machine options' {
 	. $setupScript
@@ -144,7 +144,7 @@ Describe 'setup-machine plan' {
 		$text = $plan -join "`n"
 		$text | Should Match 'Install Docker'
 		$text | Should Match 'Start Docker and wait'
-		$text | Should Match 'start-localrag.ps1\)'
+		$text | Should Match '002-start-localrag.ps1\)'
 		$text | Should Not Match '\.NET'
 		$text | Should Not Match 'SQL Server'
 		$plan[-1] | Should Be 'Dry run complete.'
@@ -161,9 +161,9 @@ Describe 'setup-machine plan' {
 		$plan = Get-Plan (New-SetupOptions -Os Linux -Architecture X64 -RepositoryRoot $repositoryRoot -TestMode -AcceptSqlEula -DryRun)
 		$steps = @($plan | Where-Object { $_ -match '^\[dry-run\]' })
 		$steps.Count | Should Be 7
-		$steps[0] | Should Match 'start-localrag.ps1 -InfrastructureOnly'
-		$steps[1] | Should Match 'start-dev-postgres.ps1'
-		$steps[2] | Should Match 'start-adventureworks.ps1'
+		$steps[0] | Should Match '002-start-localrag.ps1 -InfrastructureOnly'
+		$steps[1] | Should Match '004-start-dev-postgres.ps1'
+		$steps[2] | Should Match '005-start-adventureworks.ps1'
 		$steps[3] | Should Match 'dotnet build'
 		$steps[4] | Should Match 'worker --init'
 		$steps[5] | Should Match 'ingestion worker on http://127.0.0.1:5081'
@@ -181,7 +181,7 @@ Describe 'setup-machine plan' {
 		$text = $plan -join "`n"
 		$text | Should Match 'linux/amd64 emulation'
 		$text | Should Match 'Use Rosetta'
-		$text | Should Match 'start-localrag.ps1 -InfrastructureOnly -NativeOllama'
+		$text | Should Match '002-start-localrag.ps1 -InfrastructureOnly -NativeOllama'
 	}
 
 	It 'installs and starts a native Ollama on macOS when it is missing' {
@@ -219,7 +219,7 @@ Describe 'setup-machine plan' {
 	}
 }
 
-Describe 'setup-machine.sh' {
+Describe '001-setup-machine.sh' {
 	$bash = @("$env:ProgramFiles\Git\bin\bash.exe", '/bin/bash') | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 	It 'is valid shell syntax' -Skip:(-not $bash) {

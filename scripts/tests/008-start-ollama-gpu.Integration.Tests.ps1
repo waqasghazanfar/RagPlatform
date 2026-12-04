@@ -1,4 +1,4 @@
-$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'start-ollama-gpu.ps1'
+$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) '008-start-ollama-gpu.ps1'
 $modelsPath = $env:LOCALRAG_OLLAMA_GPU_TEST_MODELS
 $testPort = 21439
 

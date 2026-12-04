@@ -1,4 +1,4 @@
-$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'start-localrag-verified.ps1'
+$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) '010-start-localrag-verified.ps1'
 
 Describe 'Verified LocalRag launcher' {
 	BeforeEach {

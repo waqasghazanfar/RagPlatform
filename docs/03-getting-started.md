@@ -15,12 +15,12 @@ step by step in the [Scripts Reference](./scripts.md).
 |---|---|
 | .NET 10 SDK **10.0.100** or a later 10.0 feature band | `global.json` requests 10.0.100 and rolls forward to newer 10.0 SDKs. .NET 9 cannot build the solution. |
 | Docker Desktop (or Docker Engine) with Compose v2 | Runs Qdrant, Ollama, PostgreSQL and the AdventureWorks SQL Server. The PostgreSQL unit tests also need Docker. |
-| Ollama CLI on the host | Used by `scripts\pull-models.ps1` to download models into the Ollama container. |
+| Ollama CLI on the host | Used by `scripts\003-pull-models.ps1` to download models into the Ollama container. |
 | Git, Visual Studio 2022 / VS Code | Editing and debugging. |
 | About 25 GB of free disk and 16 GB+ RAM | Models ≈6 GB, SQL Server image and AdventureWorks backup, container volumes. |
 
-On a new machine you do not install these by hand: `scripts/setup-machine.ps1` and
-`scripts/setup-machine.sh` check them and install what is missing (see
+On a new machine you do not install these by hand: `scripts/001-setup-machine.ps1` and
+`scripts/001-setup-machine.sh` check them and install what is missing (see
 [One-command setup on a new machine](#one-command-setup-on-a-new-machine)).
 
 Optional: Pester (PowerShell script tests), an OpenTelemetry collector.
@@ -54,19 +54,20 @@ AdventureWorks demo launcher instead reuses its own previously configured secret
 
 ### One-command setup on a new machine
 
-`scripts/setup-machine.ps1` (Windows PowerShell 5.1 or PowerShell 7) and
-`scripts/setup-machine.sh` (macOS and Ubuntu/Debian; it first installs PowerShell 7
+`scripts/001-setup-machine.ps1` (Windows PowerShell 5.1 or PowerShell 7) and
+`scripts/001-setup-machine.sh` (macOS and Ubuntu/Debian; it first installs PowerShell 7
 for the current user) check the prerequisites, install what is missing, pull and
-verify the pinned models, and start LocalRag. Run them from the repository root:
+verify the pinned models, and start LocalRag. On a new machine run only this script
+(number 001): it calls the other numbered scripts it needs. Run it from the repository root:
 
 ```powershell
 # Windows. A new machine blocks scripts by default; -ExecutionPolicy Bypass applies to this process only.
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-machine.ps1 -Test -AcceptSqlEula
+powershell -ExecutionPolicy Bypass -File .\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula
 ```
 
 ```sh
 # macOS and Ubuntu (run with sh, so no executable bit is needed)
-sh ./scripts/setup-machine.sh --test --accept-sql-eula
+sh ./scripts/001-setup-machine.sh --test --accept-sql-eula
 ```
 
 | Mode | Options | What runs |
@@ -94,8 +95,8 @@ What it installs, only when missing:
 | .NET 10 SDK (Test mode) | `dotnet-install`, per user | same | same | No |
 | Ollama | container image | native 0.40.16, SHA-256 verified, in Test mode; otherwise the container image | container image | No |
 
-The script calls `start-localrag.ps1`, `start-dev-postgres.ps1`, `start-adventureworks.ps1`
-and `pull-models.ps1`, so images, models and the AdventureWorks backup keep their pinned
+The script calls `002-start-localrag.ps1`, `004-start-dev-postgres.ps1`, `005-start-adventureworks.ps1`
+and `003-pull-models.ps1`, so images, models and the AdventureWorks backup keep their pinned
 digests and hashes, and every step is safe to repeat.
 
 - A native Ollama that the script starts uses the Compose serving defaults
@@ -104,8 +105,8 @@ digests and hashes, and every step is safe to repeat.
 - Apple silicon: the SQL Server image exists for x86-64 only and runs under emulation. Turn on
   **Use Rosetta for x86_64/amd64 emulation** in Docker Desktop. Docker on macOS cannot use the
   Apple GPU, so only Test mode (native Ollama) uses Metal.
-- Pinned versions: PowerShell 7.6.6 and its hashes in `setup-machine.sh`; Ollama 0.40.16 and
-  the macOS archive hash in `setup-machine.ps1`. Keep Ollama in step with the Compose image tag.
+- Pinned versions: PowerShell 7.6.6 and its hashes in `001-setup-machine.sh`; Ollama 0.40.16 and
+  the macOS archive hash in `001-setup-machine.ps1`. Keep Ollama in step with the Compose image tag.
 - The macOS and Ubuntu paths are new and not yet verified on real machines
   ([08 - Development Plan](./08-development-plan-and-progress-tracker.md), task B.5).
 - LocalRag has no sign-in. Every port is bound to `127.0.0.1`; keep the machine on a trusted network.
@@ -116,7 +117,7 @@ digests and hashes, and every step is safe to repeat.
 
 ### One-command demo on an existing setup
 
-On Windows, start Docker Desktop and run `.\scripts\start-demo.ps1` from the
+On Windows, start Docker Desktop and run `.\scripts\006-start-demo.ps1` from the
 repository root. The script starts the existing `localrag-qdrant`,
 `localrag-dev-postgres` and `localrag-adventureworks` containers and the local
 Ollama server if stopped. It checks the pinned models, builds and initializes
@@ -124,11 +125,11 @@ the AdventureWorks profile, then starts the worker and web app in separate
 minimized windows. Open <http://127.0.0.1:5000>. The web app and worker run on
 the Windows host, not in containers.
 
-To stop the demo, run `.\scripts\stop-demo.ps1` from the repository root. It
+To stop the demo, run `.\scripts\007-stop-demo.ps1` from the repository root. It
 stops the demo web app, worker and three existing containers, retaining their
 data and secrets. The containers may also be used by other local applications.
 Ollama is left running because it may be shared; pass `-StopOllama` to stop the
-local Ollama server too. To start the demo again, run `.\scripts\start-demo.ps1`.
+local Ollama server too. To start the demo again, run `.\scripts\006-start-demo.ps1`.
 
 This launcher requires the previously configured containers, password files,
 .NET SDK and Ollama with both models already installed. It preserves existing
@@ -174,7 +175,7 @@ host first if it uses port 11434.
 
 ```powershell
 $env:OLLAMA_HOST = 'http://127.0.0.1:11434'
-.\scripts\pull-models.ps1
+.\scripts\003-pull-models.ps1
 ```
 
 This pulls `qwen3:8b` and `bge-m3` and verifies their pinned digests. Without
@@ -184,13 +185,13 @@ the Ollama CLI, use `docker exec localrag-ollama ollama pull qwen3:8b` and
 ### 4.4 Start PostgreSQL and the AdventureWorks database
 
 ```powershell
-.\scripts\start-dev-postgres.ps1
-.\scripts\start-adventureworks.ps1 -AcceptEula
+.\scripts\004-start-dev-postgres.ps1
+.\scripts\005-start-adventureworks.ps1 -AcceptEula
 ```
 
-- `start-dev-postgres.ps1` runs PostgreSQL 17.6 on `127.0.0.1:15432` (volume
+- `004-start-dev-postgres.ps1` runs PostgreSQL 17.6 on `127.0.0.1:15432` (volume
   `localrag_dev_postgres_data`, password in `docker\secrets\dev_postgres_password`).
-- `start-adventureworks.ps1` runs SQL Server 2022 Developer edition on
+- `005-start-adventureworks.ps1` runs SQL Server 2022 Developer edition on
   `127.0.0.1:14333`, downloads and restores AdventureWorks2022 at SQL Server
   2012 compatibility, enables Change Tracking on four tables and creates the
   read-only login `localrag_reader` (passwords in `docker\secrets\`).
@@ -260,7 +261,7 @@ tables may still take time before queue processing begins.
 Start Docker Desktop, open a PowerShell terminal at the repository root, and run:
 
 ```powershell
-.\scripts\start-localrag.ps1
+.\scripts\002-start-localrag.ps1
 ```
 
 The script creates `.env` and `docker\secrets\postgres_password` on a fresh
@@ -390,7 +391,7 @@ The tests delete the Qdrant collections they create.
 **SQL Server tests** against AdventureWorks (after step 4.4):
 
 ```powershell
-.\scripts\run-adventureworks-tests.ps1
+.\scripts\011-run-adventureworks-tests.ps1
 ```
 
 Other opt-in SQL tests use `LOCALRAG_SYNTHETIC_SQL_CONNECTION`,
@@ -400,8 +401,8 @@ variables; see [06 - Configuration Reference](./06-configuration-reference.md#14
 ### 7.3 Quality evaluations (manual)
 
 ```powershell
-.\scripts\run-chat-evaluation.ps1        # 24 questions: SQL routing, citations, refusals, EN/UR/AR
-.\scripts\run-embedding-evaluation.ps1   # EN/UR/AR and cross-language retrieval
+.\scripts\012-run-chat-evaluation.ps1        # 24 questions: SQL routing, citations, refusals, EN/UR/AR
+.\scripts\013-run-embedding-evaluation.ps1   # EN/UR/AR and cross-language retrieval
 ```
 
 Both need Ollama on `localhost:11434`; the chat evaluation also needs the
@@ -415,11 +416,11 @@ key-less Qdrant on `localhost:6334` described in 7.2. Each writes a CSV to
 Invoke-Pester -Script .\scripts\tests
 ```
 
-This runs every test in `scripts/tests`: `verify-ollama-device`,
-`start-localrag-verified`, `start-ollama-gpu`, `setup-machine` and `script-paths`
+This runs every test in `scripts/tests`: `001-setup-machine`, `008-start-ollama-gpu`,
+`009-verify-ollama-device`, `010-start-localrag-verified` and `script-paths`
 (which fails when a script, document or code comment points at a path that does
-not exist). Run one file with
-`Invoke-Pester -Script .\scripts\tests\<name>.Tests.ps1`. On a machine with the
+not exist, or when a script has no number or is named without it). Run one file with
+`Invoke-Pester -Script .\scripts\tests\<number>-<name>.Tests.ps1`. On a machine with the
 default execution policy, run it as
 `powershell -ExecutionPolicy Bypass -Command "Invoke-Pester -Script .\scripts\tests"`.
 The tests use Pester 3/4 syntax. The `*.Integration.Tests.ps1` files skip unless
@@ -450,12 +451,12 @@ does not pass through a GPU.
   for supported models automatically. Run the web app and worker on the host
   so their default `http://localhost:11434/v1` endpoint reaches native Ollama.
   A Linux Ollama container cannot use macOS Metal. Provision the pinned models
-  into the native Ollama server with `sh ./scripts/pull-models.sh`; this is
-  separate from any Compose Ollama volume. `sh ./scripts/setup-machine.sh --test`
+  into the native Ollama server with `sh ./scripts/003-pull-models.sh`; this is
+  separate from any Compose Ollama volume. `sh ./scripts/001-setup-machine.sh --test`
   installs and starts the native Ollama and runs the apps on the host for you.
 - **NVIDIA GPU:** native Ollama uses CUDA when compatible drivers are installed.
   For host-native Ollama, provision the pinned models with
-  `.\scripts\pull-models.ps1` (without `-UseContainer`).
+  `.\scripts\003-pull-models.ps1` (without `-UseContainer`).
   For Compose on Linux or Docker Desktop with NVIDIA GPU support, install
   NVIDIA Container Toolkit and start the stack with:
 
@@ -468,7 +469,7 @@ does not pass through a GPU.
   models directory:
 
   ```powershell
-  .\scripts\start-ollama-gpu.ps1 -ModelsPath "$HOME\.ollama\models" -Port 21437 -PullModels
+  .\scripts\008-start-ollama-gpu.ps1 -ModelsPath "$HOME\.ollama\models" -Port 21437 -PullModels
   ```
 
   Set `Llm__Chat__Endpoint` (Web) and `Llm__Embedding__Endpoint` (Web and
@@ -483,7 +484,7 @@ does not pass through a GPU.
 To check a running Ollama server directly, run:
 
 ```powershell
-.\scripts\verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint http://127.0.0.1:11434
+.\scripts\009-verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint http://127.0.0.1:11434
 ```
 
 Replace the endpoint when using another port. The check runs a small chat
@@ -491,7 +492,7 @@ request and embedding request and fails if Ollama reports zero GPU memory for
 either model. A non-zero GPU reading in Task Manager alone does not identify
 which process used the GPU.
 
-`scripts\start-localrag-verified.ps1` is **not reliable** at the moment: it
+`scripts\010-start-localrag-verified.ps1` is **not reliable** at the moment: it
 passes legacy `Llm:*` keys that the `Llm:Chat:*`/`Llm:Embedding:*` values in
 `appsettings.json` override, so the app may not use the endpoint it verified.
 
@@ -517,9 +518,9 @@ passes legacy `Llm:*` keys that the `Llm:Chat:*`/`Llm:Embedding:*` values in
 | Sidebar shows **Ingestion worker: Status unavailable** | PostgreSQL is not reachable, or the database schema is older than the code. Start PostgreSQL and run the worker once with `--init`. |
 | Sidebar shows **Stopped** | No worker has sent a heartbeat for 45 seconds. Start `LocalRag.Ingestion.Worker`; if it is running, check its log for "Could not publish the worker heartbeat". |
 | `running scripts is disabled on this system` | Windows blocks scripts by default. Start the script with `powershell -ExecutionPolicy Bypass -File ...` (this process only), or run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. |
-| `setup-machine` times out waiting for Docker | Docker Desktop is waiting for its first-run prompts (licence, WSL 2 update, privileged helper). Finish them, then run the script again. |
+| `001-setup-machine` times out waiting for Docker | Docker Desktop is waiting for its first-run prompts (licence, WSL 2 update, privileged helper). Finish them, then run the script again. |
 | Linux: `permission denied` on the Docker socket | Run `sudo usermod -aG docker $USER`, log out and back in (or run `newgrp docker`), then run the script again. |
-| macOS: port 5000 is in use | AirPlay Receiver uses it. `setup-machine` defaults to 5001 on macOS; pass `-WebPort`/`--web-port` for another port, or turn AirPlay Receiver off. |
+| macOS: port 5000 is in use | AirPlay Receiver uses it. `001-setup-machine` defaults to 5001 on macOS; pass `-WebPort`/`--web-port` for another port, or turn AirPlay Receiver off. |
 | macOS (Apple silicon): the SQL Server container does not start | Turn on **Use Rosetta for x86_64/amd64 emulation** in Docker Desktop (Settings, General), run the script again, and check `docker logs localrag-adventureworks`. |
 | Test mode: the web app or worker stops while starting | Read `docker/.cache/run/web.err.log` or `worker.err.log` and the matching `.out.log`. |
 

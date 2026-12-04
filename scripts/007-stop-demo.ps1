@@ -14,7 +14,7 @@ if ($LASTEXITCODE -ne 0) {
 	throw 'Docker is not available. Start Docker Desktop and try again.'
 }
 
-# Matches both `dotnet <project>.dll` (start-demo.ps1) and the <project>.exe launcher (Visual Studio),
+# Matches both `dotnet <project>.dll` (006-start-demo.ps1) and the <project>.exe launcher (Visual Studio),
 # from any configuration's output folder of this repository's projects.
 $projects = @(
 	@{ Name = 'web app'; Folder = (Join-Path $root 'src\LocalRag.Web\bin'); Assembly = 'LocalRag.Web' },

@@ -12,7 +12,7 @@ namespace LocalRag.Orchestration.Tests;
 /// <summary>
 /// ML.0 spike: measures English, Urdu, Arabic and cross-language retrieval for candidate
 /// embedding models against the self-made set in <c>Fixtures/multilingual-retrieval-set.json</c>.
-/// Opt-in with <c>LOCALRAG_RUN_EMBEDDING_EVALUATION=1</c>; see <c>scripts/run-embedding-evaluation.ps1</c>.
+/// Opt-in with <c>LOCALRAG_RUN_EMBEDDING_EVALUATION=1</c>; see <c>scripts/013-run-embedding-evaluation.ps1</c>.
 /// </summary>
 public sealed class EmbeddingLanguageEvaluationTests
 {

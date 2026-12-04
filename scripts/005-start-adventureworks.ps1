@@ -18,7 +18,7 @@ The SQL Server image exists for linux/amd64 only. On Apple silicon pass -Platfor
 turn on Rosetta emulation in Docker Desktop).
 
 .EXAMPLE
-.\scripts\start-adventureworks.ps1 -AcceptEula
+.\scripts\005-start-adventureworks.ps1 -AcceptEula
 #>
 [CmdletBinding()]
 param(
@@ -151,7 +151,7 @@ Invoke-Docker @('exec', '-e', "SQLCMDPASSWORD=$readerPassword", $ContainerName, 
 Write-Output ''
 Write-Output "AdventureWorks2022 is ready on 127.0.0.1:$Port (container '$ContainerName')."
 Write-Output 'Then start the host PostgreSQL and run the worker (and web app) with the AdventureWorks launch profile:'
-Write-Output '  .\scripts\start-dev-postgres.ps1'
+Write-Output '  .\scripts\004-start-dev-postgres.ps1'
 Write-Output '  dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks -- --init'
 Write-Output '  dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks'
 Write-Output "Its connection string has no password; the password is read from $readerPasswordPath via Sql:PasswordFile."

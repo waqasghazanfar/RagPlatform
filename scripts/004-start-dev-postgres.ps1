@@ -12,7 +12,7 @@ container. Databases are created by the application's migrations (`--init`); eac
 profile uses its own database so that its sync state always matches its own Qdrant collection.
 
 .EXAMPLE
-.\scripts\start-dev-postgres.ps1
+.\scripts\004-start-dev-postgres.ps1
 #>
 [CmdletBinding()]
 param(

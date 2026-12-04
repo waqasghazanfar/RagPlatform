@@ -18,7 +18,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$verifier = Join-Path $PSScriptRoot 'verify-ollama-device.ps1'
+$verifier = Join-Path $PSScriptRoot '009-verify-ollama-device.ps1'
 & $verifier -ExpectedDevice Auto -Endpoint $Endpoint -ChatModel $ChatModel -EmbeddingModel $EmbeddingModel -TimeoutSeconds $TimeoutSeconds
 
 $uri = [Uri] $Endpoint

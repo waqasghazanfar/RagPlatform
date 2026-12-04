@@ -9,8 +9,8 @@
 #   docker compose down                     # stop (keeps volumes)
 #
 # After first start, provision and verify the models with:
-#   .\scripts\pull-models.ps1          (PowerShell)
-#   sh ./scripts/pull-models.sh          (Linux/macOS)
+#   .\scripts\003-pull-models.ps1          (PowerShell)
+#   sh ./scripts/003-pull-models.sh          (Linux/macOS)
 #
 # Notes:
 # - Qdrant exposes 6333 (REST) and 6334 (gRPC) only inside the Compose network;

@@ -1,4 +1,4 @@
-$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) 'start-localrag-verified.ps1'
+$launcher = Join-Path (Split-Path $PSScriptRoot -Parent) '010-start-localrag-verified.ps1'
 $testMode = $env:LOCALRAG_STARTUP_GATE_TEST_MODE
 $testEndpoint = $env:LOCALRAG_STARTUP_GATE_TEST_ENDPOINT
 

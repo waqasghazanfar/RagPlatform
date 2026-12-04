@@ -1,4 +1,4 @@
-$verificationScript = Join-Path (Split-Path $PSScriptRoot -Parent) 'verify-ollama-device.ps1'
+$verificationScript = Join-Path (Split-Path $PSScriptRoot -Parent) '009-verify-ollama-device.ps1'
 
 Describe 'Ollama device verification' {
 	BeforeEach {

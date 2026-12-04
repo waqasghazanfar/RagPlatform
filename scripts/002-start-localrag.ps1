@@ -111,10 +111,10 @@ $previousOllamaHost = $env:OLLAMA_HOST
 try {
 	$env:OLLAMA_HOST = 'http://127.0.0.1:11434'
 	if ($NativeOllama) {
-		& (Join-Path $PSScriptRoot 'pull-models.ps1')
+		& (Join-Path $PSScriptRoot '003-pull-models.ps1')
 	}
 	else {
-		& (Join-Path $PSScriptRoot 'pull-models.ps1') -UseContainer
+		& (Join-Path $PSScriptRoot '003-pull-models.ps1') -UseContainer
 	}
 }
 finally {

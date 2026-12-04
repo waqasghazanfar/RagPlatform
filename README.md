@@ -57,9 +57,9 @@ repository root, after creating `.env` as described in the guide):
 
 ```powershell
 docker compose -f .\docker\docker-compose.yml -f .\docker\docker-compose.override.yml up -d qdrant ollama
-$env:OLLAMA_HOST = 'http://127.0.0.1:11434'; .\scripts\pull-models.ps1
-.\scripts\start-dev-postgres.ps1
-.\scripts\start-adventureworks.ps1 -AcceptEula
+$env:OLLAMA_HOST = 'http://127.0.0.1:11434'; .\scripts\003-pull-models.ps1
+.\scripts\004-start-dev-postgres.ps1
+.\scripts\005-start-adventureworks.ps1 -AcceptEula
 $env:VectorStore__ApiKey = ((Get-Content .\.env | Where-Object { $_ -like 'QDRANT_API_KEY=*' }) -replace '^QDRANT_API_KEY=', '')
 dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks -- --init
 dotnet run --project .\src\LocalRag.Ingestion.Worker --launch-profile AdventureWorks   # terminal 1
@@ -80,16 +80,18 @@ Open <http://localhost:8080>.
 models and starts LocalRag; add the test options for the AdventureWorks profile):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup-machine.ps1 -Test -AcceptSqlEula   # Windows
+powershell -ExecutionPolicy Bypass -File .\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula   # Windows
 ```
 
 ```sh
-sh ./scripts/setup-machine.sh --test --accept-sql-eula                                      # macOS, Ubuntu
+sh ./scripts/001-setup-machine.sh --test --accept-sql-eula                                      # macOS, Ubuntu
 ```
 
-Without the test options the full Compose stack starts. Details:
+Without the test options the full Compose stack starts. On a new machine run only
+script 001; it calls the numbered scripts it needs. Details:
 [03 - Getting Started](docs/03-getting-started.md#one-command-setup-on-a-new-machine);
-every script is explained step by step in [Scripts Reference](docs/scripts.md).
+every script (numbered 001 onwards) is explained step by step in
+[Scripts Reference](docs/scripts.md).
 
 ## Build and test
 

@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 # Runs the opt-in AdventureWorks integration tests against the container started by
-# scripts/start-adventureworks.ps1, using its generated (ignored) secret files.
+# scripts/005-start-adventureworks.ps1, using its generated (ignored) secret files.
 $repositoryRoot = Split-Path $PSScriptRoot -Parent
 $secrets = Join-Path $repositoryRoot 'docker\secrets'
 $readerPasswordFile = Join-Path $secrets 'adventureworks_reader_password'
 if (-not (Test-Path $readerPasswordFile)) {
-	throw "Missing $readerPasswordFile. Run .\scripts\start-adventureworks.ps1 -AcceptEula first."
+	throw "Missing $readerPasswordFile. Run .\scripts\005-start-adventureworks.ps1 -AcceptEula first."
 }
 
 $env:LOCALRAG_TEST_SQL_CONNECTION = 'Server=127.0.0.1,14333;Database=AdventureWorks2022;User Id=localrag_reader;Encrypt=True;TrustServerCertificate=True'

@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 namespace LocalRag.Ingestion.Worker.Tests;
 
 /// <summary>
-/// The AdventureWorks2022 test database prepared by <c>scripts/start-adventureworks.ps1</c>, configured
+/// The AdventureWorks2022 test database prepared by <c>scripts/005-start-adventureworks.ps1</c>, configured
 /// like the application: <c>LOCALRAG_TEST_SQL_CONNECTION</c> (may omit the password) and optional
 /// <c>LOCALRAG_TEST_SQL_PASSWORD_FILE</c>. <c>LOCALRAG_TEST_SQL_ADMIN_PASSWORD_FILE</c> (the sa password)
 /// enables the tests that touch rows to produce change-tracking entries.
@@ -28,8 +28,8 @@ internal static class AdventureWorksDatabase
             : new ConfiguredSqlConnectionStringProvider(options).ConnectionString;
         IntegrationGuard.Require(
             connectionString is not null && await CanConnectAsync(connectionString),
-            $"AdventureWorks is not configured or reachable. Run scripts/start-adventureworks.ps1 and set {ConnectionVariable} " +
-            $"(and {PasswordFileVariable}); scripts/run-adventureworks-tests.ps1 does both.");
+            $"AdventureWorks is not configured or reachable. Run scripts/005-start-adventureworks.ps1 and set {ConnectionVariable} " +
+            $"(and {PasswordFileVariable}); scripts/011-run-adventureworks-tests.ps1 does both.");
 
         return new SqlServerRepository(options, new ConfiguredSqlConnectionStringProvider(options));
     }

@@ -81,13 +81,13 @@ try {
 		$previousOllamaHost = $env:OLLAMA_HOST
 		try {
 			$env:OLLAMA_HOST = $endpoint
-			& (Join-Path $PSScriptRoot 'pull-models.ps1')
+			& (Join-Path $PSScriptRoot '003-pull-models.ps1')
 		}
 		finally {
 			$env:OLLAMA_HOST = $previousOllamaHost
 		}
 	}
-	& (Join-Path $PSScriptRoot 'verify-ollama-device.ps1') -ExpectedDevice Auto -Endpoint $endpoint -ChatModel $ChatModel -EmbeddingModel $EmbeddingModel -TimeoutSeconds $TimeoutSeconds
+	& (Join-Path $PSScriptRoot '009-verify-ollama-device.ps1') -ExpectedDevice Auto -Endpoint $endpoint -ChatModel $ChatModel -EmbeddingModel $EmbeddingModel -TimeoutSeconds $TimeoutSeconds
 	if ($process.HasExited) {
 		throw 'Ollama exited during GPU verification.'
 	}

@@ -37,7 +37,7 @@ function Wait-ForEndpoint {
 function Assert-PortAvailable {
 	param([int] $Port)
 	if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
-		throw "Port $Port is already in use. Run .\scripts\stop-demo.ps1 (it also stops copies started from Visual Studio) or stop the other application or service, then retry."
+		throw "Port $Port is already in use. Run .\scripts\007-stop-demo.ps1 (it also stops copies started from Visual Studio) or stop the other application or service, then retry."
 	}
 }
 
@@ -114,7 +114,7 @@ $tags = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10
 foreach ($name in $expectedDigests.Keys) {
 	$model = $tags.models | Where-Object { $_.name -eq $name -or $_.name -eq "${name}:latest" } | Select-Object -First 1
 	if ($null -eq $model) {
-		throw "The required model '$name' is missing from the local Ollama server. Pull and verify it using scripts\pull-models.ps1, then retry."
+		throw "The required model '$name' is missing from the local Ollama server. Pull and verify it using scripts\003-pull-models.ps1, then retry."
 	}
 	if ($model.digest -ne $expectedDigests[$name]) {
 		throw "The model '$name' does not match the pinned digest. Do not replace it without reviewing the existing index."

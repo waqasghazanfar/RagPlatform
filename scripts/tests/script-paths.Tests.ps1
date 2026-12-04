@@ -1,4 +1,6 @@
 $scriptsDirectory = Split-Path $PSScriptRoot -Parent
+$scriptTestsDirectory = $PSScriptRoot
+$thisTestFile = $PSCommandPath
 $repositoryRoot = Split-Path $scriptsDirectory -Parent
 $dockerDirectory = Join-Path $repositoryRoot 'docker'
 
@@ -47,7 +49,7 @@ function Get-RepositoryTextFiles {
 	$files += @(Get-ChildItem $dockerDirectory -File)
 	$files += @(Get-ChildItem $scriptsDirectory -Recurse -File)
 	$files += @(Get-ChildItem (Join-Path $repositoryRoot 'tests') -Recurse -File -Filter *.cs | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })
-	$files | Where-Object { $_.FullName -ne $PSCommandPath }
+	$files | Where-Object { $_.FullName -ne $thisTestFile }
 }
 
 Describe 'Script locations' {
@@ -101,16 +103,21 @@ Describe 'Script locations' {
 
 Describe 'Script references in documentation and code' {
 	$files = @(Get-RepositoryTextFiles)
-	$movedScripts = 'pull-models|setup-machine|start-adventureworks|start-demo|start-dev-postgres|start-localrag|start-ollama-gpu|stop-demo|verify-ollama-device'
-	$stalePattern = "docker[\\/]($movedScripts|adventureworks[\\/])|(?<!scripts[\\/])tests[\\/](run-|setup-machine|start-localrag|start-ollama-gpu|verify-ollama-device)"
+	# "002-start-localrag.ps1" becomes the name "start-localrag.ps1" that must always follow "002-".
+	$numberedEntries = @(Get-ChildItem $scriptsDirectory -Recurse -File | ForEach-Object { if ($_.Name -match '^(\d{3})-(.+)$') { [pscustomobject] @{ Number = $Matches[1]; Bare = $Matches[2] } } })
+	$formerAssetPattern = 'docker[\\/]adventureworks[\\/]'
 
-	It 'has no reference to the former locations of the scripts' {
+	It 'has no reference to a former location or to an un-numbered name of a script' {
 		$stale = @()
 		foreach ($file in $files) {
 			$line = 0
 			foreach ($text in (Get-Content -LiteralPath $file.FullName)) {
 				$line++
-				if ($text -match $stalePattern) { $stale += "$($file.FullName.Substring($repositoryRoot.Length + 1)):$line  $($Matches[0])" }
+				$where = "$($file.FullName.Substring($repositoryRoot.Length + 1)):$line"
+				if ($text -match $formerAssetPattern) { $stale += "$where  $($Matches[0])" }
+				foreach ($entry in $numberedEntries) {
+					if ($text -match "(?<!$($entry.Number)-)$([regex]::Escape($entry.Bare))") { $stale += "$where  $($Matches[0])" }
+				}
 			}
 		}
 		($stale -join "`n") | Should BeNullOrEmpty
@@ -137,5 +144,31 @@ Describe 'Script references in documentation and code' {
 		$undocumented = @(Get-ChildItem $scriptsDirectory -File | Where-Object { $document -notmatch [regex]::Escape($_.Name) } | ForEach-Object { $_.Name })
 		$undocumented += @(Get-ChildItem $scriptsDirectory -Recurse -File -Filter *.Tests.ps1 | Where-Object { $document -notmatch [regex]::Escape($_.Name) } | ForEach-Object { $_.Name })
 		($undocumented -join ', ') | Should BeNullOrEmpty
+	}
+}
+
+Describe 'Script numbering' {
+	$scriptFiles = @(Get-ChildItem $scriptsDirectory -File)
+	$testFiles = @(Get-ChildItem $scriptTestsDirectory -File -Filter *.Tests.ps1 | Where-Object { $_.FullName -ne $thisTestFile })
+
+	It 'starts every script name with a three-digit number' {
+		(@($scriptFiles | Where-Object { $_.Name -notmatch '^\d{3}-[A-Za-z0-9-]+\.(ps1|sh)$' } | ForEach-Object { $_.Name }) -join ', ') | Should BeNullOrEmpty
+	}
+
+	It 'numbers the works 001, 002, 003 and so on without gaps' {
+		$numbers = @($scriptFiles | ForEach-Object { $_.Name.Substring(0, 3) } | Sort-Object -Unique)
+		$expected = @(1..$numbers.Count | ForEach-Object { '{0:D3}' -f $_ })
+		($numbers -join ',') | Should Be ($expected -join ',')
+	}
+
+	It 'gives one number to one work, shared by its .ps1 and .sh versions' {
+		$shared = @($scriptFiles | Group-Object { $_.Name.Substring(0, 3) } | Where-Object { @($_.Group | ForEach-Object { $_.BaseName } | Sort-Object -Unique).Count -gt 1 } | ForEach-Object { $_.Name })
+		($shared -join ', ') | Should BeNullOrEmpty
+	}
+
+	It 'names every test file after the numbered script it tests' {
+		$scriptNames = @($scriptFiles | ForEach-Object { $_.BaseName })
+		$orphans = @($testFiles | Where-Object { ($_.Name -replace '\.(Integration\.)?Tests\.ps1$', '') -notin $scriptNames } | ForEach-Object { $_.Name })
+		($orphans -join ', ') | Should BeNullOrEmpty
 	}
 }

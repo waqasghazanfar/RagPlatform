@@ -139,8 +139,8 @@ Two opt-in evaluations measure answer and retrieval quality
 
 | Evaluation | Passes when |
 |---|---|
-| Chat (`scripts\run-chat-evaluation.ps1`, 24 English/Urdu/Arabic questions, `qwen3:8b`) | SQL routing ≥ 90%; no missing or unrelated citations; no SQL calls for document-only or out-of-scope questions; every out-of-scope question answered with "I don't know"; answers in the question's script; median latency ≤ 15 s. |
-| Retrieval (`scripts\run-embedding-evaluation.ps1`, self-made English/Urdu/Arabic set, `bge-m3`) | Recall@5 ≥ 0.8 within each language and ≥ 0.7 across languages; ≥ 80% of off-topic questions retrieve nothing above `Rag:ScoreThreshold`. |
+| Chat (`scripts\012-run-chat-evaluation.ps1`, 24 English/Urdu/Arabic questions, `qwen3:8b`) | SQL routing ≥ 90%; no missing or unrelated citations; no SQL calls for document-only or out-of-scope questions; every out-of-scope question answered with "I don't know"; answers in the question's script; median latency ≤ 15 s. |
+| Retrieval (`scripts\013-run-embedding-evaluation.ps1`, self-made English/Urdu/Arabic set, `bge-m3`) | Recall@5 ≥ 0.8 within each language and ≥ 0.7 across languages; ≥ 80% of off-topic questions retrieve nothing above `Rag:ScoreThreshold`. |
 
 Both use synthetic data. They must be repeated with representative documents
 and questions before any real deployment.

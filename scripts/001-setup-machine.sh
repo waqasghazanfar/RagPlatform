@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
-# Runs scripts/setup-machine.ps1 on macOS and Linux. PowerShell 7 is installed for the current user
+# Runs scripts/001-setup-machine.ps1 on macOS and Linux. PowerShell 7 is installed for the current user
 # (no administrator rights) when it is missing.
 #
-# Usage: setup-machine.sh [--test] [--accept-sql-eula] [--ollama auto|container|native]
-#                         [--web-port PORT] [--skip-install] [--dry-run] [--stop]
-# The options have the same meaning as the parameters of setup-machine.ps1.
+# Usage: 001-setup-machine.sh [--test] [--accept-sql-eula] [--ollama auto|container|native]
+#                             [--web-port PORT] [--skip-install] [--dry-run] [--stop]
+# The options have the same meaning as the parameters of 001-setup-machine.ps1.
 set -eu
 
 powershell_version=7.6.6
@@ -41,7 +41,7 @@ install_powershell() (
 	case "$(uname -s)" in
 		Darwin) platform=osx ;;
 		Linux) platform=linux ;;
-		*) fail "Unsupported operating system: $(uname -s). On Windows run scripts/setup-machine.ps1." ;;
+		*) fail "Unsupported operating system: $(uname -s). On Windows run scripts/001-setup-machine.ps1." ;;
 	esac
 	# SHA-256 values of the pinned release, from its hashes.sha256 asset.
 	case "$platform-$(uname -m)" in
@@ -93,4 +93,4 @@ if ! powershell=$(find_powershell); then
 	powershell="$HOME/.local/share/localrag/powershell/$powershell_version/pwsh"
 fi
 
-exec "$powershell" -NoProfile -File "$script_directory/setup-machine.ps1" "$@"
+exec "$powershell" -NoProfile -File "$script_directory/001-setup-machine.ps1" "$@"

@@ -327,7 +327,7 @@ A change is done when:
 ### 7.7 Change the chat or embedding model
 
 1. Pull the model and, if it should be pinned, add its digest to
-   `scripts/pull-models.ps1` and `.sh`.
+   `scripts/003-pull-models.ps1` and `.sh`.
 2. Chat model: set `Llm:Chat:ModelId` (web) and run the chat evaluation.
 3. Embedding model: set `Llm:Embedding:ModelId` in **both** hosts and
    `VectorStore:VectorSize`; run the embedding evaluation to choose
@@ -340,11 +340,18 @@ A change is done when:
    `Split-Path $PSScriptRoot -Parent` and reach Compose files, Dockerfiles and
    the git-ignored `docker/secrets` and `docker/.cache` through it; call sibling
    scripts through `$PSScriptRoot`.
-2. Add or extend a Pester test in `scripts/tests/` and run
+2. Start the file name with the next free three-digit number (`014-name.ps1`).
+   The number identifies the work: the `.ps1` and `.sh` versions of one work
+   share it, and a Pester test file carries the number and name of its script
+   (`014-name.Tests.ps1`). The numbers run 001, 002, 003 and so on without
+   gaps ([Scripts Reference](./scripts.md#numbering)). When you rename a script,
+   change every reference to it in the same change.
+3. Add or extend a Pester test in `scripts/tests/` and run
    `Invoke-Pester -Script .\scripts\tests`. `script-paths.Tests.ps1` fails when a
    path a script builds, or a path named in a document or code comment, does
-   not exist.
-3. Describe the script step by step in [Scripts Reference](./scripts.md) in the
+   not exist; when a script name has no number, a number is used twice or
+   skipped; or when a script is named without its number.
+4. Describe the script step by step in [Scripts Reference](./scripts.md) in the
    same change.
 
 ---

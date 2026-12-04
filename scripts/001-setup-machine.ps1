@@ -44,16 +44,16 @@ Print the steps that would run without changing the machine.
 Stop the host processes started by this script and the LocalRag containers. Data and secrets are kept.
 
 .EXAMPLE
-.\scripts\setup-machine.ps1
+.\scripts\001-setup-machine.ps1
 
 .EXAMPLE
-.\scripts\setup-machine.ps1 -Test -AcceptSqlEula
+.\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula
 
 .EXAMPLE
-.\scripts\setup-machine.ps1 -Test -AcceptSqlEula -DryRun
+.\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula -DryRun
 
 .EXAMPLE
-.\scripts\setup-machine.ps1 -Stop
+.\scripts\001-setup-machine.ps1 -Stop
 #>
 [CmdletBinding()]
 param(
@@ -621,16 +621,16 @@ function Write-PlatformNotes {
 function Start-Infrastructure {
 	param($Options)
 
-	$launcher = Join-Path $Options.ScriptsDirectory 'start-localrag.ps1'
+	$launcher = Join-Path $Options.ScriptsDirectory '002-start-localrag.ps1'
 	$arguments = @{}
-	$description = 'Start Qdrant, Ollama, PostgreSQL, the web app and the worker with Docker Compose, then pull and verify the pinned models (scripts/start-localrag.ps1)'
+	$description = 'Start Qdrant, Ollama, PostgreSQL, the web app and the worker with Docker Compose, then pull and verify the pinned models (scripts/002-start-localrag.ps1)'
 	if ($Options.Mode -eq 'Test') {
 		$arguments.InfrastructureOnly = $true
-		$description = 'Start Qdrant and Ollama with Docker Compose, then pull and verify the pinned models (scripts/start-localrag.ps1 -InfrastructureOnly)'
+		$description = 'Start Qdrant and Ollama with Docker Compose, then pull and verify the pinned models (scripts/002-start-localrag.ps1 -InfrastructureOnly)'
 	}
 	if ($Options.OllamaMode -eq 'Native') {
 		$arguments.NativeOllama = $true
-		$description = 'Start Qdrant with Docker Compose, then pull and verify the pinned models in the native Ollama (scripts/start-localrag.ps1 -InfrastructureOnly -NativeOllama)'
+		$description = 'Start Qdrant with Docker Compose, then pull and verify the pinned models in the native Ollama (scripts/002-start-localrag.ps1 -InfrastructureOnly -NativeOllama)'
 	}
 	Invoke-Step $Options $description { & $launcher @arguments }
 }
@@ -639,7 +639,7 @@ function Get-AdventureWorksEnvironment {
 	param($Options)
 
 	$key = Get-EnvFileValue (Join-Path $Options.RepositoryRoot '.env') 'QDRANT_API_KEY'
-	if (-not $key) { throw 'QDRANT_API_KEY was not found in the root .env file. Run scripts/start-localrag.ps1 first.' }
+	if (-not $key) { throw 'QDRANT_API_KEY was not found in the root .env file. Run scripts/002-start-localrag.ps1 first.' }
 	return @{
 		ASPNETCORE_ENVIRONMENT = 'AdventureWorks'
 		DOTNET_ENVIRONMENT = 'AdventureWorks'
@@ -701,24 +701,24 @@ function Start-TestApplications {
 function Start-TestEnvironment {
 	param($Options)
 
-	Invoke-Step $Options 'Start the PostgreSQL container for the host-run apps (scripts/start-dev-postgres.ps1)' {
-		& (Join-Path $Options.ScriptsDirectory 'start-dev-postgres.ps1')
+	Invoke-Step $Options 'Start the PostgreSQL container for the host-run apps (scripts/004-start-dev-postgres.ps1)' {
+		& (Join-Path $Options.ScriptsDirectory '004-start-dev-postgres.ps1')
 	}
 	$arguments = @{ AcceptEula = $true }
-	$description = 'Start the SQL Server 2022 container and restore AdventureWorks2022 (scripts/start-adventureworks.ps1)'
+	$description = 'Start the SQL Server 2022 container and restore AdventureWorks2022 (scripts/005-start-adventureworks.ps1)'
 	if ($Options.Architecture -eq 'Arm64') {
 		$arguments.Platform = 'linux/amd64'
-		$description = 'Start the SQL Server 2022 container (linux/amd64 emulation) and restore AdventureWorks2022 (scripts/start-adventureworks.ps1)'
+		$description = 'Start the SQL Server 2022 container (linux/amd64 emulation) and restore AdventureWorks2022 (scripts/005-start-adventureworks.ps1)'
 	}
-	Invoke-Step $Options $description { & (Join-Path $Options.ScriptsDirectory 'start-adventureworks.ps1') @arguments }
+	Invoke-Step $Options $description { & (Join-Path $Options.ScriptsDirectory '005-start-adventureworks.ps1') @arguments }
 	Start-TestApplications $Options
 }
 
 function Get-StopCommand {
 	param($Options)
 
-	if ($Options.Os -eq 'Windows') { return '.\scripts\setup-machine.ps1 -Stop' }
-	return 'sh ./scripts/setup-machine.sh --stop'
+	if ($Options.Os -eq 'Windows') { return '.\scripts\001-setup-machine.ps1 -Stop' }
+	return 'sh ./scripts/001-setup-machine.sh --stop'
 }
 
 function Show-Summary {

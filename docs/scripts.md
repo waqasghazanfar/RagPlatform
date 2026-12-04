@@ -20,25 +20,42 @@ every script does, step by step, and how to run it.
 
 ```text
 scripts/
-├── setup-machine.ps1            First-time setup and start on a new machine (any OS)
-├── setup-machine.sh             Starts setup-machine.ps1 on macOS and Linux
-├── start-localrag.ps1           Docker Compose stack (or only its infrastructure) and models
-├── start-dev-postgres.ps1       PostgreSQL container for the host-run apps
-├── start-adventureworks.ps1     SQL Server container with the AdventureWorks2022 test database
+├── 001-setup-machine.ps1             First-time setup and start on a new machine (any OS)
+├── 001-setup-machine.sh              Starts 001-setup-machine.ps1 on macOS and Linux
+├── 002-start-localrag.ps1            Docker Compose stack (or only its infrastructure) and models
+├── 003-pull-models.ps1               Download and verify the pinned models
+├── 003-pull-models.sh                The same for Linux and macOS
+├── 004-start-dev-postgres.ps1        PostgreSQL container for the host-run apps
+├── 005-start-adventureworks.ps1      SQL Server container with the AdventureWorks2022 test database
+├── 006-start-demo.ps1                Start the host-run AdventureWorks demo (Windows)
+├── 007-stop-demo.ps1                 Stop that demo (Windows)
+├── 008-start-ollama-gpu.ps1          Native Windows Ollama on an Intel Arc GPU (Vulkan)
+├── 009-verify-ollama-device.ps1      Check that the models run on the GPU or the CPU
+├── 010-start-localrag-verified.ps1   Start the web app or worker after that check (Windows)
+├── 011-run-adventureworks-tests.ps1  SQL Server integration tests
+├── 012-run-chat-evaluation.ps1       Chat quality evaluation
+├── 013-run-embedding-evaluation.ps1  Embedding model evaluation
 ├── adventureworks/
-│   └── setup-adventureworks.sql Database preparation run by start-adventureworks.ps1
-├── start-demo.ps1               Start the host-run AdventureWorks demo (Windows)
-├── stop-demo.ps1                Stop that demo (Windows)
-├── pull-models.ps1              Download and verify the pinned models
-├── pull-models.sh               The same for Linux and macOS
-├── start-ollama-gpu.ps1         Native Windows Ollama on an Intel Arc GPU (Vulkan)
-├── verify-ollama-device.ps1     Check that the models run on the GPU or the CPU
-├── start-localrag-verified.ps1  Start the web app or worker after that check (Windows)
-├── run-adventureworks-tests.ps1 SQL Server integration tests
-├── run-chat-evaluation.ps1      Chat quality evaluation
-├── run-embedding-evaluation.ps1 Embedding model evaluation
-└── tests/                       Pester tests of the scripts
+│   └── setup-adventureworks.sql      Database preparation run by 005-start-adventureworks.ps1
+└── tests/                            Pester tests of the scripts
 ```
+
+### Numbering
+
+Every script file name starts with a three-digit number that identifies the work the
+script does. The PowerShell and the shell version of one work share its number
+(`001-setup-machine.ps1` and `001-setup-machine.sh`), and a Pester test file carries
+the number and name of the script it tests (`001-setup-machine.Tests.ps1`).
+
+- The numbers follow the order in which the one-command setup uses the scripts in Test
+  mode. **001** is the whole setup in one command. **002** starts the infrastructure and
+  calls **003** to pull the models. **004** and **005** start PostgreSQL and the
+  AdventureWorks SQL Server. **006** and **007** start and stop the host-run demo on a
+  machine that is already set up (Windows). **008** to **010** add GPU verification, and
+  **011** to **013** run tests and evaluations.
+- A new script takes the next free number and the numbers never skip.
+  `script-paths.Tests.ps1` fails when a script name has no number, a number is used for
+  two works, a number is skipped, or a document names a script without its number.
 
 ### How the scripts find their files
 
@@ -55,32 +72,36 @@ scripts/
 
 - **Windows:** Windows PowerShell 5.1 or PowerShell 7. A new Windows machine blocks
   scripts (execution policy `Restricted`). Start the script as
-  `powershell -ExecutionPolicy Bypass -File .\scripts\<name>.ps1 <arguments>`; the
+  `powershell -ExecutionPolicy Bypass -File .\scripts\<number>-<name>.ps1 <arguments>`; the
   bypass applies to that process only. Or allow scripts for your account once with
   `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
-- **macOS and Linux:** `sh ./scripts/setup-machine.sh <options>` installs PowerShell 7
+- **macOS and Linux:** `sh ./scripts/001-setup-machine.sh <options>` installs PowerShell 7
   for the current user when needed. Other `.ps1` files that work on these systems run
-  as `pwsh ./scripts/<name>.ps1 <arguments>`; the table below names the ones that are
+  as `pwsh ./scripts/<number>-<name>.ps1 <arguments>`; the table below names the ones that are
   Windows-only.
 - A script stops with an error message when a step fails; none of them continues
   after a failed step.
 
 ### Which script do I need?
 
-| I want to | Script | Platform |
-|---|---|---|
-| Set up a new machine and start LocalRag | [setup-machine.ps1](#setup-machineps1), [setup-machine.sh](#setup-machinesh) | Windows, macOS, Linux |
-| Start LocalRag in Docker Compose | [start-localrag.ps1](#start-localragps1) | Any |
-| Create the test PostgreSQL for host-run apps | [start-dev-postgres.ps1](#start-dev-postgresps1) | Any |
-| Create the AdventureWorks test SQL Server | [start-adventureworks.ps1](#start-adventureworksps1) | Any |
-| Start or stop the host-run AdventureWorks demo | [start-demo.ps1](#start-demops1), [stop-demo.ps1](#stop-demops1) | Windows |
-| Download and verify the pinned models | [pull-models.ps1](#pull-modelsps1), [pull-models.sh](#pull-modelssh) | Any |
-| Run the models on an Intel Arc GPU | [start-ollama-gpu.ps1](#start-ollama-gpups1) | Windows |
-| Check that models use the GPU (or the CPU) | [verify-ollama-device.ps1](#verify-ollama-deviceps1) | Windows for `Auto`; any for `Gpu` and `Cpu` |
-| Start the web app or worker only after that check | [start-localrag-verified.ps1](#start-localrag-verifiedps1) | Windows |
-| Run the SQL Server integration tests | [run-adventureworks-tests.ps1](#run-adventureworks-testsps1) | Windows |
-| Run the quality evaluations | [run-chat-evaluation.ps1](#run-chat-evaluationps1), [run-embedding-evaluation.ps1](#run-embedding-evaluationps1) | Windows |
-| Test the scripts themselves | [Pester tests](#pester-tests) | Windows |
+**On a new machine run only script 001.** It installs what is missing, calls the
+scripts it needs (002 to 005) and starts LocalRag. The other scripts run one step on
+its own.
+
+| No. | I want to | Script | Platform |
+|---|---|---|---|
+| 001 | Set up a new machine and start LocalRag | [001-setup-machine.ps1](#001-setup-machineps1), [001-setup-machine.sh](#001-setup-machinesh) | Windows, macOS, Linux |
+| 002 | Start LocalRag in Docker Compose | [002-start-localrag.ps1](#002-start-localragps1) | Any |
+| 003 | Download and verify the pinned models | [003-pull-models.ps1](#003-pull-modelsps1), [003-pull-models.sh](#003-pull-modelssh) | Any |
+| 004 | Create the test PostgreSQL for host-run apps | [004-start-dev-postgres.ps1](#004-start-dev-postgresps1) | Any |
+| 005 | Create the AdventureWorks test SQL Server | [005-start-adventureworks.ps1](#005-start-adventureworksps1) | Any |
+| 006, 007 | Start or stop the host-run AdventureWorks demo | [006-start-demo.ps1](#006-start-demops1), [007-stop-demo.ps1](#007-stop-demops1) | Windows |
+| 008 | Run the models on an Intel Arc GPU | [008-start-ollama-gpu.ps1](#008-start-ollama-gpups1) | Windows |
+| 009 | Check that models use the GPU (or the CPU) | [009-verify-ollama-device.ps1](#009-verify-ollama-deviceps1) | Windows for `Auto`; any for `Gpu` and `Cpu` |
+| 010 | Start the web app or worker only after that check | [010-start-localrag-verified.ps1](#010-start-localrag-verifiedps1) | Windows |
+| 011 | Run the SQL Server integration tests | [011-run-adventureworks-tests.ps1](#011-run-adventureworks-testsps1) | Windows |
+| 012, 013 | Run the quality evaluations | [012-run-chat-evaluation.ps1](#012-run-chat-evaluationps1), [013-run-embedding-evaluation.ps1](#013-run-embedding-evaluationps1) | Windows |
+| none | Test the scripts themselves | [Pester tests](#pester-tests) | Windows |
 
 "Any" means Windows PowerShell 5.1 or PowerShell 7 on Windows, macOS or Linux.
 The macOS and Linux paths are not yet verified on real machines
@@ -90,18 +111,18 @@ The macOS and Linux paths are not yet verified on real machines
 
 ```mermaid
 flowchart LR
-    setup["setup-machine.ps1 / .sh"] --> localrag["start-localrag.ps1"]
-    setup --> devpg["start-dev-postgres.ps1"]
-    setup --> aw["start-adventureworks.ps1"]
-    localrag --> pull["pull-models.ps1"]
+    setup["001-setup-machine.ps1 / .sh"] --> localrag["002-start-localrag.ps1"]
+    setup --> devpg["004-start-dev-postgres.ps1"]
+    setup --> aw["005-start-adventureworks.ps1"]
+    localrag --> pull["003-pull-models.ps1"]
     aw --> sql["adventureworks/setup-adventureworks.sql"]
-    gpu["start-ollama-gpu.ps1"] --> pull
-    gpu --> verify["verify-ollama-device.ps1"]
-    verified["start-localrag-verified.ps1"] --> verify
-    demo["start-demo.ps1"] -. "needs the containers of" .-> devpg
+    gpu["008-start-ollama-gpu.ps1"] --> pull
+    gpu --> verify["009-verify-ollama-device.ps1"]
+    verified["010-start-localrag-verified.ps1"] --> verify
+    demo["006-start-demo.ps1"] -. "needs the containers of" .-> devpg
     demo -. "needs the containers of" .-> aw
-    stop["stop-demo.ps1"] -. "stops what started" .-> demo
-    awtests["run-adventureworks-tests.ps1"] -. "needs the container of" .-> aw
+    stop["007-stop-demo.ps1"] -. "stops what started" .-> demo
+    awtests["011-run-adventureworks-tests.ps1"] -. "needs the container of" .-> aw
 ```
 
 Solid arrows are calls; dotted arrows are prerequisites.
@@ -110,7 +131,7 @@ Solid arrows are calls; dotted arrows are prerequisites.
 
 ## New machine
 
-### setup-machine.ps1
+### 001-setup-machine.ps1
 
 Prepares a new Windows, macOS or Ubuntu/Debian machine and starts LocalRag. It checks
 the prerequisites, installs what is missing, and calls the other scripts for the
@@ -119,10 +140,10 @@ notes are in
 [03 - Getting Started](./03-getting-started.md#one-command-setup-on-a-new-machine).
 
 ```powershell
-.\scripts\setup-machine.ps1                          # Compose mode: everything in containers, http://127.0.0.1:8080
-.\scripts\setup-machine.ps1 -Test -AcceptSqlEula     # AdventureWorks test profile
-.\scripts\setup-machine.ps1 -Test -AcceptSqlEula -DryRun   # print the plan, change nothing
-.\scripts\setup-machine.ps1 -Stop                    # stop what the script started
+.\scripts\001-setup-machine.ps1                          # Compose mode: everything in containers, http://127.0.0.1:8080
+.\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula     # AdventureWorks test profile
+.\scripts\001-setup-machine.ps1 -Test -AcceptSqlEula -DryRun   # print the plan, change nothing
+.\scripts\001-setup-machine.ps1 -Stop                    # stop what the script started
 ```
 
 | Parameter | Meaning |
@@ -167,12 +188,12 @@ notes are in
    `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_CONTEXT_LENGTH=8192`,
    `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_KEEP_ALIVE=30m` and `OLLAMA_NO_CLOUD=1`, and waits
    up to 60 seconds.
-6. **Infrastructure and models.** Runs [start-localrag.ps1](#start-localragps1): the
+6. **Infrastructure and models.** Runs [002-start-localrag.ps1](#002-start-localragps1): the
    full stack in Compose mode; `-InfrastructureOnly` in Test mode; plus `-NativeOllama`
    for a native Ollama.
 7. **Test mode only.**
-   1. Runs [start-dev-postgres.ps1](#start-dev-postgresps1).
-   2. Runs [start-adventureworks.ps1](#start-adventureworksps1) `-AcceptEula` (with
+   1. Runs [004-start-dev-postgres.ps1](#004-start-dev-postgresps1).
+   2. Runs [005-start-adventureworks.ps1](#005-start-adventureworksps1) `-AcceptEula` (with
       `-Platform linux/amd64` on an ARM processor).
    3. Builds the worker and the web app with `dotnet build` (this also restores
       packages).
@@ -200,16 +221,16 @@ notes are in
 elevated PowerShell to install; Docker does not start within 5 minutes; a port for the
 host-run apps is taken; an app stops during start-up (its `.err.log` has the reason).
 
-### setup-machine.sh
+### 001-setup-machine.sh
 
-Starts [setup-machine.ps1](#setup-machineps1) on macOS and Linux, installing
+Starts [001-setup-machine.ps1](#001-setup-machineps1) on macOS and Linux, installing
 PowerShell 7 for the current user first when it is missing. No administrator rights
 are needed for this part.
 
 ```sh
-sh ./scripts/setup-machine.sh                           # Compose mode
-sh ./scripts/setup-machine.sh --test --accept-sql-eula  # AdventureWorks test profile
-sh ./scripts/setup-machine.sh --stop
+sh ./scripts/001-setup-machine.sh                           # Compose mode
+sh ./scripts/001-setup-machine.sh --test --accept-sql-eula  # AdventureWorks test profile
+sh ./scripts/001-setup-machine.sh --stop
 ```
 
 Options: `--test`, `--accept-sql-eula`, `--ollama auto|container|native`,
@@ -226,21 +247,21 @@ unchanged.
    requires `curl`, downloads the pinned PowerShell tarball from the PowerShell
    releases on GitHub, verifies its SHA-256 against the value written in the script,
    and extracts it into the per-user folder. A hash mismatch stops the script.
-4. Replaces itself with `pwsh -NoProfile -File scripts/setup-machine.ps1 <options>`.
+4. Replaces itself with `pwsh -NoProfile -File scripts/001-setup-machine.ps1 <options>`.
 
 ---
 
-## Start and stop
+## Start, models and stop
 
-### start-localrag.ps1
+### 002-start-localrag.ps1
 
 Starts LocalRag with Docker Compose and provisions the pinned models. On a fresh
 installation it creates the local secrets. It never replaces existing secrets.
 
 ```powershell
-.\scripts\start-localrag.ps1                                      # full stack at http://127.0.0.1:8080
-.\scripts\start-localrag.ps1 -InfrastructureOnly                  # only Qdrant, Ollama and the models
-.\scripts\start-localrag.ps1 -InfrastructureOnly -NativeOllama    # only Qdrant; models go to the Ollama on this machine
+.\scripts\002-start-localrag.ps1                                      # full stack at http://127.0.0.1:8080
+.\scripts\002-start-localrag.ps1 -InfrastructureOnly                  # only Qdrant, Ollama and the models
+.\scripts\002-start-localrag.ps1 -InfrastructureOnly -NativeOllama    # only Qdrant; models go to the Ollama on this machine
 ```
 
 | Parameter | Meaning |
@@ -265,7 +286,7 @@ installation it creates the local secrets. It never replaces existing secrets.
 4. Starts `qdrant` (and `ollama` unless `-NativeOllama`) with `docker compose up -d`,
    then waits up to 2 minutes each for `http://127.0.0.1:6333/readyz` and
    `http://127.0.0.1:11434/api/tags`.
-5. Runs [pull-models.ps1](#pull-modelsps1) with `OLLAMA_HOST=http://127.0.0.1:11434`
+5. Runs [003-pull-models.ps1](#003-pull-modelsps1) with `OLLAMA_HOST=http://127.0.0.1:11434`
    (with `-UseContainer` unless `-NativeOllama`).
 6. With `-InfrastructureOnly` it stops here.
 7. Runs `docker compose up -d --build`: builds the web and worker images, runs the
@@ -275,7 +296,50 @@ installation it creates the local secrets. It never replaces existing secrets.
 
 SQL Server is not part of this stack; add a read-only connection on the Admin page.
 
-### start-dev-postgres.ps1
+### 003-pull-models.ps1
+
+Downloads the chat and embedding models and checks them against pinned digests. Ollama
+tags are mutable, and changing the embedding model's weights invalidates every stored
+vector, so a mismatch must stop provisioning.
+[002-start-localrag.ps1](#002-start-localragps1) and
+[008-start-ollama-gpu.ps1](#008-start-ollama-gpups1) run it for you.
+
+```powershell
+.\scripts\003-pull-models.ps1                  # Ollama command line tool on this machine
+.\scripts\003-pull-models.ps1 -UseContainer    # run the pull inside the localrag-ollama container
+$env:OLLAMA_HOST = 'http://127.0.0.1:21437'; .\scripts\003-pull-models.ps1   # another server
+```
+
+**Steps**
+
+1. For `qwen3:8b` and `bge-m3`: runs `ollama pull <model>` (or
+   `docker exec localrag-ollama ollama pull <model>` with `-UseContainer`). A non-zero
+   exit code stops the script.
+2. Reads the server address from `OLLAMA_HOST` (default `http://127.0.0.1:11434`; a
+   missing `http://` is added) and requests `/api/tags`.
+3. For each model compares the reported digest with the pinned one and prints
+   `Verified <model> digest <digest>.`. A missing model or a different digest stops the
+   script. To change a pinned model see
+   [07 - Project Guidelines](./07-project-guidelines.md#77-change-the-chat-or-embedding-model).
+
+### 003-pull-models.sh
+
+The same for Linux and macOS in POSIX `sh`. Needs the `ollama` command, `curl` and
+`python3` (to read the JSON).
+
+```sh
+sh ./scripts/003-pull-models.sh
+OLLAMA_HOST=http://127.0.0.1:11434 sh ./scripts/003-pull-models.sh
+```
+
+**Steps:** `ollama pull` for each pinned model; `curl` of `/api/tags` from
+`OLLAMA_HOST`; digest comparison with the pinned values; `Verified <model> digest
+<digest>.` per model, or an error and exit code 1 on a missing model or a mismatch.
+It has no container option; to pull into the Compose Ollama run
+`docker exec localrag-ollama ollama pull <model>` and compare the digests yourself, or
+use `003-pull-models.ps1 -UseContainer`.
+
+### 004-start-dev-postgres.ps1
 
 Starts a persistent PostgreSQL container on loopback for running the web app and worker
 on the host. The Compose stack keeps its own PostgreSQL private, so host runs need this
@@ -283,8 +347,8 @@ one. Databases are created by the application (`--init`); each configuration pro
 uses its own database.
 
 ```powershell
-.\scripts\start-dev-postgres.ps1
-.\scripts\start-dev-postgres.ps1 -Port 15433 -ContainerName my-postgres
+.\scripts\004-start-dev-postgres.ps1
+.\scripts\004-start-dev-postgres.ps1 -Port 15433 -ContainerName my-postgres
 ```
 
 | Parameter | Default | Meaning |
@@ -306,7 +370,7 @@ uses its own database.
 4. Waits up to 60 seconds for `pg_isready` inside the container.
 5. Prints the connection settings (`State__ConnectionString`, `State__PasswordFile`).
 
-### start-adventureworks.ps1
+### 005-start-adventureworks.ps1
 
 Starts a SQL Server 2022 Developer container with the AdventureWorks2022 sample
 database, prepared as LocalRag's ingestion and SQL-tool test source. SQL Server
@@ -315,8 +379,8 @@ Developer edition is licensed for development and test only, so the script requi
 database is published under the MIT licence.
 
 ```powershell
-.\scripts\start-adventureworks.ps1 -AcceptEula
-.\scripts\start-adventureworks.ps1 -AcceptEula -Platform linux/amd64   # Apple silicon (needs Rosetta in Docker Desktop)
+.\scripts\005-start-adventureworks.ps1 -AcceptEula
+.\scripts\005-start-adventureworks.ps1 -AcceptEula -Platform linux/amd64   # Apple silicon (needs Rosetta in Docker Desktop)
 ```
 
 | Parameter | Default | Meaning |
@@ -350,7 +414,7 @@ database is published under the MIT licence.
 
 ### setup-adventureworks.sql
 
-Run by [start-adventureworks.ps1](#start-adventureworksps1) in the container through
+Run by [005-start-adventureworks.ps1](#005-start-adventureworksps1) in the container through
 `sqlcmd`; safe to run again. It reads two `sqlcmd` variables from environment
 variables: `BackupPath` and `ReaderPassword`.
 
@@ -364,16 +428,16 @@ variables: `BackupPath` and `ReaderPassword`.
    for it, adds it to `db_datareader` and grants `VIEW CHANGE TRACKING` on the four
    tables. The login is read-only.
 
-### start-demo.ps1
+### 006-start-demo.ps1
 
 Starts the AdventureWorks demo on a Windows machine that is already set up: the web
 app and worker run on the host with the `AdventureWorks` profile. It does not create
 containers, secrets or models, and it does not accept the SQL Server licence for you;
-for first-time setup use [setup-machine.ps1](#setup-machineps1) or the manual steps in
+for first-time setup use [001-setup-machine.ps1](#001-setup-machineps1) or the manual steps in
 [03 - Getting Started](./03-getting-started.md#4-option-a---host-development-with-adventureworks).
 
 ```powershell
-.\scripts\start-demo.ps1
+.\scripts\006-start-demo.ps1
 ```
 
 **Steps**
@@ -396,16 +460,16 @@ for first-time setup use [setup-machine.ps1](#setup-machineps1) or the manual st
    starts the web app in another minimized window and waits for
    `http://127.0.0.1:5000/health/ready`.
 8. Prints `http://127.0.0.1:5000` (admin: `/admin`). Close the two windows, or run
-   [stop-demo.ps1](#stop-demops1), to stop.
+   [007-stop-demo.ps1](#007-stop-demops1), to stop.
 
-### stop-demo.ps1
+### 007-stop-demo.ps1
 
-Stops the demo started by [start-demo.ps1](#start-demops1), and copies of it started
+Stops the demo started by [006-start-demo.ps1](#006-start-demops1), and copies of it started
 from Visual Studio. Data, volumes and secrets are kept.
 
 ```powershell
-.\scripts\stop-demo.ps1
-.\scripts\stop-demo.ps1 -StopOllama     # also stop the local Ollama server
+.\scripts\007-stop-demo.ps1
+.\scripts\007-stop-demo.ps1 -StopOllama     # also stop the local Ollama server
 ```
 
 **Steps**
@@ -423,54 +487,9 @@ from Visual Studio. Data, volumes and secrets are kept.
 
 ---
 
-## Models
-
-### pull-models.ps1
-
-Downloads the chat and embedding models and checks them against pinned digests. Ollama
-tags are mutable, and changing the embedding model's weights invalidates every stored
-vector, so a mismatch must stop provisioning.
-
-```powershell
-.\scripts\pull-models.ps1                  # Ollama command line tool on this machine
-.\scripts\pull-models.ps1 -UseContainer    # run the pull inside the localrag-ollama container
-$env:OLLAMA_HOST = 'http://127.0.0.1:21437'; .\scripts\pull-models.ps1   # another server
-```
-
-**Steps**
-
-1. For `qwen3:8b` and `bge-m3`: runs `ollama pull <model>` (or
-   `docker exec localrag-ollama ollama pull <model>` with `-UseContainer`). A non-zero
-   exit code stops the script.
-2. Reads the server address from `OLLAMA_HOST` (default `http://127.0.0.1:11434`; a
-   missing `http://` is added) and requests `/api/tags`.
-3. For each model compares the reported digest with the pinned one and prints
-   `Verified <model> digest <digest>.`. A missing model or a different digest stops the
-   script. To change a pinned model see
-   [07 - Project Guidelines](./07-project-guidelines.md#77-change-the-chat-or-embedding-model).
-
-### pull-models.sh
-
-The same for Linux and macOS in POSIX `sh`. Needs the `ollama` command, `curl` and
-`python3` (to read the JSON).
-
-```sh
-sh ./scripts/pull-models.sh
-OLLAMA_HOST=http://127.0.0.1:11434 sh ./scripts/pull-models.sh
-```
-
-**Steps:** `ollama pull` for each pinned model; `curl` of `/api/tags` from
-`OLLAMA_HOST`; digest comparison with the pinned values; `Verified <model> digest
-<digest>.` per model, or an error and exit code 1 on a missing model or a mismatch.
-It has no container option; to pull into the Compose Ollama run
-`docker exec localrag-ollama ollama pull <model>` and compare the digests yourself, or
-use `pull-models.ps1 -UseContainer`.
-
----
-
 ## GPU and device verification
 
-### start-ollama-gpu.ps1
+### 008-start-ollama-gpu.ps1
 
 Starts a native Ollama server on a Windows machine with an Intel Arc GPU, using
 Vulkan, and refuses to report success unless both models use GPU memory. Keep the
@@ -478,7 +497,7 @@ terminal open; stop the server with Ctrl+C. The launcher requires the validated 
 version 0.40.16.
 
 ```powershell
-.\scripts\start-ollama-gpu.ps1 -ModelsPath "$HOME\.ollama\models" -Port 21437 -PullModels
+.\scripts\008-start-ollama-gpu.ps1 -ModelsPath "$HOME\.ollama\models" -Port 21437 -PullModels
 ```
 
 | Parameter | Default | Meaning |
@@ -487,7 +506,7 @@ version 0.40.16.
 | `-Port` | `21437` | Port on `127.0.0.1`. |
 | `-ChatModel`, `-EmbeddingModel` | `qwen3:8b`, `bge-m3` | Models to verify. |
 | `-TimeoutSeconds` | `300` | Timeout of the verification requests (1 to 600). Waiting for the server to listen is capped at 30 seconds. |
-| `-PullModels` | off | Run [pull-models.ps1](#pull-modelsps1) against this server first. |
+| `-PullModels` | off | Run [003-pull-models.ps1](#003-pull-modelsps1) against this server first. |
 
 **Steps**
 
@@ -498,8 +517,8 @@ version 0.40.16.
 3. Waits (up to 30 seconds) until exactly this process listens on the port; any other
    listener stops the script.
 4. Checks `/api/version` is `0.40.16`.
-5. With `-PullModels`, runs `pull-models.ps1` with `OLLAMA_HOST` pointing at the server.
-6. Runs [verify-ollama-device.ps1](#verify-ollama-deviceps1) with `-ExpectedDevice Auto`.
+5. With `-PullModels`, runs `003-pull-models.ps1` with `OLLAMA_HOST` pointing at the server.
+6. Runs [009-verify-ollama-device.ps1](#009-verify-ollama-deviceps1) with `-ExpectedDevice Auto`.
 7. Prints that the GPU Ollama is verified and waits for the server to exit. A `finally`
    block stops the server it started.
 
@@ -507,16 +526,16 @@ Point the apps at it with `Llm__Chat__Endpoint` (web) and `Llm__Embedding__Endpo
 (web and worker) set to `http://127.0.0.1:<Port>/v1`
 ([03 - Getting Started](./03-getting-started.md#hardware-acceleration)).
 
-### verify-ollama-device.ps1
+### 009-verify-ollama-device.ps1
 
 Proves, with small real requests, that both models run where you expect. A non-zero GPU
 reading in Task Manager does not identify which process used the GPU; this script asks
 Ollama itself.
 
 ```powershell
-.\scripts\verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint http://127.0.0.1:11434
-.\scripts\verify-ollama-device.ps1 -ExpectedDevice Cpu -Endpoint http://127.0.0.1:11434
-.\scripts\verify-ollama-device.ps1 -ExpectedDevice Auto     # native Windows Ollama at 127.0.0.1 only
+.\scripts\009-verify-ollama-device.ps1 -ExpectedDevice Gpu -Endpoint http://127.0.0.1:11434
+.\scripts\009-verify-ollama-device.ps1 -ExpectedDevice Cpu -Endpoint http://127.0.0.1:11434
+.\scripts\009-verify-ollama-device.ps1 -ExpectedDevice Auto     # native Windows Ollama at 127.0.0.1 only
 ```
 
 | Parameter | Default | Meaning |
@@ -543,14 +562,14 @@ Ollama itself.
 5. Repeats steps 3 and 4 for the embedding model with one `/api/embed` request that
    must return one non-empty vector.
 
-### start-localrag-verified.ps1
+### 010-start-localrag-verified.ps1
 
 Starts the web app or the worker on the host only after the models are proven to run on
 the GPU. Windows only (it uses `Auto`).
 
 ```powershell
-.\scripts\start-localrag-verified.ps1 -Service Web -Endpoint http://127.0.0.1:21437
-.\scripts\start-localrag-verified.ps1 -Service Worker -Endpoint http://127.0.0.1:21437
+.\scripts\010-start-localrag-verified.ps1 -Service Web -Endpoint http://127.0.0.1:21437
+.\scripts\010-start-localrag-verified.ps1 -Service Worker -Endpoint http://127.0.0.1:21437
 ```
 
 | Parameter | Default | Meaning |
@@ -562,7 +581,7 @@ the GPU. Windows only (it uses `Auto`).
 
 **Steps**
 
-1. Runs [verify-ollama-device.ps1](#verify-ollama-deviceps1) with `-ExpectedDevice
+1. Runs [009-verify-ollama-device.ps1](#009-verify-ollama-deviceps1) with `-ExpectedDevice
    Auto`. Any failure stops the script before an application starts.
 2. Builds the application arguments (the endpoint and the model ids) and runs
    `dotnet run --no-launch-profile --project src/LocalRag.Web` or
@@ -578,19 +597,19 @@ the endpoint that was verified
 
 ## Test and evaluation runners
 
-### run-adventureworks-tests.ps1
+### 011-run-adventureworks-tests.ps1
 
 Runs the opt-in AdventureWorks integration tests against the container made by
-[start-adventureworks.ps1](#start-adventureworksps1).
+[005-start-adventureworks.ps1](#005-start-adventureworksps1).
 
 ```powershell
-.\scripts\run-adventureworks-tests.ps1
+.\scripts\011-run-adventureworks-tests.ps1
 ```
 
 **Steps**
 
 1. Requires `docker/secrets/adventureworks_reader_password` (otherwise tells you to run
-   `start-adventureworks.ps1 -AcceptEula`).
+   `005-start-adventureworks.ps1 -AcceptEula`).
 2. Sets `LOCALRAG_TEST_SQL_CONNECTION` (`127.0.0.1,14333`, `AdventureWorks2022`, login
    `localrag_reader`), `LOCALRAG_TEST_SQL_PASSWORD_FILE`,
    `LOCALRAG_TEST_SQL_ADMIN_PASSWORD_FILE` and `LOCALRAG_REQUIRE_INTEGRATION=1`, so a
@@ -598,7 +617,7 @@ Runs the opt-in AdventureWorks integration tests against the container made by
 3. Runs `dotnet test tests/LocalRag.Ingestion.Worker.Tests` with the filter
    `FullyQualifiedName~AdventureWorks` and exits with the test run's exit code.
 
-### run-chat-evaluation.ps1
+### 012-run-chat-evaluation.ps1
 
 Runs the manual chat quality evaluation: a fixed question set (SQL routing, citations,
 refusals; English, Urdu, Arabic). Needs Ollama on `localhost:11434` and a Qdrant
@@ -606,8 +625,8 @@ without an API key on `localhost:6334`
 ([03 - Getting Started](./03-getting-started.md#73-quality-evaluations-manual)).
 
 ```powershell
-.\scripts\run-chat-evaluation.ps1
-$env:LOCALRAG_EVAL_MODELS = 'qwen3:8b,qwen3:14b'; .\scripts\run-chat-evaluation.ps1
+.\scripts\012-run-chat-evaluation.ps1
+$env:LOCALRAG_EVAL_MODELS = 'qwen3:8b,qwen3:14b'; .\scripts\012-run-chat-evaluation.ps1
 ```
 
 **Steps**
@@ -619,15 +638,15 @@ $env:LOCALRAG_EVAL_MODELS = 'qwen3:8b,qwen3:14b'; .\scripts\run-chat-evaluation.
    `ChatQualityEvaluationTests.EvaluateModels_AgainstFixedQuestionSet` in
    `tests/LocalRag.Orchestration.Tests`, and exits with its exit code.
 
-### run-embedding-evaluation.ps1
+### 013-run-embedding-evaluation.ps1
 
 Runs the manual embedding evaluation: English, Urdu, Arabic and cross-language retrieval
 against the self-made set in `tests/LocalRag.Orchestration.Tests/Fixtures`. Needs Ollama
 on `localhost:11434` with the models to compare.
 
 ```powershell
-.\scripts\run-embedding-evaluation.ps1
-$env:LOCALRAG_EMBEDDING_EVAL_MODELS = 'bge-m3'; .\scripts\run-embedding-evaluation.ps1
+.\scripts\013-run-embedding-evaluation.ps1
+$env:LOCALRAG_EMBEDDING_EVAL_MODELS = 'bge-m3'; .\scripts\013-run-embedding-evaluation.ps1
 ```
 
 **Steps**
@@ -646,23 +665,25 @@ Pass criteria for both evaluations are in
 
 ## Pester tests
 
-`scripts/tests/` holds the Pester tests of the scripts. They use Pester 3/4 syntax.
+`scripts/tests/` holds the Pester tests of the scripts. They use Pester 3/4 syntax. A
+test file carries the number and name of the script it tests; `script-paths.Tests.ps1`
+covers all scripts and has no number.
 
 ```powershell
 Invoke-Pester -Script .\scripts\tests                                  # everything
-Invoke-Pester -Script .\scripts\tests\setup-machine.Tests.ps1          # one file
+Invoke-Pester -Script .\scripts\tests\001-setup-machine.Tests.ps1      # one file
 powershell -ExecutionPolicy Bypass -Command "Invoke-Pester -Script .\scripts\tests"   # default execution policy
 ```
 
 | File | What it checks |
 |---|---|
-| `script-paths.Tests.ps1` | That moving or renaming a script cannot break a path: every path a script builds exists or is one of the generated locations under `docker/`; Compose files, secrets and the cache are never looked up next to the scripts; sibling scripts and assets that a script calls exist; no script sits in `docker/` or `tests/`; no document or code comment names a former location; every `scripts/...` file named in a document exists; every script and test file is named in this document. |
-| `setup-machine.Tests.ps1` | `setup-machine.ps1`: option defaults and validation, the planned steps per operating system and machine state (with every machine check mocked), environment, process-id and download-hash helpers, and the syntax and line endings of `setup-machine.sh`. |
-| `verify-ollama-device.Tests.ps1` | `verify-ollama-device.ps1` with mocked Ollama responses: GPU and CPU expectations, missing or invalid telemetry, endpoint validation and device auto-detection. |
-| `start-ollama-gpu.Tests.ps1` | The launcher's argument validation (missing models directory, invalid port). |
-| `start-localrag-verified.Tests.ps1` | `start-localrag-verified.ps1` with a fake `dotnet`: the application starts with the verified endpoint and models, and does not start after a failed or unreachable verification. |
-| `start-ollama-gpu.Integration.Tests.ps1` | With a real Ollama and models directory: the launcher stops its server when a model is missing or when the GPU is not used. Skipped unless `LOCALRAG_OLLAMA_GPU_TEST_MODELS` names a models directory. Uses port 21439. |
-| `start-localrag-verified.Integration.Tests.ps1` | With a real Ollama: the application starts only after GPU residency, and does not start when an available GPU is unused. Skipped unless `LOCALRAG_STARTUP_GATE_TEST_MODE` is `Gpu` or `Cpu`; `LOCALRAG_STARTUP_GATE_TEST_ENDPOINT` names the server. |
+| `script-paths.Tests.ps1` | That moving or renaming a script cannot break a path: every path a script builds exists or is one of the generated locations under `docker/`; Compose files, secrets and the cache are never looked up next to the scripts; sibling scripts and assets that a script calls exist; no script sits in `docker/` or `tests/`; no document or code comment names a former location or a script without its number; every `scripts/...` file named in a document exists; every script and test file is named in this document; every script name starts with a three-digit number, the numbers run 001, 002, 003 and so on without gaps, one number belongs to one work, and every test file is named after a numbered script. |
+| `001-setup-machine.Tests.ps1` | `001-setup-machine.ps1`: option defaults and validation, the planned steps per operating system and machine state (with every machine check mocked), environment, process-id and download-hash helpers, and the syntax and line endings of `001-setup-machine.sh`. |
+| `009-verify-ollama-device.Tests.ps1` | `009-verify-ollama-device.ps1` with mocked Ollama responses: GPU and CPU expectations, missing or invalid telemetry, endpoint validation and device auto-detection. |
+| `008-start-ollama-gpu.Tests.ps1` | The launcher's argument validation (missing models directory, invalid port). |
+| `010-start-localrag-verified.Tests.ps1` | `010-start-localrag-verified.ps1` with a fake `dotnet`: the application starts with the verified endpoint and models, and does not start after a failed or unreachable verification. |
+| `008-start-ollama-gpu.Integration.Tests.ps1` | With a real Ollama and models directory: the launcher stops its server when a model is missing or when the GPU is not used. Skipped unless `LOCALRAG_OLLAMA_GPU_TEST_MODELS` names a models directory. Uses port 21439. |
+| `010-start-localrag-verified.Integration.Tests.ps1` | With a real Ollama: the application starts only after GPU residency, and does not start when an available GPU is unused. Skipped unless `LOCALRAG_STARTUP_GATE_TEST_MODE` is `Gpu` or `Cpu`; `LOCALRAG_STARTUP_GATE_TEST_ENDPOINT` names the server. |
 
 Run the tests after changing a script, and add a test for new behaviour
 ([07 - Project Guidelines](./07-project-guidelines.md#78-add-or-change-a-script)).
@@ -675,17 +696,17 @@ Run the tests after changing a script, and add a test for new behaviour
 
 | Path | Created by | Contents |
 |---|---|---|
-| `.env` | `start-localrag.ps1` | `QDRANT_API_KEY` and `LOCALRAG_POSTGRES_PASSWORD_FILE`. |
-| `docker/secrets/postgres_password` | `start-localrag.ps1` | Password of the Compose PostgreSQL. |
-| `docker/secrets/dev_postgres_password` | `start-dev-postgres.ps1` | Password of the host-run PostgreSQL container. |
-| `docker/secrets/adventureworks_sa_password`, `adventureworks_reader_password` | `start-adventureworks.ps1` | Passwords of `sa` and of the read-only `localrag_reader` login. |
-| `docker/.cache/AdventureWorks2022.bak` | `start-adventureworks.ps1` | Verified sample backup. |
-| `docker/.cache/dotnet-install.ps1`, `dotnet-install.sh`, `get-docker.sh` | `setup-machine.ps1` | Downloaded installers. |
-| `docker/.cache/run/<name>.pid`, `.out.log`, `.err.log` | `setup-machine.ps1` | Process id and logs of the host-run `web`, `worker` and `ollama`. |
+| `.env` | `002-start-localrag.ps1` | `QDRANT_API_KEY` and `LOCALRAG_POSTGRES_PASSWORD_FILE`. |
+| `docker/secrets/postgres_password` | `002-start-localrag.ps1` | Password of the Compose PostgreSQL. |
+| `docker/secrets/dev_postgres_password` | `004-start-dev-postgres.ps1` | Password of the host-run PostgreSQL container. |
+| `docker/secrets/adventureworks_sa_password`, `adventureworks_reader_password` | `005-start-adventureworks.ps1` | Passwords of `sa` and of the read-only `localrag_reader` login. |
+| `docker/.cache/AdventureWorks2022.bak` | `005-start-adventureworks.ps1` | Verified sample backup. |
+| `docker/.cache/dotnet-install.ps1`, `dotnet-install.sh`, `get-docker.sh` | `001-setup-machine.ps1` | Downloaded installers. |
+| `docker/.cache/run/<name>.pid`, `.out.log`, `.err.log` | `001-setup-machine.ps1` | Process id and logs of the host-run `web`, `worker` and `ollama`. |
 | `%TEMP%\localrag-*-evaluation-<timestamp>.csv` | the two evaluation runners | Evaluation results. |
 
 Never commit or share `.env` or `docker/secrets/`. Per-user installs made by
-`setup-machine`: the .NET SDK in `%LOCALAPPDATA%\Microsoft\dotnet` or `~/.dotnet`,
+`001-setup-machine`: the .NET SDK in `%LOCALAPPDATA%\Microsoft\dotnet` or `~/.dotnet`,
 PowerShell 7 in `~/.local/share/localrag/powershell/<version>`, and the native Ollama on
 macOS in `~/.local/share/localrag/ollama-<version>`.
 
@@ -693,22 +714,22 @@ macOS in `~/.local/share/localrag/ollama-<version>`.
 
 | Created by | Containers | Data volumes |
 |---|---|---|
-| `start-localrag.ps1` (Docker Compose) | `localrag-qdrant`, `localrag-ollama`, `localrag-postgres`, `localrag-ingestion` and the one-shot `localrag-init`; the web app service `rag-web` has no fixed container name | `qdrant_storage`, `ollama_data`, `postgres_data` (prefixed by the Compose project name) |
-| `start-dev-postgres.ps1` | `localrag-dev-postgres` | `localrag_dev_postgres_data` |
-| `start-adventureworks.ps1` | `localrag-adventureworks` | `localrag_adventureworks_data` |
+| `002-start-localrag.ps1` (Docker Compose) | `localrag-qdrant`, `localrag-ollama`, `localrag-postgres`, `localrag-ingestion` and the one-shot `localrag-init`; the web app service `rag-web` has no fixed container name | `qdrant_storage`, `ollama_data`, `postgres_data` (prefixed by the Compose project name) |
+| `004-start-dev-postgres.ps1` | `localrag-dev-postgres` | `localrag_dev_postgres_data` |
+| `005-start-adventureworks.ps1` | `localrag-adventureworks` | `localrag_adventureworks_data` |
 
 ### Ports (all on `127.0.0.1`)
 
 | Port | Used for | Opened by |
 |---|---|---|
-| 8080 | Web app in Compose | `start-localrag.ps1` |
-| 6333, 6334 | Qdrant REST and gRPC | `start-localrag.ps1` |
-| 11434 | Ollama | `start-localrag.ps1`, a native Ollama |
-| 15432 | Host-run PostgreSQL | `start-dev-postgres.ps1` |
-| 14333 | AdventureWorks SQL Server | `start-adventureworks.ps1` |
-| 5000 (5001 on macOS) | Host-run web app | `start-demo.ps1`, `setup-machine.ps1` |
-| 5081 | Host-run worker (health) | `start-demo.ps1`, `setup-machine.ps1` |
-| 21437 | GPU Ollama (default) | `start-ollama-gpu.ps1` |
+| 8080 | Web app in Compose | `002-start-localrag.ps1` |
+| 6333, 6334 | Qdrant REST and gRPC | `002-start-localrag.ps1` |
+| 11434 | Ollama | `002-start-localrag.ps1`, a native Ollama |
+| 15432 | Host-run PostgreSQL | `004-start-dev-postgres.ps1` |
+| 14333 | AdventureWorks SQL Server | `005-start-adventureworks.ps1` |
+| 5000 (5001 on macOS) | Host-run web app | `006-start-demo.ps1`, `001-setup-machine.ps1` |
+| 5081 | Host-run worker (health) | `006-start-demo.ps1`, `001-setup-machine.ps1` |
+| 21437 | GPU Ollama (default) | `008-start-ollama-gpu.ps1` |
 
 ---
 
@@ -719,11 +740,11 @@ macOS in `~/.local/share/localrag/ollama-<version>`.
 | `Docker was not found` or `Docker is not available` | Install and start Docker Desktop (or Docker Engine), then run the script again. |
 | `The root .env file is missing but the PostgreSQL password file exists`, or `Existing Docker volumes labelled ... were found` | The data belongs to earlier secrets. Restore the original `.env` and `docker/secrets/postgres_password`; do not create new ones. |
 | `... is missing but '<container>' or volume '<volume>' already exists` | The PostgreSQL password is fixed when its data directory is created. Restore `docker/secrets/dev_postgres_password`, or remove the container and the volume to start over. |
-| `SQL Server Developer edition requires accepting its EULA` | Add `-AcceptEula` (`-AcceptSqlEula` for `setup-machine`). |
+| `SQL Server Developer edition requires accepting its EULA` | Add `-AcceptEula` (`-AcceptSqlEula` for `001-setup-machine`). |
 | `AdventureWorks2022.bak SHA-256 mismatch` | The download was damaged; the file was deleted. Run the script again. |
 | `<model> digest mismatch` | The model on the server is not the pinned one. Review the model decision before continuing. |
-| `Port 5000 is already in use` | Run `.\scripts\stop-demo.ps1`, or stop the other program. |
-| `Missing ...adventureworks_reader_password` | Run `.\scripts\start-adventureworks.ps1 -AcceptEula` first. |
+| `Port 5000 is already in use` | Run `.\scripts\007-stop-demo.ps1`, or stop the other program. |
+| `Missing ...adventureworks_reader_password` | Run `.\scripts\005-start-adventureworks.ps1 -AcceptEula` first. |
 | `running scripts is disabled on this system` | See [Running a script](#running-a-script). |
 
 More symptoms and fixes: [03 - Getting Started, section 9](./03-getting-started.md#9-troubleshooting).
