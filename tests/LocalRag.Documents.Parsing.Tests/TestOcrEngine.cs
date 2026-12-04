@@ -9,6 +9,7 @@ namespace LocalRag.Documents.Parsing.Tests;
 /// </summary>
 internal static class TestOcrEngine
 {
-    public static TesseractOcrEngine Instance { get; } =
-        new(Path.Combine(AppContext.BaseDirectory, "tessdata"));
+    public static IOcrEngine Instance { get; } = OperatingSystem.IsMacOS() || OperatingSystem.IsLinux()
+        ? new TesseractCliOcrEngine(Path.Combine(AppContext.BaseDirectory, "tessdata"))
+        : new TesseractOcrEngine(Path.Combine(AppContext.BaseDirectory, "tessdata"));
 }

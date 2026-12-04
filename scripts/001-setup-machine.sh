@@ -68,6 +68,7 @@ install_powershell() (
 )
 
 dry_run=0
+skip_install=0
 for argument in "$@"; do
 	shift
 	case "$argument" in
@@ -75,7 +76,7 @@ for argument in "$@"; do
 		--accept-sql-eula) set -- "$@" -AcceptSqlEula ;;
 		--ollama) set -- "$@" -Ollama ;;
 		--web-port) set -- "$@" -WebPort ;;
-		--skip-install) set -- "$@" -SkipInstall ;;
+		--skip-install) skip_install=1; set -- "$@" -SkipInstall ;;
 		--dry-run) dry_run=1; set -- "$@" -DryRun ;;
 		--stop) set -- "$@" -Stop ;;
 		-h | --help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -84,6 +85,9 @@ for argument in "$@"; do
 done
 
 if ! powershell=$(find_powershell); then
+	if [ "$skip_install" = 1 ]; then
+		fail 'PowerShell is required but was not found, and --skip-install was specified.'
+	fi
 	if [ "$dry_run" = 1 ]; then
 		echo "[dry-run] Install PowerShell $powershell_version for the current user (no administrator rights)"
 		echo 'Run again without --dry-run to install PowerShell and print the full plan.'

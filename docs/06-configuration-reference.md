@@ -321,7 +321,7 @@ These are constants in code. Changing them is a code change.
 | Conversations deleted after 90 days without activity (checked every 24 h) | `ConversationRetentionService` |
 | Uploads: 20 files per selection, 20 MiB per file, 50 rows per Admin page; the worker processes 10 per cycle | `Admin.razor`, `IUploadedDocumentStore` |
 | SQL records: ≤ 1,024 columns, ≤ 65,536 characters per value, ≤ 1,048,576 characters per record, ≤ 2 KiB metadata | `SqlRecordReader`, `ChunkMetadata` |
-| OCR language English (`eng`); tessdata from the `Tesseract.Data.English` package | `TesseractOcrEngine` |
+| OCR language English (`eng`); tessdata from the `Tesseract.Data.English` package | `TesseractOcrEngine` (Windows), `TesseractCliOcrEngine` (macOS/Linux) |
 | SQL tool order schema statuses: AdventureWorks codes 1-6 mapped; AvelynPro codes not mapped | `SqlServerRepository` |
 
 ---

@@ -92,18 +92,6 @@ function Get-OrCreatePassword {
 $saPassword = Get-OrCreatePassword -Path $saPasswordPath
 $readerPassword = Get-OrCreatePassword -Path $readerPasswordPath
 
-if (-not (Test-Path $backupPath) -or (Get-FileHash $backupPath -Algorithm SHA256).Hash -ne $backupSha256) {
-	Write-Output 'Downloading AdventureWorks2022.bak (about 200 MB)...'
-	New-Item -ItemType Directory -Path $cacheDirectory -Force | Out-Null
-	$ProgressPreference = 'SilentlyContinue'
-	Invoke-WebRequest -UseBasicParsing -Uri $backupUrl -OutFile $backupPath -TimeoutSec 1800
-	$actual = (Get-FileHash $backupPath -Algorithm SHA256).Hash
-	if ($actual -ne $backupSha256) {
-		Remove-Item $backupPath -Force
-		throw "AdventureWorks2022.bak SHA-256 mismatch. Expected $backupSha256; found $actual."
-	}
-}
-
 $container = Invoke-DockerProbe @('container', 'inspect', '--format', '{{.State.Status}}', $ContainerName)
 if (-not $container.Succeeded) {
 	Write-Output "Starting SQL Server container '$ContainerName' on 127.0.0.1:$Port..."
@@ -134,8 +122,29 @@ if (-not $ready) {
 	throw "SQL Server in '$ContainerName' did not become ready. Inspect it with: docker logs $ContainerName"
 }
 
-Invoke-Docker @('exec', $ContainerName, 'mkdir', '-p', '/var/opt/mssql/backup')
-Invoke-Docker @('cp', $backupPath, "${ContainerName}:/var/opt/mssql/backup/AdventureWorks2022.bak")
+$database = & docker exec -e "SQLCMDPASSWORD=$saPassword" $ContainerName $sqlcmd `
+	-S localhost -U sa -C -b -h -1 -W -Q "SET NOCOUNT ON; SELECT CASE WHEN DB_ID(N'AdventureWorks2022') IS NULL THEN 0 ELSE 1 END"
+if ($LASTEXITCODE -ne 0 -or @($database).Count -ne 1 -or "$database".Trim() -notin @('0', '1')) {
+	throw 'Could not determine whether the AdventureWorks2022 database exists.'
+}
+if ("$database".Trim() -eq '0') {
+	if (-not (Test-Path $backupPath) -or (Get-FileHash $backupPath -Algorithm SHA256).Hash -ne $backupSha256) {
+		Write-Output 'Downloading AdventureWorks2022.bak (about 200 MB)...'
+		New-Item -ItemType Directory -Path $cacheDirectory -Force | Out-Null
+		$ProgressPreference = 'SilentlyContinue'
+		Invoke-WebRequest -UseBasicParsing -Uri $backupUrl -OutFile $backupPath -TimeoutSec 1800
+		$actual = (Get-FileHash $backupPath -Algorithm SHA256).Hash
+		if ($actual -ne $backupSha256) {
+			Remove-Item $backupPath -Force
+			throw "AdventureWorks2022.bak SHA-256 mismatch. Expected $backupSha256; found $actual."
+		}
+	}
+	Invoke-Docker @('exec', $ContainerName, 'mkdir', '-p', '/var/opt/mssql/backup')
+	Invoke-Docker @('cp', $backupPath, "${ContainerName}:/var/opt/mssql/backup/AdventureWorks2022.bak")
+}
+else {
+	Write-Output 'AdventureWorks2022 already exists; skipping the backup download and copy.'
+}
 Invoke-Docker @('cp', $setupScriptPath, "${ContainerName}:/tmp/setup-adventureworks.sql")
 
 Write-Output 'Preparing AdventureWorks2022 (restore on first run, change tracking, read-only login)...'

@@ -15,6 +15,7 @@ COPY src/ src/
 RUN dotnet publish src/LocalRag.Ingestion.Worker/LocalRag.Ingestion.Worker.csproj -c Release -o /app/publish --no-restore
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr curl && apt-get clean
 WORKDIR /app
 COPY --from=build /app/publish .
 EXPOSE 8081

@@ -68,6 +68,8 @@ param(
 	[switch] $Stop
 )
 
+. (Join-Path $PSScriptRoot '003-pull-models.ps1')
+
 function Get-HostOs {
 	if ($env:OS -eq 'Windows_NT') { return 'Windows' }
 	if (Get-Variable -Name IsMacOS -ValueOnly -ErrorAction SilentlyContinue) { return 'macOS' }
@@ -353,6 +355,30 @@ function Test-DockerContainerRunning {
 	finally { $ErrorActionPreference = $previous }
 }
 
+function Initialize-MacHomebrew {
+	param($Options)
+
+	if (Test-CommandAvailable 'brew') { return }
+	foreach ($directory in @('/opt/homebrew/bin', '/usr/local/bin')) {
+		if (Test-Path -LiteralPath (Join-Path $directory 'brew')) {
+			Add-ToPath $directory
+			if (Test-CommandAvailable 'brew') { return }
+		}
+	}
+	Invoke-Install $Options 'Homebrew' 'Install Homebrew (administrator approval may be requested)' {
+		$installer = Join-Path $Options.CacheDirectory 'homebrew-install.sh'
+		Save-Download 'https://raw.githubusercontent.com/Homebrew/install/1ab2a262b99a9ad41ad610719358647902ede66a/install.sh' $installer
+		Assert-FileHash $installer '1a3e980f037257256f665a6dd3a67091d6f760e62459ea73c1bbd2e454c6530b'
+		Invoke-Native '/bin/bash' @($installer)
+		foreach ($directory in @('/opt/homebrew/bin', '/usr/local/bin')) {
+			if (Test-Path -LiteralPath (Join-Path $directory 'brew')) { Add-ToPath $directory }
+		}
+		if (-not (Test-CommandAvailable 'brew')) {
+			throw 'Homebrew was installed but brew was not found. Follow the installer instructions to add it to PATH, then run setup again.'
+		}
+	}
+}
+
 function Install-Docker {
 	param($Options)
 
@@ -368,9 +394,7 @@ function Install-Docker {
 			Update-SessionPath
 		}
 		'macOS' {
-			if (-not (Test-CommandAvailable 'brew')) {
-				throw 'Homebrew was not found. Install Docker Desktop from https://www.docker.com/products/docker-desktop (or Homebrew from https://brew.sh) and run this script again.'
-			}
+			Initialize-MacHomebrew $Options
 			Invoke-Native 'brew' @('install', '--cask', 'docker-desktop')
 		}
 		default {
@@ -469,6 +493,31 @@ function Initialize-DotNet {
 	Invoke-Install $Options '.NET 10 SDK' "Install the .NET SDK $($Options.DotNetChannel) for the current user (no administrator rights)" { Install-DotNetSdk $Options }
 }
 
+function Initialize-NativeTesseract {
+	param($Options)
+
+	if ($Options.Os -eq 'Windows') { return }
+	if (Test-NativeSucceeds 'tesseract' @('--version')) { return }
+	if ($Options.Os -eq 'macOS') {
+		Initialize-MacHomebrew $Options
+		Invoke-Install $Options 'Tesseract' 'Install native Tesseract for macOS OCR with Homebrew' {
+			Invoke-Native 'brew' @('install', 'tesseract')
+		}
+	}
+	else {
+		if (-not (Test-CommandAvailable 'apt-get')) {
+			throw 'Tesseract is required for OCR. Install tesseract-ocr with your package manager and run setup again.'
+		}
+		Invoke-Install $Options 'Tesseract' 'Install native Tesseract for Linux OCR with apt' {
+			Invoke-Privileged @('apt-get', 'update')
+			Invoke-Privileged @('apt-get', 'install', '-y', '--no-install-recommends', 'tesseract-ocr')
+		}
+	}
+	if (-not $Options.DryRun -and -not (Test-NativeSucceeds 'tesseract' @('--version'))) {
+		throw 'Tesseract was installed but could not be run. Check that it is on PATH.'
+	}
+}
+
 function Get-OllamaInstallDirectory {
 	param($Options)
 
@@ -505,6 +554,121 @@ function Get-OllamaServerEnvironment {
 		OLLAMA_NUM_PARALLEL = '1'
 		OLLAMA_KEEP_ALIVE = '30m'
 		OLLAMA_NO_CLOUD = '1'
+	}
+}
+
+function Import-ContainerOllamaModels {
+	param($Options)
+
+	$hasContainer = Test-NativeSucceeds 'docker' @('container', 'inspect', 'localrag-ollama')
+	$modelsDirectory = $env:OLLAMA_MODELS
+	if ([string]::IsNullOrWhiteSpace($modelsDirectory)) {
+		$modelsDirectory = Join-Path (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.ollama') 'models'
+	}
+	$models = Get-PinnedOllamaModels
+	foreach ($name in $models.Keys) {
+		$parts = $name.Split(':')
+		$tag = 'latest'
+		if ($parts.Count -eq 2) { $tag = $parts[1] }
+		$relativeManifest = "manifests/registry.ollama.ai/library/$($parts[0])/$tag"
+		$targetManifest = Join-Path $modelsDirectory $relativeManifest
+		$hasTarget = Test-Path -LiteralPath $targetManifest -PathType Leaf
+		if ($hasTarget -and (Get-FileHash -LiteralPath $targetManifest -Algorithm SHA256).Hash -eq $models[$name]) { continue }
+		if (-not $hasTarget -and -not $hasContainer) { continue }
+		New-Item -ItemType Directory -Force -Path $Options.CacheDirectory | Out-Null
+		$temporaryManifest = Join-Path $Options.CacheDirectory ("model-manifest-" + [guid]::NewGuid().ToString('N'))
+		try {
+			if ($hasTarget) {
+				Copy-Item -LiteralPath $targetManifest -Destination $temporaryManifest
+			}
+			else {
+				$previous = $ErrorActionPreference
+				$ErrorActionPreference = 'Continue'
+				try {
+					$copyOutput = @(& docker cp "localrag-ollama:/root/.ollama/models/$relativeManifest" $temporaryManifest 2>&1)
+					$copyExit = $LASTEXITCODE
+				}
+				finally { $ErrorActionPreference = $previous }
+				if ($copyExit -ne 0) {
+					if (($copyOutput -join ' ') -match '(?i)could not find the file|no such file or directory') { continue }
+					throw "Could not inspect the existing container model $name`: $($copyOutput -join ' ')"
+				}
+			}
+			if (-not (Test-Path -LiteralPath $temporaryManifest -PathType Leaf)) {
+				throw "The container's $name manifest is not a file: $temporaryManifest"
+			}
+			$manifest = Get-Content -LiteralPath $temporaryManifest -Raw | ConvertFrom-Json
+			$directPinned = (Get-FileHash -LiteralPath $temporaryManifest -Algorithm SHA256).Hash -eq $models[$name]
+			$pinnedLayer = @($manifest.layers | Where-Object {
+				$_.mediaType -eq 'application/vnd.docker.distribution.manifest.v2+json' -and $_.digest -eq "sha256:$($models[$name])"
+			})
+			if (-not $directPinned -and $pinnedLayer.Count -ne 1) {
+				Write-Output "The existing $name model is not the pinned version; it will not be changed."
+				continue
+			}
+			$digests = @($manifest.config.digest) + @($manifest.layers | ForEach-Object { $_.digest })
+			foreach ($digest in $digests) {
+				if ($digest -notmatch '^sha256:([a-f0-9]{64})$') { throw "Invalid blob digest in the $name manifest." }
+				$hash = $Matches[1]
+				$blobName = "sha256-$hash"
+				$blobDirectory = Join-Path $modelsDirectory 'blobs'
+				$targetBlob = Join-Path $blobDirectory $blobName
+				New-Item -ItemType Directory -Force -Path $blobDirectory | Out-Null
+				if (Test-Path -LiteralPath $targetBlob) {
+					if ((Get-FileHash -LiteralPath $targetBlob -Algorithm SHA256).Hash -ne $hash) {
+						throw "Existing Ollama blob $blobName has an invalid checksum; it was not overwritten."
+					}
+					continue
+				}
+				if (-not $hasContainer) { throw "The native $name model is missing blob $blobName." }
+				$temporaryBlob = Join-Path $blobDirectory (".localrag-" + [guid]::NewGuid().ToString('N'))
+				try {
+					Invoke-Native 'docker' @('cp', "localrag-ollama:/root/.ollama/models/blobs/$blobName", $temporaryBlob)
+					Assert-FileHash $temporaryBlob $hash
+					[System.IO.File]::Move($temporaryBlob, $targetBlob)
+				}
+				finally {
+					if (Test-Path -LiteralPath $temporaryBlob) { Remove-Item -LiteralPath $temporaryBlob -Force }
+				}
+			}
+			$pinnedManifestPath = $temporaryManifest
+			if (-not $directPinned) {
+				$pinnedManifestPath = Join-Path $modelsDirectory "blobs/sha256-$($models[$name])"
+				$pinnedManifest = Get-Content -LiteralPath $pinnedManifestPath -Raw | ConvertFrom-Json
+				$actualLayers = @($manifest.layers | Where-Object { $_.digest -ne "sha256:$($models[$name])" })
+				$expectedLayers = @($pinnedManifest.layers)
+				if ($manifest.config.digest -ne $pinnedManifest.config.digest -or $actualLayers.Count -ne $expectedLayers.Count) {
+					throw "The existing $name manifest does not match its pinned content."
+				}
+				for ($index = 0; $index -lt $expectedLayers.Count; $index++) {
+					if ($actualLayers[$index].digest -ne $expectedLayers[$index].digest -or $actualLayers[$index].mediaType -ne $expectedLayers[$index].mediaType) {
+						throw "The existing $name manifest does not match its pinned content."
+					}
+				}
+			}
+			$manifestDirectory = Split-Path -Parent $targetManifest
+			New-Item -ItemType Directory -Force -Path $manifestDirectory | Out-Null
+			$stagedManifest = Join-Path $manifestDirectory (".localrag-" + [guid]::NewGuid().ToString('N'))
+			try {
+				Copy-Item -LiteralPath $pinnedManifestPath -Destination $stagedManifest
+				if ($hasTarget) {
+					$backupManifest = "$stagedManifest.backup"
+					[System.IO.File]::Replace($stagedManifest, $targetManifest, $backupManifest)
+					Remove-Item -LiteralPath $backupManifest -Force
+					Write-Output "Verified and restored the pinned $name manifest in the native model store."
+				}
+				else {
+					[System.IO.File]::Move($stagedManifest, $targetManifest)
+					Write-Output "Imported the verified $name model from the Ollama container."
+				}
+			}
+			finally {
+				if (Test-Path -LiteralPath $stagedManifest) { Remove-Item -LiteralPath $stagedManifest -Force }
+			}
+		}
+		finally {
+			if (Test-Path -LiteralPath $temporaryManifest) { Remove-Item -LiteralPath $temporaryManifest -Recurse -Force }
+		}
 	}
 }
 
@@ -568,14 +732,14 @@ function Stop-HostProcess {
 }
 
 function Wait-HostProcessReady {
-	param($Options, [string] $Name, [string] $Uri, [int] $TimeoutSeconds = 180)
+	param($Options, [string] $Name, [string] $Uri, [System.Diagnostics.Process] $Process, [int] $TimeoutSeconds = 180)
 
 	$log = Join-Path $Options.RunDirectory "$Name.err.log"
 	Wait-Until -Description "$Name at $Uri (log: $log)" -TimeoutSeconds $TimeoutSeconds -Condition {
-		if (Test-Endpoint $Uri) { return $true }
-		if (-not (Test-HostProcessRunning $Options $Name)) {
+		if ($Process.HasExited) {
 			throw "The $Name stopped during startup. See $log and the matching .out.log file."
 		}
+		if (Test-Endpoint $Uri) { return $true }
 		return $false
 	}
 }
@@ -595,15 +759,22 @@ function Initialize-NativeOllama {
 		}
 	}
 	if ($cli) { Add-ToPath (Split-Path -Parent $cli) }
+	if (-not $Options.DryRun -and (Test-HostProcessRunning $Options 'ollama')) {
+		Import-ContainerOllamaModels $Options
+	}
 	if (Test-Endpoint 'http://127.0.0.1:11434/api/tags') {
+		if (Test-DockerContainerRunning 'localrag-ollama') {
+			throw 'The Compose Ollama container is running. Stop LocalRag with --stop before switching to native Ollama, then run setup again.'
+		}
 		Write-Output 'Using the Ollama server already running on 127.0.0.1:11434. Its context length is not controlled by this script; LocalRag expects 8192 (OLLAMA_CONTEXT_LENGTH).'
 		return
 	}
+	if (-not $Options.DryRun) { Import-ContainerOllamaModels $Options }
 	Invoke-Step $Options 'Start the native Ollama server on 127.0.0.1:11434 (context 8192, one parallel request)' {
-		Invoke-WithEnvironment (Get-OllamaServerEnvironment) {
-			Start-HostProcess $Options 'ollama' $cli @('serve') $Options.RepositoryRoot | Out-Null
+		$process = Invoke-WithEnvironment (Get-OllamaServerEnvironment) {
+			Start-HostProcess $Options 'ollama' $cli @('serve') $Options.RepositoryRoot
 		}
-		Wait-HostProcessReady $Options 'ollama' 'http://127.0.0.1:11434/api/tags' 60
+		Wait-HostProcessReady $Options 'ollama' 'http://127.0.0.1:11434/api/tags' $process 60
 	}
 }
 
@@ -651,6 +822,9 @@ function Start-HostApplication {
 	param($Options, [string] $Name, [string] $DisplayName, [string] $Assembly, [string] $WorkingDirectory, [string] $Url, [string] $ReadyUri)
 
 	if (Test-HostProcessRunning $Options $Name) {
+		if (-not (Test-Endpoint $ReadyUri)) {
+			throw "The recorded $DisplayName process is running but $ReadyUri is not ready. Stop LocalRag and run setup again; check docker/.cache/run for its logs."
+		}
 		Write-Output "The $DisplayName is already running ($Url)."
 		return
 	}
@@ -662,10 +836,10 @@ function Start-HostApplication {
 		$environment = Get-AdventureWorksEnvironment $Options
 		$environment.ASPNETCORE_URLS = $Url
 		$dotnet = Get-CommandPath 'dotnet'
-		Invoke-WithEnvironment $environment {
-			Start-HostProcess $Options $Name $dotnet @($Assembly) $WorkingDirectory | Out-Null
+		$process = Invoke-WithEnvironment $environment {
+			Start-HostProcess $Options $Name $dotnet @($Assembly) $WorkingDirectory
 		}
-		Wait-HostProcessReady $Options $Name $ReadyUri
+		Wait-HostProcessReady $Options $Name $ReadyUri $process
 	}
 }
 
@@ -751,6 +925,7 @@ function Invoke-Setup {
 
 	Initialize-Docker $Options
 	if ($Options.Mode -eq 'Test') { Initialize-DotNet $Options }
+	if ($Options.Mode -eq 'Test') { Initialize-NativeTesseract $Options }
 	if ($Options.OllamaMode -eq 'Native') { Initialize-NativeOllama $Options }
 	Start-Infrastructure $Options
 	if ($Options.Mode -eq 'Test') { Start-TestEnvironment $Options }

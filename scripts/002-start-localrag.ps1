@@ -43,6 +43,26 @@ function Wait-ForEndpoint {
 	throw "Timed out waiting for $Uri."
 }
 
+function Wait-ForWorkerHealth {
+	param([int] $TimeoutSeconds = 120)
+
+	$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+	do {
+		$status = & docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' localrag-ingestion
+		if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the ingestion worker container.' }
+		switch ("$status".Trim()) {
+			'healthy' { return }
+			'unhealthy' { throw 'The ingestion worker is unhealthy. Inspect it with: docker logs localrag-ingestion' }
+			'exited' { throw 'The ingestion worker exited. Inspect it with: docker logs localrag-ingestion' }
+			'dead' { throw 'The ingestion worker stopped. Inspect it with: docker logs localrag-ingestion' }
+		}
+		if ((Get-Date) -ge $deadline) { throw 'Timed out waiting for the ingestion worker health check. Inspect it with: docker logs localrag-ingestion' }
+		Start-Sleep -Seconds 2
+	} while ($true)
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 	throw 'Docker was not found. Install and start Docker Desktop first.'
 }
@@ -129,5 +149,6 @@ if ($InfrastructureOnly) {
 Write-Output 'Building and starting the application...'
 Invoke-Docker ($composeArgs + @('up', '-d', '--build'))
 Wait-ForEndpoint 'http://127.0.0.1:8080/health/ready'
+Wait-ForWorkerHealth
 Invoke-Docker ($composeArgs + @('ps'))
 Write-Output 'LocalRag is ready at http://127.0.0.1:8080. SQL Server must be configured separately.'

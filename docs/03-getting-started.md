@@ -90,10 +90,12 @@ What it installs, only when missing:
 
 | Prerequisite | Windows | macOS | Ubuntu/Debian | Administrator rights |
 |---|---|---|---|---|
-| Docker | Docker Desktop through `winget` (needs hardware virtualization and WSL 2; a restart may be requested) | Docker Desktop through Homebrew | Docker Engine through `get.docker.com`; log out and in afterwards for the `docker` group | **Yes**, for this item only |
+| Docker | Docker Desktop through `winget` (needs hardware virtualization and WSL 2; a restart may be requested) | Docker Desktop through Homebrew | Docker Engine through `get.docker.com`; log out and in afterwards for the `docker` group | **Yes** |
+| Homebrew (when required) | not needed | pinned official installer, if Docker or Tesseract is missing | not needed | May request administrator approval |
 | PowerShell 7 | not needed | pinned release, SHA-256 verified | same | No |
 | .NET 10 SDK (Test mode) | `dotnet-install`, per user | same | same | No |
 | Ollama | container image | native 0.40.16, SHA-256 verified, in Test mode; otherwise the container image | container image | No |
+| Tesseract (Test mode) | bundled with the .NET package | native Tesseract through Homebrew | `tesseract-ocr` through apt | macOS and Linux may require administrator rights |
 
 The script calls `002-start-localrag.ps1`, `004-start-dev-postgres.ps1`, `005-start-adventureworks.ps1`
 and `003-pull-models.ps1`, so images, models and the AdventureWorks backup keep their pinned
@@ -102,6 +104,17 @@ digests and hashes, and every step is safe to repeat.
 - A native Ollama that the script starts uses the Compose serving defaults
   (`OLLAMA_CONTEXT_LENGTH=8192`, one parallel request, cloud features off). An Ollama
   server that is already running keeps its own settings; Ollama's default context is 4096.
+- On macOS, setup installs Homebrew if it is needed for Docker or Tesseract and
+  missing. Its installer may request administrator approval. Test mode installs
+  native Tesseract for OCR if it is missing.
+- On Ubuntu/Debian, Test mode installs the `tesseract-ocr` package if it is
+  missing. The worker's Compose image includes Tesseract.
+- Reruns reuse matching models. When switching from Compose to a script-started
+  native Ollama, stop the stack first; setup copies verified pinned models from
+  the existing container to the native model store rather than downloading them again.
+  An already-running external native Ollama uses its own model store. Switching
+  from native to container Ollama can still require downloads because their
+  model stores are separate.
 - Apple silicon: the SQL Server image exists for x86-64 only and runs under emulation. Turn on
   **Use Rosetta for x86_64/amd64 emulation** in Docker Desktop. Docker on macOS cannot use the
   Apple GPU, so only Test mode (native Ollama) uses Metal.

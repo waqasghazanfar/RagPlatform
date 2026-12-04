@@ -454,9 +454,11 @@ formats raise `UnsupportedDocumentFormatException` (permanent).
 | CSV | CsvHelper | One Markdown table section (comma separator; first row is the header). |
 | Image | Tesseract | OCR text as one section, marked as OCR. |
 
-**OCR:** Tesseract 5 in-process, English (`eng`) only, using the trained data
-from the `Tesseract.Data.English` package. It is not handwriting recognition
-and has no Urdu/Arabic model yet. One engine instance is used sequentially.
+**OCR:** Tesseract 5, English (`eng`) only, using the trained data from the
+`Tesseract.Data.English` package. Windows uses the in-process engine; Linux and
+macOS use the native `tesseract` executable with image bytes piped through
+standard input, a two-minute timeout and bounded output. It is not handwriting
+recognition and has no Urdu/Arabic model yet.
 
 ### 6.3 Extraction failures
 

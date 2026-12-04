@@ -14,8 +14,15 @@ public static class ServiceCollectionExtensions
         // build output contains eng.traineddata in the "tessdata" folder.
         var tessDataPath = Path.Combine(AppContext.BaseDirectory, "tessdata");
 
-        services.AddSingleton<TesseractOcrEngine>(_ => new TesseractOcrEngine(tessDataPath));
-        services.AddSingleton<IOcrEngine>(serviceProvider => serviceProvider.GetRequiredService<TesseractOcrEngine>());
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
+        {
+            services.AddSingleton<IOcrEngine>(_ => new TesseractCliOcrEngine(tessDataPath));
+        }
+        else
+        {
+            services.AddSingleton<TesseractOcrEngine>(_ => new TesseractOcrEngine(tessDataPath));
+            services.AddSingleton<IOcrEngine>(serviceProvider => serviceProvider.GetRequiredService<TesseractOcrEngine>());
+        }
         services.AddSingleton<PdfDocumentParser>();
         services.AddSingleton<WordDocumentParser>();
         services.AddSingleton<HtmlDocumentParser>();

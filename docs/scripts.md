@@ -40,6 +40,10 @@ scripts/
 └── tests/                            Pester tests of the scripts
 ```
 
+The setup, Compose health, model and database rerun tests are
+`001-setup-machine.Tests.ps1`, `002-start-localrag.Tests.ps1`,
+`003-pull-models.Tests.ps1` and `005-start-adventureworks.Tests.ps1`.
+
 ### Numbering
 
 Every script file name starts with a three-digit number that identifies the work the
@@ -179,19 +183,29 @@ notes are in
    `DOTNET_ROOT` for this run. If the SDK is still missing, it downloads
    `dotnet-install.ps1` or `dotnet-install.sh` into `docker/.cache` and installs
    channel 10.0 for the current user (no administrator rights).
-5. **Native Ollama (only when requested or chosen by `Auto`).** Finds the `ollama`
+5. **macOS and Linux OCR (Test mode).** Checks that `tesseract --version` works;
+   installs Tesseract through Homebrew on macOS or apt on Ubuntu/Debian if missing.
+   When Homebrew is needed for Docker or
+   Tesseract and is missing, setup downloads the pinned official installer, verifies
+   its SHA-256 and runs it. The installer may request administrator approval.
+6. **Native Ollama (only when requested or chosen by `Auto`).** Finds the `ollama`
    command. On macOS, when missing, it downloads the pinned `Ollama-darwin.zip`,
    verifies its SHA-256 and extracts it into `~/.local/share/localrag/ollama-<version>`;
    on Windows and Linux it stops and asks you to install Ollama. It reuses a server
    that already answers on `127.0.0.1:11434` (and warns that LocalRag expects a
-   context length of 8192). Otherwise it starts `ollama serve` with
+   context length of 8192). If the Compose Ollama container is running, setup
+   stops and asks for it to be stopped before switching modes. Before starting
+   native Ollama itself, it copies pinned models from an existing Compose container
+   when missing from the native store, verifying the pinned manifest and every
+   blob; it never overwrites existing blobs. It also restores a wrapped native
+   manifest to its verified pinned form. It starts `ollama serve` with
    `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_CONTEXT_LENGTH=8192`,
    `OLLAMA_NUM_PARALLEL=1`, `OLLAMA_KEEP_ALIVE=30m` and `OLLAMA_NO_CLOUD=1`, and waits
    up to 60 seconds.
-6. **Infrastructure and models.** Runs [002-start-localrag.ps1](#002-start-localragps1): the
+7. **Infrastructure and models.** Runs [002-start-localrag.ps1](#002-start-localragps1): the
    full stack in Compose mode; `-InfrastructureOnly` in Test mode; plus `-NativeOllama`
    for a native Ollama.
-7. **Test mode only.**
+8. **Test mode only.**
    1. Runs [004-start-dev-postgres.ps1](#004-start-dev-postgresps1).
    2. Runs [005-start-adventureworks.ps1](#005-start-adventureworksps1) `-AcceptEula` (with
       `-Platform linux/amd64` on an ARM processor).
@@ -203,10 +217,11 @@ notes are in
    5. Starts the worker on `127.0.0.1:5081` and the web app on `127.0.0.1:<WebPort>` as
       background processes (hidden on Windows, through `nohup` on macOS and Linux).
       Each gets `docker/.cache/run/<name>.pid`, `<name>.out.log` and `<name>.err.log`.
-      An app whose recorded process is still alive is left alone; a port that another
-      program uses stops the script with a message. It waits for the worker's
-      `/health/live` and the web app's `/health/ready`.
-8. Prints the URLs, the command that stops everything and the trusted-network warning.
+      An app whose recorded process is still alive is reused only if its health
+      endpoint responds; a port that another program uses stops the script with a message.
+      For a newly started process, it tracks that process until the worker's
+      `/health/live` or the web app's `/health/ready` responds.
+9. Prints the URLs, the command that stops everything and the trusted-network warning.
 
 **Steps (`-Stop`)**
 
@@ -219,7 +234,7 @@ notes are in
 
 **Fails when:** a prerequisite is missing with `-SkipInstall`; Docker Desktop needs an
 elevated PowerShell to install; Docker does not start within 5 minutes; a port for the
-host-run apps is taken; an app stops during start-up (its `.err.log` has the reason).
+host-run apps is taken; an app stops during start-up (check its `.err.log` and `.out.log`).
 
 ### 001-setup-machine.sh
 
@@ -242,7 +257,8 @@ unchanged.
 
 1. Translates the `--kebab-case` options into PowerShell parameters.
 2. Looks for `pwsh` on `PATH`, then in `~/.local/share/localrag/powershell/<version>/`.
-3. When PowerShell is missing: with `--dry-run` it only prints the install step.
+3. When PowerShell is missing: with `--skip-install` it stops, and with `--dry-run`
+   it only prints the install step.
    Otherwise it checks that the system is macOS or Linux and the CPU is x64 or arm64,
    requires `curl`, downloads the pinned PowerShell tarball from the PowerShell
    releases on GitHub, verifies its SHA-256 against the value written in the script,
@@ -291,8 +307,9 @@ installation it creates the local secrets. It never replaces existing secrets.
 6. With `-InfrastructureOnly` it stops here.
 7. Runs `docker compose up -d --build`: builds the web and worker images, runs the
    one-shot `rag-init` (embedding check, PostgreSQL migrations, Qdrant collection), then
-   starts `rag-web` and `rag-ingestion`. Waits for `http://127.0.0.1:8080/health/ready`,
-   prints `docker compose ps` and the address.
+   starts `rag-web` and `rag-ingestion`. Waits for `http://127.0.0.1:8080/health/ready`
+   and the ingestion container's `/health/live` health check, then prints `docker
+   compose ps` and the address. An unhealthy or stopped worker fails setup.
 
 SQL Server is not part of this stack; add a read-only connection on the Admin page.
 
@@ -312,14 +329,13 @@ $env:OLLAMA_HOST = 'http://127.0.0.1:21437'; .\scripts\003-pull-models.ps1   # a
 
 **Steps**
 
-1. For `qwen3:8b` and `bge-m3`: runs `ollama pull <model>` (or
-   `docker exec localrag-ollama ollama pull <model>` with `-UseContainer`). A non-zero
-   exit code stops the script.
-2. Reads the server address from `OLLAMA_HOST` (default `http://127.0.0.1:11434`; a
+1. Reads the server address from `OLLAMA_HOST` (default `http://127.0.0.1:11434`; a
    missing `http://` is added) and requests `/api/tags`.
-3. For each model compares the reported digest with the pinned one and prints
-   `Verified <model> digest <digest>.`. A missing model or a different digest stops the
-   script. To change a pinned model see
+2. For `qwen3:8b` and `bge-m3`, reuses the installed model if its digest matches.
+   If missing, runs `ollama pull <model>` (or `docker exec localrag-ollama ollama
+   pull <model>` with `-UseContainer`), then checks the reported digest. An existing
+   mismatch stops without replacing the model; a pull failure or mismatch also stops.
+   To change a pinned model see
    [07 - Project Guidelines](./07-project-guidelines.md#77-change-the-chat-or-embedding-model).
 
 ### 003-pull-models.sh
@@ -332,9 +348,9 @@ sh ./scripts/003-pull-models.sh
 OLLAMA_HOST=http://127.0.0.1:11434 sh ./scripts/003-pull-models.sh
 ```
 
-**Steps:** `ollama pull` for each pinned model; `curl` of `/api/tags` from
-`OLLAMA_HOST`; digest comparison with the pinned values; `Verified <model> digest
-<digest>.` per model, or an error and exit code 1 on a missing model or a mismatch.
+**Steps:** `curl` of `/api/tags` from `OLLAMA_HOST`; reuse matching models, pull
+missing models, and check their digests; `Verified <model> digest <digest>.` per
+model, or an error and exit code 1 on a pull failure or mismatch.
 It has no container option; to pull into the Compose Ollama run
 `docker exec localrag-ollama ollama pull <model>` and compare the digests yourself, or
 use `003-pull-models.ps1 -UseContainer`.
@@ -397,16 +413,15 @@ database is published under the MIT licence.
 2. Creates `docker/secrets/adventureworks_sa_password` and
    `adventureworks_reader_password` when missing (letters and digits, with one
    character of each class so the SQL Server policy is met). Existing files are reused.
-3. Downloads `AdventureWorks2022.bak` (about 200 MB) from the Microsoft sample releases
-   into `docker/.cache` and verifies its SHA-256. A mismatch deletes the file and stops.
-   A cached file that verifies is not downloaded again.
-4. Runs the container when missing (`ACCEPT_EULA=Y`, `MSSQL_PID=Developer`, 2 GB
+3. Runs the container when missing (`ACCEPT_EULA=Y`, `MSSQL_PID=Developer`, 2 GB
    memory limit, `127.0.0.1:<Port>:1433`, volume `localrag_adventureworks_data`,
    `--restart unless-stopped`), or starts it when stopped.
-5. Waits up to 2 minutes for `sqlcmd` inside the container to run `SELECT 1` as `sa`.
-6. Copies the backup and
-   [setup-adventureworks.sql](#setup-adventureworkssql) into the container and runs the
-   SQL script with `sqlcmd` as `sa` (see below).
+4. Waits up to 2 minutes for `sqlcmd` inside the container to run `SELECT 1` as `sa`.
+5. Checks for the database. Only when it is missing, downloads the backup if a
+   verified cached copy is unavailable, verifies its SHA-256, and copies it into
+   the container. A checksum mismatch deletes the cached file and stops.
+6. Copies [setup-adventureworks.sql](#setup-adventureworkssql) into the container
+   and runs it with `sqlcmd` as `sa` (see below).
 7. Connects as `localrag_reader` and reads the number of product descriptions and the
    minimum valid Change Tracking version, to prove the login works.
 8. Prints the address and the commands that start PostgreSQL, the worker and the web

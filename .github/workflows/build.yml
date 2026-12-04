@@ -29,6 +29,9 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Install OCR dependency
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
+
       - name: Restore (locked)
         run: dotnet restore RagPlatform.sln --locked-mode
 

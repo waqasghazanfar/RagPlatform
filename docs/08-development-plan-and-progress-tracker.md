@@ -85,9 +85,9 @@ to some of them (see the last section).
   [03 - Getting Started](./03-getting-started.md#one-command-setup-on-a-new-machine)).
   Done: Windows plan and dry runs under Windows PowerShell 5.1 (not yet under
   PowerShell 7), Pester tests of the script and of the script paths.
-  To do: run it end to end on a clean Windows machine, an Apple silicon Mac and
-  Ubuntu 22.04/24.04 (Docker install, native Ollama on macOS, SQL Server under
-  Rosetta, Tesseract OCR native libraries on macOS arm64).
+  Verified on Apple silicon: Test-mode rerun with existing models and database,
+  fresh web startup, and native Tesseract OCR. To do: verify a complete clean
+  setup on macOS, Windows and Ubuntu 22.04/24.04.
 
 ### Step 2 · 🟢 Safe source identity
 

@@ -91,6 +91,26 @@ Describe 'setup-machine helpers' {
 		$null -ne (Get-Process -Id $PID -ErrorAction SilentlyContinue) | Should Be $true
 	}
 
+	It 'waits for the started process without relying on its executable name' {
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		$global:SetupEndpointChecks = 0
+		Mock Test-Endpoint { $global:SetupEndpointChecks++; return $global:SetupEndpointChecks -gt 1 }
+		Mock Start-Sleep {}
+		Mock Test-HostProcessRunning { $false }
+		try {
+			Wait-HostProcessReady $options 'web' 'http://127.0.0.1:5001/health/ready' ([System.Diagnostics.Process]::GetCurrentProcess()) 5
+			$global:SetupEndpointChecks | Should Be 2
+		}
+		finally { Remove-Variable SetupEndpointChecks -Scope Global -ErrorAction SilentlyContinue }
+	}
+
+	It 'reports a started process that has exited even if its endpoint responds' {
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		$process = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'exit' -PassThru -Wait
+		Mock Test-Endpoint { $true }
+		{ Wait-HostProcessReady $options 'web' 'http://127.0.0.1:5001/health/ready' $process 5 } | Should Throw 'web stopped during startup'
+	}
+
 	It 'starts macOS and Linux host processes through nohup and Windows ones hidden' {
 		Mock Start-Process { [pscustomobject] @{ Id = 4242 } }
 		$unix = New-SetupOptions -Os Linux -Architecture X64 -RepositoryRoot $TestDrive
@@ -126,9 +146,11 @@ Describe 'setup-machine plan' {
 	}
 
 	Mock Update-SessionPath {}
+	Mock Initialize-NativeTesseract {}
 	Mock Add-ToPath {}
 	Mock Test-CommandAvailable { $global:SetupMachineState.Docker } -ParameterFilter { $Name -eq 'docker' }
 	Mock Test-DockerReady { $global:SetupMachineState.DockerReady }
+	Mock Test-DockerContainerRunning { $false }
 	Mock Test-DockerPermissionDenied { $global:SetupMachineState.PermissionDenied }
 	Mock Test-DotNetSdk { $global:SetupMachineState.DotNet }
 	Mock Add-UserDotNetToPath { $false }
@@ -216,6 +238,132 @@ Describe 'setup-machine plan' {
 		$global:SetupMachineState.PermissionDenied = $true
 		$options = New-SetupOptions -Os Linux -Architecture X64 -RepositoryRoot $repositoryRoot -DryRun
 		{ Invoke-Setup $options } | Should Throw 'usermod -aG docker'
+	}
+}
+
+Describe 'setup-machine model reuse' {
+	. $setupScript
+
+	function docker { }
+	BeforeEach {
+		$global:PreviousOllamaModels = $env:OLLAMA_MODELS
+		$env:OLLAMA_MODELS = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+		$global:SourceBlob = Join-Path $TestDrive 'source-blob'
+		Set-Content -LiteralPath $global:SourceBlob -Value 'model data' -NoNewline
+		$global:SourceBlobHash = (Get-FileHash $global:SourceBlob -Algorithm SHA256).Hash.ToLowerInvariant()
+		$global:SourcePinnedManifest = Join-Path $TestDrive 'source-pinned-manifest'
+		Set-Content -LiteralPath $global:SourcePinnedManifest -NoNewline -Value "{`"config`":{`"digest`":`"sha256:$global:SourceBlobHash`"},`"layers`":[]}"
+		$global:SourceManifestHash = (Get-FileHash $global:SourcePinnedManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+		$global:SourceManifest = Join-Path $TestDrive 'source-manifest'
+		Set-Content -LiteralPath $global:SourceManifest -NoNewline -Value "{`"config`":{`"digest`":`"sha256:$global:SourceBlobHash`"},`"layers`":[{`"mediaType`":`"application/vnd.docker.distribution.manifest.v2+json`",`"digest`":`"sha256:$global:SourceManifestHash`"}]}"
+		$global:BlobCopies = 0
+		$global:ManifestCopies = 0
+	}
+	AfterEach {
+		$env:OLLAMA_MODELS = $global:PreviousOllamaModels
+	}
+	Mock Test-NativeSucceeds { $true }
+	Mock Get-PinnedOllamaModels { [ordered] @{ 'test:latest' = $global:SourceManifestHash } }
+	Mock docker {
+		Copy-Item -LiteralPath $global:SourceManifest -Destination $args[2]
+		$global:ManifestCopies++
+		$global:LASTEXITCODE = 0
+	}
+	Mock Invoke-Native {
+		$source = $global:SourceBlob
+		if ($Arguments[1] -like "*sha256-$global:SourceManifestHash") { $source = $global:SourcePinnedManifest }
+		Copy-Item -LiteralPath $source -Destination $Arguments[2]
+		$global:BlobCopies++
+	}
+
+	It 'imports verified container models once and reuses them on rerun' {
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		Import-ContainerOllamaModels $options
+		Import-ContainerOllamaModels $options
+		$global:ManifestCopies | Should Be 1
+		$global:BlobCopies | Should Be 2
+		$target = Join-Path $env:OLLAMA_MODELS 'manifests/registry.ollama.ai/library/test/latest'
+		(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() | Should Be $global:SourceManifestHash
+	}
+
+	It 'does not overwrite a corrupt existing native blob' {
+		$blobDirectory = Join-Path $env:OLLAMA_MODELS 'blobs'
+		New-Item -ItemType Directory -Force -Path $blobDirectory | Out-Null
+		$blob = Join-Path $blobDirectory "sha256-$global:SourceBlobHash"
+		Set-Content -LiteralPath $blob -Value 'wrong' -NoNewline
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		{ Import-ContainerOllamaModels $options } | Should Throw 'invalid checksum'
+		(Get-Content -LiteralPath $blob -Raw) | Should Be 'wrong'
+		$global:BlobCopies | Should Be 0
+	}
+
+	It 'normalizes a verified existing native manifest without pulling it' {
+		$target = Join-Path $env:OLLAMA_MODELS 'manifests/registry.ollama.ai/library/test/latest'
+		$blobDirectory = Join-Path $env:OLLAMA_MODELS 'blobs'
+		New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target), $blobDirectory | Out-Null
+		Copy-Item $global:SourceManifest $target
+		Copy-Item $global:SourceBlob (Join-Path $blobDirectory "sha256-$global:SourceBlobHash")
+		Copy-Item $global:SourcePinnedManifest (Join-Path $blobDirectory "sha256-$global:SourceManifestHash")
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		Import-ContainerOllamaModels $options
+		(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() | Should Be $global:SourceManifestHash
+		$global:ManifestCopies | Should Be 0
+		$global:BlobCopies | Should Be 0
+	}
+
+	It 'uses the latest manifest when a model name has no tag' {
+		Mock Get-PinnedOllamaModels { [ordered] @{ 'test' = $global:SourceManifestHash } }
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		Import-ContainerOllamaModels $options
+		Test-Path (Join-Path $env:OLLAMA_MODELS 'manifests/registry.ollama.ai/library/test/latest') | Should Be $true
+	}
+
+	It 'imports a directly pinned manifest without a wrapper layer' {
+		Copy-Item -LiteralPath $global:SourcePinnedManifest -Destination $global:SourceManifest -Force
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive
+		Import-ContainerOllamaModels $options
+		$target = Join-Path $env:OLLAMA_MODELS 'manifests/registry.ollama.ai/library/test/latest'
+		(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() | Should Be $global:SourceManifestHash
+		$global:BlobCopies | Should Be 1
+	}
+}
+
+Describe 'Unix OCR prerequisites' {
+	. $setupScript
+
+	Mock Test-NativeSucceeds { $false }
+	Mock Test-CommandAvailable { $false }
+	Mock Test-Path { $false } -ParameterFilter { $LiteralPath -eq '/opt/homebrew/bin/brew' -or $LiteralPath -eq '/usr/local/bin/brew' }
+	Mock Save-Download { throw 'Unexpected download' }
+
+	It 'plans Homebrew and Tesseract without downloading during a dry run' {
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive -DryRun
+		$output = @(Initialize-NativeTesseract $options) -join "`n"
+		$output | Should Match 'Install Homebrew'
+		$output | Should Match 'Install native Tesseract'
+		Assert-MockCalled Save-Download -Exactly 0
+	}
+
+	It 'does not install Homebrew or Tesseract when installation is disabled' {
+		$options = New-SetupOptions -Os macOS -Architecture Arm64 -RepositoryRoot $TestDrive -SkipInstall
+		{ Initialize-NativeTesseract $options } | Should Throw 'Homebrew is required'
+		Assert-MockCalled Save-Download -Exactly 0
+	}
+
+	It 'plans the Linux OCR package without installing during a dry run' {
+		Mock Test-CommandAvailable { $true } -ParameterFilter { $Name -eq 'apt-get' }
+		Mock Invoke-Privileged { throw 'Unexpected installation' }
+		$options = New-SetupOptions -Os Linux -Architecture X64 -RepositoryRoot $TestDrive -DryRun
+		(Initialize-NativeTesseract $options) | Should Match 'Install native Tesseract for Linux OCR with apt'
+		Assert-MockCalled Invoke-Privileged -Exactly 0
+	}
+
+	It 'does not install OCR when Tesseract already runs' {
+		Mock Test-NativeSucceeds { $true }
+		Mock Invoke-Privileged { throw 'Unexpected installation' }
+		$options = New-SetupOptions -Os Linux -Architecture X64 -RepositoryRoot $TestDrive
+		Initialize-NativeTesseract $options
+		Assert-MockCalled Invoke-Privileged -Exactly 0
 	}
 }
 
